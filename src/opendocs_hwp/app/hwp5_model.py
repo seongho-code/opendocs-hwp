@@ -19,6 +19,7 @@ from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
+from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from .common import (
@@ -817,6 +818,7 @@ class Hwp5Adapter:
 
     def apply(self, model: dict) -> None:
         check_unique_keys(model)
+        check_furniture(model)
         if len(model["sections"]) != len(self.trees):
             raise EditError("sections cannot be added or removed yet")
         self._add_definitions(model)
@@ -1245,6 +1247,8 @@ class Hwp5Adapter:
             return self._build_table(it, level)
         if it.get("kind") == "picture":
             return self._build_picture(it, level)
+        if it.get("kind") in FURNITURE_KINDS:
+            return build_hwp5(self, it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     # -- pictures --

@@ -6,6 +6,7 @@ import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, 
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installPictures } from './pictures.js';
+import { installFurniture } from './furniture.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -1067,6 +1068,7 @@ export class Editor {
   }
 
   onKeyDown(e) {
+    if (this.furnitureKey(e)) return;
     if (e.isComposing || e.keyCode === 229) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const wordMod = isMac ? e.altKey : e.ctrlKey;
@@ -1259,3 +1261,4 @@ export class Editor {
 
 installTableEditing(Editor);
 installPictures(Editor);
+installFurniture(Editor);
