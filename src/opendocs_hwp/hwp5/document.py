@@ -914,15 +914,19 @@ class HwpFile:
         self.cfb.write("FileHeader", self.header.to_bytes())
 
     def check_convertible(self) -> None:
-        """Raise :class:`HwpError` for a restricted 배포용 문서 unless :meth:`allow_restricted_save` was called."""
-        if self.distribution is not None and self.distribution.restricted and not self._allow_restricted_save:
+        """Raise :class:`HwpError` for a 배포용 문서 whose copy/print restrictions are set: it can be read and shown,
+        but not turned into another (unrestricted) document."""
+        if self.distribution is not None and self.distribution.restricted:
             raise R.HwpError(
-                "this 배포용 문서 has copy/print restrictions (distribution document); converting it is refused "
-                "unless explicitly allowed (HwpFile.allow_restricted_save(), CLI --allow-restricted)"
+                "this 배포용 문서 has copy/print restrictions (distribution document); it can be read but not "
+                "converted or saved as another document"
             )
 
     def allow_restricted_save(self) -> None:
-        """Explicitly allow :meth:`save` of a 배포용 문서 (as an ordinary, unrestricted document)."""
+        """Allow :meth:`save` of a 배포용 문서 without restriction bits, as an ordinary document.
+
+        A 배포용 문서 whose copy/print restrictions are set is refused: its author asked for it not to be copied."""
+        self.check_convertible()
         self._allow_restricted_save = True
 
     @classmethod
@@ -1014,11 +1018,13 @@ class HwpFile:
     # -- saving --
 
     def to_bytes(self) -> bytes:
-        if self.distribution is not None and not self._allow_restricted_save:
-            raise R.HwpError(
-                "this is a 배포용 문서 (distribution document); saving it would drop its restrictions. "
-                "Call allow_restricted_save() to write an ordinary copy"
-            )
+        if self.distribution is not None:
+            self.check_convertible()
+            if not self._allow_restricted_save:
+                raise R.HwpError(
+                    "this is a 배포용 문서 (distribution document); saving it writes an ordinary document. "
+                    "Call allow_restricted_save() to write one (only when no restriction bit is set)"
+                )
         for stream in sorted(self._dirty):
             data = R.serialize_records(self._records[stream])
             self.cfb.write(stream, R.compress(data) if self.header.compressed else data)

@@ -7,8 +7,6 @@
     opendocs-hwp convert IN.hwpx OUT.hwp         write an HWPX document as HWP 5.0
     opendocs-hwp convert IN.hwp OUT.hwpx         write an HWP 5.0 document as HWPX
     opendocs-hwp convert OLD.hwp OUT.hwpx|.hwp   an HWP 3.0 file (found by its signature) as HWPX or HWP 5.0
-    opendocs-hwp convert IN.hwp OUT.hwpx --allow-restricted
-                                                 also convert a 배포용 문서 whose copy/print restrictions are set
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
 """
@@ -146,7 +144,7 @@ def _convert(args: argparse.Namespace) -> int:
         if to_hwpx:
             from .hwp5.to_hwpx import convert_ex
 
-            data, warnings = convert_ex(args.input, allow_restricted=args.allow_restricted)
+            data, warnings = convert_ex(args.input)
             for line in warnings:
                 print(f"warning: {line}", file=sys.stderr)
         else:
@@ -197,8 +195,6 @@ def main(argv: list[str] | None = None) -> int:
     convert = sub.add_parser("convert", help="convert between HWPX and HWP 5.0 (by the input kind: .hwpx -> .hwp, .hwp -> .hwpx)")
     convert.add_argument("input")
     convert.add_argument("output")
-    convert.add_argument("--allow-restricted", action="store_true",
-                         help="convert a 배포용 문서 even though its copy/print restrictions are set (see docs/hwp5-notes.md)")
     convert.set_defaults(run=_convert)
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")

@@ -163,7 +163,8 @@ def export_pair(hwp_bytes: bytes):
     hwp = HwpFile.open(hwp_bytes)
     original = Hwp5Adapter(hwp)
     converting = HwpFile.open(hwp_bytes)
-    converting.allow_restricted_save()  # a test sample may be a restricted 배포용 문서
+    if converting.distribution is not None and converting.distribution.restricted:
+        pytest.skip("a restricted 배포용 문서 is read-only")
     data = convert(converting)
     assert validate_hwpx(data) == []
     converted = HwpxAdapter(HwpxFile.open(data))

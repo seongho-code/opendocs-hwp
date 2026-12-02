@@ -30,16 +30,13 @@ def convert(source: "str | PathLike | bytes | BinaryIO | HwpFile") -> bytes:
     return convert_ex(source)[0]
 
 
-def convert_ex(source: "str | PathLike | bytes | BinaryIO | HwpFile", *, allow_restricted: bool = False) -> tuple[bytes, list[str]]:
+def convert_ex(source: "str | PathLike | bytes | BinaryIO | HwpFile") -> tuple[bytes, list[str]]:
     """Like :func:`convert`, also returning warnings about parts that were approximated or left out.
 
-    A 배포용 문서 with copy/print restrictions is only converted with ``allow_restricted=True`` (or after
-    :meth:`HwpFile.allow_restricted_save`); see docs/hwp5-notes.md for the policy."""
+    A 배포용 문서 with copy/print restrictions is refused; see docs/hwp5-notes.md for the policy."""
     warnings: list[str] = []
     try:
         hwp = source if isinstance(source, HwpFile) else HwpFile.open(source)
-        if allow_restricted:
-            hwp.allow_restricted_save()
         hwp.check_convertible()
         return _convert(hwp, warnings), warnings
     except R.HwpError:

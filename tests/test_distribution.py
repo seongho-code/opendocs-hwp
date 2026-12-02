@@ -119,12 +119,22 @@ def test_ordinary_document_has_no_distribution_info():
     assert HwpFile.open(plain_hwp()).distribution is None
 
 
-def test_save_to_the_same_format_is_refused_unless_asked():
+def test_restricted_document_cannot_be_saved_even_when_asked():
     dist = HwpFile.open(distribution_of(plain_hwp(), bits=0x8001))
     with pytest.raises(HwpError, match="배포용"):
         dist.to_bytes()
     with pytest.raises(HwpError):
         dist.save(os.devnull)
+    with pytest.raises(HwpError, match="restrictions"):
+        dist.allow_restricted_save()
+    with pytest.raises(HwpError):
+        dist.to_bytes()
+
+
+def test_unrestricted_document_saves_as_an_ordinary_copy_only_when_asked():
+    dist = HwpFile.open(distribution_of(plain_hwp(), bits=0))
+    with pytest.raises(HwpError, match="배포용"):
+        dist.to_bytes()
     dist.allow_restricted_save()
     data = dist.to_bytes()
     again = HwpFile.open(data)
@@ -137,11 +147,9 @@ def test_conversion_to_hwpx_is_refused_when_restricted_and_allowed_otherwise():
     restricted = distribution_of(plain_hwp(), bits=1)
     with pytest.raises(HwpError, match="restrictions"):
         convert_ex(restricted)
-    data, _ = convert_ex(restricted, allow_restricted=True)
-    assert validate_hwpx(data) == []
-    assert "배포용 문서 본문" in HwpxFile.open(data).text
     free_data, _ = convert_ex(distribution_of(plain_hwp(), bits=0))  # no restriction bit: allowed
     assert validate_hwpx(free_data) == []
+    assert "배포용 문서 본문" in HwpxFile.open(free_data).text
 
 
 def test_other_protection_is_still_refused():
@@ -169,12 +177,8 @@ def test_sample_distribution_document_text_is_korean_text():
     printable = sum(c.isprintable() or c in "\n\t" for c in text)
     assert hangul > 200 and printable == len(text)  # Korean text, no control garbage
     assert "입찰" in text and "2025" in text
-    # the converted document says the same
-    data, _ = convert_ex(HwpFile.open(path), allow_restricted=True)
-    assert validate_hwpx(data) == []
-    assert HwpxFile.open(data).text.replace("\n", "").replace(" ", "")[:100] == text.replace("\n", "").replace(" ", "")[:100]
     with pytest.raises(HwpError):
-        convert_ex(path)  # refused without the explicit override
+        convert_ex(path)  # restricted: read-only
 
 
 # -- the editor ---------------------------------------------------------------------------------------------------------
@@ -235,8 +239,6 @@ def test_cli_convert_respects_the_restriction_flags(tmp_path, capsys):
     out = tmp_path / "r.hwpx"
     assert main(["convert", str(src), str(out)]) == 1
     assert not out.exists() and "restrictions" in capsys.readouterr().err
-    assert main(["convert", str(src), str(out), "--allow-restricted"]) == 0
-    assert validate_hwpx(out.read_bytes()) == []
     free = tmp_path / "f.hwp"
     free.write_bytes(distribution_of(plain_hwp(), bits=0))
     assert main(["convert", str(free), str(tmp_path / "f.hwpx")]) == 0
