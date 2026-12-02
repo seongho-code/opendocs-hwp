@@ -34,7 +34,7 @@ python3 -m venv .venv
 - 글자 입력(한글 입력기 조합 포함), 지우기(Backspace/Delete, 단어 단위), 문단 나누기(Enter), 줄바꿈(Shift+Enter),
   쪽 나누기(Ctrl+Enter), 되돌리기·다시 실행, 마우스·키보드 선택(두 번 클릭 단어, 세 번 클릭 문단), 복사·잘라내기·붙이기
 - 표 셀, 머리말/꼬리말, 각주·미주, 글상자, 캡션 안의 글자 편집. 표 안에서 Tab/Shift+Tab은 다음/이전 셀로 이동
-- 저장(Ctrl+S), 다른 이름으로 저장(Ctrl+Shift+S), HWPX 문서를 .hwp로 저장, 확대/축소
+- 저장(Ctrl+S), 다른 이름으로 저장(Ctrl+Shift+S), HWPX 문서를 .hwp로·HWP 5.0 문서를 .hwpx로 저장, 확대/축소
 - 서식 도구 모음(2단계): 스타일, 글꼴, 크기(크게·작게), 진하게·기울임·밑줄·취소선(Ctrl+B/I/U), 위·아래 첨자,
   글자 색, 형광펜, 정렬(양쪽·왼쪽·가운데·오른쪽·배분, Ctrl+Shift+M/L/C/R/T), 줄 간격.
   아무것도 선택하지 않고 서식을 고르면 다음에 입력하는 글자에 적용됩니다. 저장할 때 새 글자·문단 모양을 문서에 추가합니다
@@ -49,7 +49,17 @@ python3 -m venv .venv
   본문과의 배치(어울림·자리 차지·글 뒤로·글 앞으로), 크기, 위치(기준·정렬·거리), 바깥 여백, 선·채우기를 바꿉니다. 어울림 개체는 글이 피해 갑니다
 - 도형 넣기: 선·사각형·타원·글상자 도구로 쪽 위에 끌어서 그립니다. 글상자에는 바로 글자를 입력합니다
 - 편집 용지(F7): 용지 종류·방향·여백·제본, 구역 나누기(Alt+Shift+Enter), 새 번호로 시작, 감추기(머리말·꼬리말·쪽 번호·테두리·배경)
-- 오른쪽 단추 메뉴(Shift+F10): 잘라내기·복사하기·붙이기, 글자·문단 모양, 표 줄·칸 조작, 개체 속성, 편집 용지, 구역 나누기
+- 오른쪽 단추 메뉴(Shift+F10): 잘라내기·복사하기·붙이기, 글자·문단 모양, 표 줄·칸 조작, 개체 속성·캡션·순서, 하이퍼링크·누름틀 고치기,
+  편집 용지, 다단 설정, 구역 나누기
+- 그림 자르기(대화상자·자르기 손잡이), 회전(회전 손잡이·각도)·뒤집기, 캡션 넣기·지우기(위·아래·왼쪽·오른쪽, 그림·표 번호),
+  개체 순서(맨 앞·맨 뒤·앞으로·뒤로). 표 칸·머리말/꼬리말·각주·글상자 안에도 그림과 도형을 넣습니다
+- 수식(Ctrl+N, M): 한글 수식 스크립트(분수·근호·행렬·적분·합·극한·경우·그리스 문자 등)를 그려 보여 주고, 수식 대화상자에서
+  스크립트를 미리 보며 넣거나 고칩니다(두 번 클릭 또는 Enter)
+- 스타일(F6): 스타일 추가·편집·지우기(쓰던 문단은 고른 스타일로 바뀜). 문단 테두리/배경(문단 모양), 글자 테두리/음영(글자 모양),
+  쪽 테두리/배경(양쪽·홀수·짝수, 종이·본문 기준)
+- 다단 설정: 단 개수·종류(일반·배분·평행)·너비(같게·단마다)·간격·구분선, 단 나누기(Ctrl+Shift+Enter), 다단 나누기(Ctrl+Alt+Enter)
+- 하이퍼링크(Ctrl+K, H; 웹·메일·책갈피, ⌘/Ctrl+클릭으로 따라가기), 책갈피(Ctrl+K, B), 누름틀 만들기·고치기(Ctrl+K, E),
+  숨은 설명(Ctrl+K, D), 문자표(Ctrl+F10), 날짜/시간 넣기, 조판 부호 보기
 - 누름틀: 안 건드린 누름틀에 들어가면 안내문 전체가 선택되어 입력한 글자로 바뀌고, 저장할 때 채운 누름틀로 표시합니다(되돌리기 가능)
 - 글머리표·문단 번호(4단계): 도구 모음의 글머리표·문단 번호 단추와 모양 목록, 수준 올리기·내리기(Ctrl+NumPad +/−).
   새 글머리표·번호 정의는 저장할 때 문서에 추가합니다
@@ -63,8 +73,8 @@ macOS에서는 Ctrl 대신 ⌘를 누릅니다.
 저장할 때는 고친 문단만 다시 쓰고 나머지는 원본 바이트 그대로 둡니다. 결과를 검증해 오류가 있으면 저장하지 않고,
 임시 파일에 쓴 뒤 바꿔치기하므로 저장 도중 문제가 생겨도 원본이 깨지지 않습니다.
 
-아직 안 되는 것: 그림 자르기·회전, 표 칸·머리말 안에 도형 넣기, 수식 표시(자리만 표시)·편집, 폭이 다른 단·단 균형 맞추기,
-HWP 5.0 문서를 HWPX로 저장.
+아직 안 되는 것: 호·곡선·다각형 그리기 도구와 개체 묶기/풀기, 차트·OLE 개체 넣기, 변경 추적(교정), 글맵시.
+수식의 글자 간격과 배분·평행 다단의 균형 규칙은 한글과 조금 다를 수 있습니다.
 고친 문단과 프로그램이 만든 문서의 줄·쪽 나눔은 이 컴퓨터에 있는 글꼴로 계산하므로 한글과 조금 다를 수 있습니다
 (파일에는 영향 없음: 한글이 열 때 다시 배치합니다). 없는 글꼴은 비슷한 글꼴로 대신 보여 줍니다.
 
@@ -185,9 +195,28 @@ data = doc.to_hwp_bytes()
   출력 버전은 현재 한글이 쓰는 5.1.0.1이고, 스트림은 압축합니다.
 - 위 기능(글자·문단 모양, 스타일, 탭·줄바꿈, 구역·단, 표, 그림, 머리말·꼬리말·쪽 번호, 각주·미주, 글머리표·번호·개요)을
   모두 옮기며, 그림 효과(그림자·네온·부드러운 가장자리·반사)도 옮깁니다.
-- 옮기지 못하는 요소(누름틀, 글상자·도형, 수식, OLE, 변경 추적 등)를 만나면 버리지 않고 `HwpError`로 알립니다.
-  한글이 저장한 HWPX도 이 범위 안이면 변환됩니다(hwpxlib 시험 파일 17개 중 7개).
+- 누름틀·하이퍼링크 등 필드, 책갈피, 숨은 설명, 새 번호·감추기, 덧말·글자 겹침, 도형(선·사각형·타원·호·다각형·곡선·묶음)·글상자,
+  수식, 캡션도 옮깁니다. 옮기지 못하는 요소(OLE, 변경 추적, 연결선, 글맵시, 도형 그림자)를 만나면 버리지 않고 `HwpError`로 알립니다.
+  한글이 저장한 HWPX도 이 범위 안이면 변환됩니다(hwpxlib 시험 파일 17개 중 15개; 남은 둘은 변경 추적과 OLE).
 - 줄 배치 정보는 문단마다 한 줄짜리 값만 넣습니다. 한글은 문서를 열 때 다시 배치합니다.
+
+### HWP 5.0(.hwp)을 HWPX로 바꾸기
+
+```python
+from opendocs_hwp import HwpFile
+
+data = HwpFile.open("양식.hwp").to_hwpx()   # HWPX 바이트
+```
+
+```sh
+.venv/bin/opendocs-hwp convert 문서.hwp 문서.hwpx
+```
+
+- DocInfo(글꼴·테두리/배경·글자·문단 모양·탭·번호·글머리표·스타일)는 `header.xml`로, 본문 레코드는 구역 XML로 옮깁니다.
+  표, 그림, 도형·글상자, 수식, 캡션, 머리말·꼬리말, 각주·미주, 필드·책갈피, 바탕쪽, OLE·차트(OLE 개체로)를 옮깁니다.
+- hwplib 시험 파일 42개(배포용 문서 1개 제외)를 바꾼 뒤 편집기 모델로 원본과 비교합니다(`tests/test_hwp5_to_hwpx.py`).
+  옮기지 못하는 것(연결된 외부 그림, 종류를 모르는 도형 그림자)은 `HwpError`로 알리고, 그림 채우기의 외부 그림은 경고와 함께 뺍니다.
+  자세한 대응은 [docs/hwp5-to-hwpx.md](docs/hwp5-to-hwpx.md).
 
 ### 기존 HWPX 문서 읽기·수정
 
@@ -287,7 +316,8 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | HWP 5.0 새 문서: 그림(문단·글자처럼 취급·셀 안), 그림 효과 | 한글 뷰어에서 표시 확인 |
 | HWP 5.0 새 문서: 머리말/꼬리말(양쪽·홀수·짝수), 쪽 번호, 각주, 미주 | 한글 뷰어에서 표시 확인 |
 | HWP 5.0 새 문서: 글머리표, 번호 목록, 개요 번호 | 한글 뷰어에서 표시 확인 |
-| HWP 5.0 새 문서: 누름틀, 글상자·도형, 수식 | 미구현(`HwpError`) |
+| HWP 5.0 새 문서: 누름틀·필드·책갈피, 글상자·도형, 수식, 캡션 | 구현, 한글 뷰어 확인 전 |
+| HWP 5.0 → HWPX 변환 | hwplib 시험 파일 42개를 편집기 모델로 원본과 비교, 한글 뷰어 확인 전 |
 | 브라우저 편집기: 표시, 글자 입력(한글 조합), 지우기, 문단 나누기, 되돌리기, 선택, 클립보드, 셀·머리말·주석·글상자·캡션 편집 | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
 | 브라우저 편집기: 서식 도구 모음(글자·문단 모양, 스타일), 새 모양 추가 저장 | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
 | 브라우저 편집기: 글머리표·문단 번호, 글자·문단 모양 대화상자, 찾기·바꾸기, 인쇄 | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
@@ -296,6 +326,12 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 브라우저 편집기: 누름틀 입력(안내문 바꾸기, 채움 표시) | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
 | 브라우저 편집기: 그림 넣기·크기 바꾸기·지우기(셀 안 포함, HWPX → .hwp 변환 포함) | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
 | 브라우저 편집기: 머리말/꼬리말·쪽 번호·각주·미주 넣기 | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP·HWPX → .hwp, 한글 저장본 수정) |
+| 브라우저 편집기: 개체 옮기기·속성, 도형 넣기, 어울림, 편집 용지·구역·새 번호·감추기, 오른쪽 단추 메뉴 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 그림 자르기·회전·뒤집기, 캡션, 개체 순서, 셀·머리말 안 개체 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 수식 표시·넣기·고치기 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 스타일, 문단·글자·쪽 테두리/배경 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 다단 설정(같지 않은 너비·배분·평행), 단 나누기 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 하이퍼링크·책갈피·누름틀 만들기·숨은 설명·문자표·날짜 | Chrome에서 확인, 한글 뷰어 확인 전 |
 
 확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
 
@@ -323,22 +359,30 @@ src/opendocs_hwp/
     records.py          FileHeader, 압축, 레코드 헤더
     document.py         기존 문서 읽기·수정 API (HwpFile)
     writer.py           새 문서 쓰기 (HWPX 파트 → DocInfo·BodyText 레코드)
+    to_hwpx*.py         HWP 5.0 → HWPX 변환 (DocInfo → header.xml, 레코드 → 구역 XML)
     validate.py         구조 검증기
   app/                  브라우저 편집기 (opendocs-hwp edit)
     server.py           127.0.0.1 전용 서버: 토큰·Host 검사, 열기·저장 API, 폴더 목록
     common.py           두 형식이 함께 쓰는 JSON 문서 모델
     hwpx_model.py       HWPX ↔ 모델 (내보내기, 고친 문단만 되쓰기)
     hwp5_model.py       HWP 5.0 ↔ 모델 (레코드 트리, 고친 문단만 되쓰기)
+    pictures.py, objects.py, furniture.py, sections.py, columns.py, equations.py, styles.py, marks.py
+                        컨트롤 종류별 두 형식 공용 코드 (그림·도형, 머리말·쪽 번호·주석, 편집 용지·구역, 다단, 수식,
+                        스타일·테두리, 하이퍼링크·책갈피·누름틀)
     static/             편집기 화면 (표준 JS 모듈, 빌드 도구 없음)
       js/model.js       문서 모델 편집 (위치, 삽입, 삭제, 직렬화)
       js/layout.js      조판: 줄 나눔, 쪽 나눔, 표·개체·주석 배치, 위치 계산
       js/render.js      쪽마다 SVG로 그리기
       js/editor.js      캐럿, 선택, 키보드·입력기, 되돌리기, 클립보드
       js/app.js         도구 모음, 파일 대화상자, 서버와 통신
+      js/tables.js, pictures.js, objects*.js, furniture.js, pagesetup.js, columns.js, equation.js, eqlayout.js,
+      js/styles.js, borders.js, parabox.js, marks.js, charmap.js, lists.js, dialogs.js, find.js, print.js,
+      js/contextmenu.js  기능별 편집 동작과 대화상자 (eqlayout.js: 수식 스크립트 해석·조판)
 ```
 
 설계 근거와 한글 실제 출력에서 관찰한 사실은 [docs/hwpx-writing-notes.md](docs/hwpx-writing-notes.md)와
-[docs/hwp5-notes.md](docs/hwp5-notes.md),
+[docs/hwp5-notes.md](docs/hwp5-notes.md), 편집기는 [docs/editor-notes.md](docs/editor-notes.md), HWP 5.0 → HWPX 변환은
+[docs/hwp5-to-hwpx.md](docs/hwp5-to-hwpx.md),
 조사 자료는 [reports/HWP 파일 쓰기 구현 자료.md](reports/HWP%20파일%20쓰기%20구현%20자료.md)에 있습니다.
 
 ## 테스트
@@ -354,6 +398,11 @@ src/opendocs_hwp/
 `tests/test_editor_tables.py`·`test_editor_tables_e2e.py`는 새 컨트롤 저장 규약과 표 편집을,
 `tests/test_editor_pictures*.py`는 그림 올리기·넣기·크기 바꾸기를, `tests/test_editor_furniture*.py`는 머리말·쪽 번호·주석 넣기를,
 `tests/test_editor_fields.py`는 누름틀 입력을,
+`tests/test_editor_objects*.py`·`test_editor_objects2*.py`는 개체 옮기기·속성·도형·자르기·회전·캡션·순서를,
+`tests/test_editor_pagesetup*.py`·`test_editor_columns*.py`는 편집 용지·구역·오른쪽 단추 메뉴·다단을,
+`tests/test_editor_equations*.py`는 수식 해석·넣기·고치기를, `tests/test_editor_styles*.py`는 스타일과 테두리/배경을,
+`tests/test_editor_marks*.py`는 하이퍼링크·책갈피·누름틀 만들기·숨은 설명·문자표를,
+`tests/test_hwp5_to_hwpx.py`는 HWP 5.0 → HWPX 변환을,
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
