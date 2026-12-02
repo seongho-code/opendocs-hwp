@@ -132,9 +132,10 @@ def _new_tokens(text: str, tab_raw: bytes | None) -> list[_Tok]:
 class HwpParagraph:
     """A paragraph of a section (body, table cell, note, header...)."""
 
-    def __init__(self, section: "HwpSection", header: R.Record) -> None:
+    def __init__(self, section: "HwpSection", header: R.Record, hint: int = -1) -> None:
         self.section = section
         self.header = header
+        self._hint = hint  # where the header was last found in section.records (checked before searching)
 
     def __repr__(self) -> str:
         return f"<HwpParagraph {self.text[:30]!r}>"
@@ -142,8 +143,13 @@ class HwpParagraph:
     # -- record access --
 
     def _index(self) -> int:
-        for i, r in enumerate(self.section.records):
+        records = self.section.records
+        h = self._hint
+        if 0 <= h < len(records) and records[h] is self.header:
+            return h
+        for i, r in enumerate(records):
             if r is self.header:
+                self._hint = i
                 return i
         raise ValueError("paragraph is no longer in its section")
 
@@ -534,7 +540,7 @@ def _list_paragraphs(section: "HwpSection", header_index: int) -> list[HwpParagr
         if r.level < level or (r.level == level and r.tag != R.TAG_PARA_HEADER):
             break
         if r.level == level:
-            paragraph = HwpParagraph(section, r)
+            paragraph = HwpParagraph(section, r, i)
             out.append(paragraph)
             if paragraph.is_last:
                 break
@@ -678,13 +684,13 @@ class HwpSection:
     @property
     def paragraphs(self) -> list[HwpParagraph]:
         """Top-level paragraphs (level 0)."""
-        return [HwpParagraph(self, r) for r in self.records if r.tag == R.TAG_PARA_HEADER and r.level == 0]
+        return [HwpParagraph(self, r, i) for i, r in enumerate(self.records) if r.tag == R.TAG_PARA_HEADER and r.level == 0]
 
     def iter_paragraphs(self) -> Iterator[HwpParagraph]:
         """All paragraphs in record order, including those in tables, notes and headers."""
-        for r in list(self.records):
+        for i, r in enumerate(list(self.records)):
             if r.tag == R.TAG_PARA_HEADER:
-                yield HwpParagraph(self, r)
+                yield HwpParagraph(self, r, i)
 
     @property
     def tables(self) -> list[HwpTable]:
@@ -992,7 +998,12 @@ class HwpFile:
 def _preview_text(doc: HwpFile, limit: int = 1024) -> bytes:
     """PrvText: the beginning of the text, UTF-16LE (as 한글 writes it)."""
     lines = []
+    size = 0
     for p in doc.iter_paragraphs():
-        lines.append(p.text.replace("\n", " "))
+        line = p.text.replace("\n", " ")
+        lines.append(line)
+        size += len(line) + 2
+        if size > limit:  # only the beginning is kept: no need to read the whole document
+            break
     text = "\r\n".join(lines)[:limit]
     return text.encode("utf-16-le")

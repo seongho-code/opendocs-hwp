@@ -1007,11 +1007,76 @@ function pickFurniture(active, number) {
   return active[side] || active.BOTH || null;
 }
 
-export function layoutDocument(doc, env) {
-  const pages = [];
+// ---------------------------------------------------------- incremental --
+//
+// layoutDocument(doc, env, prev) may start from the previous layout of (nearly) the same document: while it flows
+// the paragraphs of the body it records, before each one, a snapshot of its whole state (`snap`). The next layout
+// restarts at the snapshot of the first paragraph that changed (the page it was on is cut back to that point, the
+// pages before are reused as they are) and goes on until its state equals the snapshot the old layout had before the
+// same (unchanged) paragraph, a "re-synchronisation": from there on everything would come out the same, so the old
+// pages after it are taken over. The result is exactly what a full layout gives (tests/test_editor_perf.py checks it).
+// The old layout is consumed: its pages are edited in place.
+
+const sameShell = (a, b) => {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) if (k !== 'paragraphs' && a[k] !== b[k]) return false;
+  return true;
+};
+
+const samePrefixes = (a, b) => {
+  for (const [p, v] of b) {
+    const o = a.get(p);
+    if (o !== undefined && (o.text !== v.text || o.cs !== v.cs || o.gap !== v.gap || o.gapUnits !== v.gapUnits || o.autoIndent !== v.autoIndent)) return false;
+  }
+  return true;
+};
+
+// What can be reused of `prev` for `doc`: {k0, a0, snap, last, tail, delta} or null (lay everything out).
+function planIncremental(doc, env, prev) {
+  const ck = prev?.ck;
+  if (!ck || ck.useStored !== options.useStored || ck.secs.length !== doc.sections.length) return null;
+  const pe = prev.env;
+  if (pe.shapesKey !== env.shapesKey || pe.labelsKey !== env.labelsKey || !samePrefixes(pe.prefixes, env.prefixes)) return null;
+  let k0 = -1;
+  let last = -1;
+  const diff = [];
+  for (let k = 0; k < doc.sections.length; k++) {
+    const sec = doc.sections[k];
+    const old = ck.secs[k];
+    if (!sameShell(sec, old.sec)) return null;
+    if (sec.paragraphs === old.paras) continue;
+    if (k0 < 0) k0 = k;
+    last = k;
+    const a = sec.paragraphs;
+    const b = old.paras;
+    let pre = 0;
+    const n = Math.min(a.length, b.length);
+    while (pre < n && a[pre] === b[pre]) pre++;
+    let suf = 0;
+    while (suf < n - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+    diff[k] = { pre, tail: a.length - suf, delta: b.length - a.length };
+  }
+  if (k0 < 0) return { same: true };
+  // restart a little earlier: a snapshot must exist, and 다음 문단과 함께 looks at the paragraphs that follow
+  const paras = doc.sections[k0].paragraphs;
+  const snaps = ck.secs[k0].snaps;
+  let a0 = Math.min(diff[k0].pre, paras.length - 1, snaps.length - 1);
+  while (a0 > 0 && (!snaps[a0] || env.ps(paras[a0 - 1].ps).keepWithNext)) a0 -= 1;
+  if (a0 < 0 || !snaps[a0]) return null;
+  return { k0, a0, snap: snaps[a0], last, diff };
+}
+
+export function layoutDocument(doc, env, prev = null) {
+  const plan = prev ? planIncremental(doc, env, prev) : null;
+  if (plan?.same) return { ...prev, env, doc };
+  const ckSecs = [];
+  let ckFinal = null;
+  let spliced = false;
+  let pages = [];
   let pageNo = 0;
-  const headers = { BOTH: null, ODD: null, EVEN: null };
-  const footers = { BOTH: null, ODD: null, EVEN: null };
+  let headers = { BOTH: null, ODD: null, EVEN: null };
+  let footers = { BOTH: null, ODD: null, EVEN: null };
   let pageNum = null;
   let page = null;
   let y = 0;
@@ -1020,6 +1085,7 @@ export function layoutDocument(doc, env) {
   let si = 0;
   // columns: the definition in force, the current column and the region they started at
   let cols = null;
+  let colsKey = '';
   let col = 0;
   let cx = 0;
   let cw = 0;
@@ -1161,6 +1227,7 @@ export function layoutDocument(doc, env) {
       y = Math.max(y, regionMax);
     }
     cols = def;
+    colsKey = JSON.stringify(def);
     col = 0;
     regionTop = y;
     regionMax = y;
@@ -1176,11 +1243,10 @@ export function layoutDocument(doc, env) {
   const bottom = () => g.body.y + g.body.h - page.notesH;
   const furniture = it => {
     if (it.kind === 'header' || it.kind === 'footer') {
-      const set = it.kind === 'header' ? headers : footers;
-      set[it.apply || 'BOTH'] = it;
-      if ((it.apply || 'BOTH') === 'BOTH') {
-        if (it.kind === 'header') { headers.ODD = null; headers.EVEN = null; } else { footers.ODD = null; footers.EVEN = null; }
-      }
+      // copy on write: snapshots keep the sets as they were
+      const set = { ...(it.kind === 'header' ? headers : footers), [it.apply || 'BOTH']: it };
+      if ((it.apply || 'BOTH') === 'BOTH') { set.ODD = null; set.EVEN = null; }
+      if (it.kind === 'header') headers = set; else footers = set;
       page.header = pickFurniture(headers, page.number);
       page.footer = pickFurniture(footers, page.number);
     } else if (it.kind === 'pageNum') {
@@ -1302,12 +1368,127 @@ export function layoutDocument(doc, env) {
     page.items.push(entry);
   };
 
-  const flow = (list, paragraphs, zone) => {
+  // The whole state of the flow (see "incremental" above).
+  const snapshot = (wraps = null) => ({
+    page, pageIdx: page.index, items: page.items.length, notes: page.notes.length, notesH: page.notesH, number: page.number,
+    header: page.header, footer: page.footer, pnum: page.pageNum, hide: page.hide, pageNo, headers, footers, pageNum, y, empty,
+    col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial, regionForced, regionMeasured, serial,
+    anchor, lastV, dirty, g, si, wraps,
+  });
+  const sameFurniture = (a, b) => a === b || (a.BOTH === b.BOTH && a.ODD === b.ODD && a.EVEN === b.EVEN);
+  const sameHide = (a, b) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
+  const sameWraps = (a, b) => {
+    if (a.length !== b.length) return false;
+    for (let k = 0; k < a.length; k++) {
+      const u = a[k];
+      const v = b[k];
+      if (u.pg !== v.pg || u.serial !== v.serial || u.x0 !== v.x0 || u.y0 !== v.y0 || u.x1 !== v.x1 || u.y1 !== v.y1 || u.flow !== v.flow) return false;
+    }
+    return true;
+  };
+  const liveWraps = list => list.filter(o => o.pg === page.index && o.serial === serial);
+  // Is the flow, right now, in the state `o` was taken in?
+  const sameState = (o, wraps) => o.pageIdx === page.index && o.y === y && o.pageNo === pageNo && o.empty === empty && o.col === col &&
+    o.cx === cx && o.cw === cw && o.number === page.number && o.serial === serial && o.anchor === anchor && o.lastV === lastV &&
+    o.dirty === dirty && o.notes === page.notes.length && o.notesH === page.notesH && o.regionTop === regionTop &&
+    o.regionMax === regionMax && o.rowTop === rowTop && o.regionSerial === regionSerial && o.regionForced === regionForced &&
+    o.regionMeasured === regionMeasured && o.colsKey === colsKey && o.si === si && o.pageNum === pageNum &&
+    sameFurniture(o.headers, headers) && sameFurniture(o.footers, footers) && sameHide(o.hide, page.hide) &&
+    o.header === page.header && o.footer === page.footer && o.pnum === page.pageNum && sameWraps(o.wraps, wraps);
+  // Go back to the state of `o`: the page it was on is cut back to what it held then.
+  const restore = (o, copy = null) => {
+    pages = pages.slice(0, o.pageIdx + 1);
+    if (copy) {
+      // the old page stays as it was (its rest may be taken over later); this layout gets a cut-back copy of it
+      const was = o.page;
+      page = { ...was, items: was.items.slice(0, o.items), notes: was.notes.slice(0, o.notes) };
+      pages[o.pageIdx] = page;
+      for (let k = copy.from - 1; k >= 0; k--) { // the snapshots before it on that page belong to the copy
+        const t = copy.snaps[k];
+        if (!t) continue;
+        if (t.page !== was) break;
+        t.page = page;
+      }
+      o = { ...o, page };
+    } else {
+      page = o.page;
+      page.items.length = o.items;
+      page.notes.length = o.notes;
+    }
+    page.notesH = o.notesH;
+    page.number = o.number;
+    page.header = o.header;
+    page.footer = o.footer;
+    page.pageNum = o.pnum;
+    page.hide = o.hide;
+    delete page.flat;
+    delete page.idx;
+    ({ pageNo, headers, footers, pageNum, y, empty, col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial,
+      regionForced, regionMeasured, serial, anchor, lastV, dirty, g, si } = o);
+  };
+  // The old layout from `o` on is what this one would give: take its pages over.
+  // `shift`: {list, by} when paragraphs were added/removed: the entries of that list after them get new indices.
+  const splice = (o, snaps, from, fin, shift) => {
+    const old = o.page;
+    const now = page;
+    const dItems = now.items.length - o.items;
+    const dNotes = now.notes.length - o.notes;
+    const renumber = arr => {
+      for (const e of arr) if (e.list === shift.list && e.pi !== undefined) e.pi -= shift.by;
+    };
+    if (shift) {
+      renumber(old.items.slice(o.items));
+      for (let k = old.index + 1; k <= fin.pageIdx; k++) {
+        const pg = prev.pages[k];
+        renumber(pg.items);
+        if (pg.flat) renumber(pg.flat);
+        if (pg.idx) {
+          renumber(pg.idx.lines);
+          pg.idx.byPara = groupLines(pg.idx.lines);
+        }
+      }
+    }
+    for (let k = o.items; k < old.items.length; k++) now.items.push(old.items[k]);
+    for (let k = o.notes; k < old.notes.length; k++) now.notes.push(old.notes[k]);
+    now.notesH = old.notesH;
+    now.number = old.number;
+    now.header = old.header;
+    now.footer = old.footer;
+    now.pageNum = old.pageNum;
+    now.hide = old.hide;
+    // the snapshots on this page point at the new page object now
+    for (const t of [...snaps.slice(from), fin]) {
+      if (t && t.page === old) { t.page = now; t.items += dItems; t.notes += dNotes; }
+    }
+    for (let k = old.index + 1; k <= fin.pageIdx; k++) pages.push(prev.pages[k]);
+    spliced = true;
+    restore(fin);
+    delete page.flat;
+    delete page.idx;
+  };
+
+  const flow = (list, paragraphs, zone, rec = null) => {
     anchor = null;
     lastV = null;
     dirty = false;
-    const activeWraps = []; // 어울림 objects placed so far: {page, serial, x0, y0, x1, y1, flow} in page units
-    paragraphs.forEach((p, pi) => {
+    let activeWraps = []; // 어울림 objects placed so far: {pg, serial, x0, y0, x1, y1, flow} in page units
+    let from = 0;
+    if (rec?.resume) { // start from the snapshot of the first changed paragraph
+      restore(rec.resume, { from: rec.start, snaps: rec.snaps });
+      activeWraps = [...rec.resume.wraps];
+      from = rec.start;
+    }
+    for (let pi = from; pi < paragraphs.length; pi++) {
+      const p = paragraphs[pi];
+      if (rec) {
+        const old = rec.tail !== undefined && pi >= rec.tail ? rec.old[pi + rec.delta] : null;
+        if (old && sameState(old, liveWraps(activeWraps))) {
+          rec.snaps = rec.snaps.concat(rec.old.slice(pi + rec.delta));
+          splice(old, rec.snaps, pi, prev.ck.final, rec.delta ? { list, by: rec.delta } : null);
+          return;
+        }
+        rec.snaps[pi] = cols.type === 'BALANCED_NEWSPAPER' && cols.n > 1 ? null : snapshot(liveWraps(activeWraps));
+      }
       for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols && zone === 'body') setCols(columnsOf(it.cols, g), true);
       const L0 = layoutParagraph(p, cw, env);
       let L = L0;
@@ -1328,12 +1509,12 @@ export function layoutDocument(doc, env) {
       for (const a of L0.wraps) {
         const [fx, fy] = floatXY(a.item, a.obj.w, a.obj.h, paraTop, cx, cw, g);
         const m = a.item.outMargin || [0, 0, 0, 0];
-        mine.push({ page: paraPage, serial, x0: fx - m[0], y0: fy - m[2], x1: fx + a.obj.w + m[1],
+        mine.push({ pg: paraPage.index, serial, x0: fx - m[0], y0: fy - m[2], x1: fx + a.obj.w + m[1],
           y1: fy + (a.obj.fullH ?? a.obj.h) + m[3], flow: a.item.pos?.textFlow || 'BOTH_SIDES' });
       }
       if (!L0.stored) {
         const first = paraTop + L0.before;
-        const obs = [...activeWraps.filter(o => o.page === paraPage && o.serial === serial && o.y1 > first), ...mine];
+        const obs = [...activeWraps.filter(o => o.pg === paraPage.index && o.serial === serial && o.y1 > first), ...mine];
         if (obs.length) {
           L = layoutParagraph(p, cw, env, obs.map(o => ({ x0: o.x0 - cx, y0: o.y0 - first, x1: o.x1 - cx, y1: o.y1 - first, flow: o.flow })));
         }
@@ -1408,19 +1589,49 @@ export function layoutDocument(doc, env) {
         placeFloat(f, paraTop, list, pi);
         page = keep;
       }
-    });
+    }
   };
 
+  if (plan) pages = prev.pages;
   doc.sections.forEach((sec, k) => {
-    si = k;
-    g = geometry(sec);
-    env.tabStop = sec.tabStop || 8000;
-    if (sec.pageStart) pageNo = sec.pageStart - 1;
-    setCols(columnsOf(null, g));
-    newPage();
-    flow(`s${k}`, sec.paragraphs, 'body');
+    if (spliced) return;
+    if (plan && k < plan.k0) {
+      ckSecs.push(prev.ck.secs[k]);
+      return;
+    }
+    const rec = { snaps: [], paras: sec.paragraphs };
+    const resume = plan && k === plan.k0;
+    if (resume) {
+      rec.resume = plan.snap;
+      rec.start = plan.a0;
+      rec.snaps = prev.ck.secs[k].snaps.slice(0, plan.a0);
+      env.tabStop = sec.tabStop || 8000;
+    } else {
+      si = k;
+      g = geometry(sec);
+      env.tabStop = sec.tabStop || 8000;
+      if (sec.pageStart) pageNo = sec.pageStart - 1;
+      setCols(columnsOf(null, g));
+      newPage();
+    }
+    if (plan && k >= plan.last) { // the paragraphs after the last change may be taken over once the flow is back in step
+      const d = plan.diff[k];
+      rec.tail = d ? d.tail : 0;
+      rec.delta = d ? d.delta : 0;
+      rec.old = prev.ck.secs[k].snaps;
+    }
+    ckSecs.push({ sec, paras: sec.paragraphs, snaps: rec.snaps, rec });
+    flow(`s${k}`, sec.paragraphs, 'body', rec);
+    ckSecs[ckSecs.length - 1].snaps = rec.snaps;
   });
-  if (page) finishRegion(true);
+  if (spliced) {
+    // the sections after the one the flow got back in step in are the old ones
+    for (let k = ckSecs.length; k < doc.sections.length; k++) ckSecs.push(prev.ck.secs[k]);
+    ckFinal = prev.ck.final;
+  } else {
+    if (page) finishRegion(true);
+    ckFinal = snapshot();
+  }
 
   // endnotes follow the text of the last section
   const endnotes = [];
@@ -1443,7 +1654,8 @@ export function layoutDocument(doc, env) {
       y += NOTE_BETWEEN;
     }
   }
-  return { pages, env };
+  for (const c of ckSecs) delete c.rec;
+  return { pages, env, doc, ck: { useStored: options.useStored, secs: ckSecs, final: ckFinal } };
 }
 
 // ---------------------------------------------------------- display list --
@@ -1694,27 +1906,66 @@ export function offAt(line, x) {
   return line.end;
 }
 
-// All line entries of all pages, and per paragraph, in order.
+// The line and cell entries of one page (cached on the page; a page that an incremental layout keeps keeps them).
+function pageRecords(page, pageIndex, env) {
+  if (page.idx && page.idx.pageIndex === pageIndex) return page.idx;
+  const lines = [];
+  const cells = [];
+  for (const e of flatten(page, env)) {
+    if (e.k === 'line') lines.push({ ...e, pageIndex });
+    else if (e.k === 'cell') cells.push({ ...e, pageIndex });
+  }
+  page.idx = { pageIndex, lines, cells, byPara: groupLines(lines) };
+  return page.idx;
+}
+
+// The lines of each paragraph, by "<list>#<paragraph>".
+function groupLines(lines) {
+  const byPara = new Map();
+  for (const rec of lines) {
+    const key = `${rec.list}#${rec.pi}`;
+    const hit = byPara.get(key);
+    if (hit) hit.push(rec); else byPara.set(key, [rec]);
+  }
+  return byPara;
+}
+
+// All line entries of all pages, and per paragraph, in order. `byPara` is made at once, `cells` and `all` when
+// first used (they are only needed for the occasional selection or search).
 export function indexLines(layout) {
   if (layout.lineIndex) return layout.lineIndex;
   const byPara = new Map();
-  const cells = new Map();
-  const all = [];
-  layout.pages.forEach((page, pageIndex) => {
-    for (const e of flatten(page, layout.env)) {
-      if (e.k === 'line') {
-        const rec = { ...e, pageIndex };
-        all.push(rec);
-        const key = `${e.list}#${e.pi}`;
-        if (!byPara.has(key)) byPara.set(key, []);
-        byPara.get(key).push(rec);
-      } else if (e.k === 'cell') {
-        if (!cells.has(e.list)) cells.set(e.list, []);
-        cells.get(e.list).push({ ...e, pageIndex });
-      }
+  const recs = layout.pages.map((page, pageIndex) => pageRecords(page, pageIndex, layout.env));
+  for (const { byPara: m } of recs) {
+    for (const [key, list] of m) {
+      const hit = byPara.get(key);
+      if (hit) hit.push(...list); else byPara.set(key, list.length === 1 ? [list[0]] : list.slice());
     }
-  });
-  layout.lineIndex = { byPara, cells, all };
+  }
+  let cells = null;
+  let all = null;
+  layout.lineIndex = {
+    byPara,
+    get cells() {
+      if (!cells) {
+        cells = new Map();
+        for (const r of recs) {
+          for (const c of r.cells) {
+            const hit = cells.get(c.list);
+            if (hit) hit.push(c); else cells.set(c.list, [c]);
+          }
+        }
+      }
+      return cells;
+    },
+    get all() {
+      if (!all) {
+        all = [];
+        for (const r of recs) for (const rec of r.lines) all.push(rec);
+      }
+      return all;
+    },
+  };
   return layout.lineIndex;
 }
 
