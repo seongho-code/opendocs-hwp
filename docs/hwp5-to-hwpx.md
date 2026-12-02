@@ -29,14 +29,12 @@ hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모�
 - 형광펜(range tag)은 HWPX 어댑터에서 marker 항목으로 보이고 HWP5 어댑터는 보이지 않음.
 - OLE/차트는 HWP5 어댑터가 도형 종류 `ole`로, HWPX 어댑터가 `ole` 항목으로 보임.
 - 쪽 테두리가 테두리/배경 0("없음")을 가리키면 변환기가 빈 테두리/배경 하나를 덧붙입니다(HWPX는 0 참조를 받지 않음). 비교에서 그 하나는 제외.
-- basic_etc의 그러데이션은 HWP5 어댑터가 읽지 못해 HWPX 쪽에만 보임.
 - HWPX → HWP → HWPX: hwpxlib 샘플과 writer 시연 파일(`demo_*`, `reader_writer_*`, `tool_*`)을 한 바퀴 돌려 같은 방식으로 비교합니다.
 
 ## 알게 된 점
 
 - [관찰] 한글이 만든 파일(basic_etc.hwp)의 그러데이션 채우기는 종류 1바이트 + 나머지 다섯 값 INT32입니다. 스펙 표 28의 INT16 6개와 다릅니다.
-  변환기는 관찰된 배치를 먼저 시도하고(각도·색 수 범위 검사) 안 맞으면 스펙 배치로 읽습니다. `hwp5/writer.py`와 `app/hwp5_model.py`는 INT16 배치를 쓰므로
-  그러데이션을 쓴 문서를 한글이 어떻게 읽는지 확인이 필요합니다(이 작업에서는 고치지 않음).
+  변환기와 `app/hwp5_model.py`는 관찰된 배치를 먼저 시도하고(각도·색 수 범위 검사) 안 맞으면 스펙 배치로 읽습니다. `hwp5/writer.py`는 관찰된 배치로 씁니다.
 - [관찰] 같은 파일의 이미지 채우기는 링크 BinData(0)를 가리켜서 그림 없이 경고만 남깁니다.
 - [관찰] OLE는 `BinData/oleN.ole`에 4바이트 크기 머리를 붙인 채로 두고 manifest는 `isEmbeded="0"`입니다(hwpxlib의 SimpleOLE과 같은 모양).
 - [추정] 바탕쪽은 `Contents/masterPageN.xml`(루트 `hm:masterPage`)로 만들어 manifest와 spine에 올리고 `secPr`의 `hp:masterPage idRef`로 연결합니다.

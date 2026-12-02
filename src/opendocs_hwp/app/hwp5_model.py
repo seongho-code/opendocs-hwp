@@ -366,8 +366,13 @@ def parse_fill(d: bytes, pos: int) -> tuple[dict, int]:
         if color_hex(face):
             out["color"] = color_hex(face)
     if kind & 4:
-        gtype, angle, cx, cy, _step, num = struct.unpack_from("<hhhhhh", d, pos)
-        pos += 12
+        # [관찰] 한글 writes a BYTE type and five INT32 (basic_etc.hwp); the spec's table 28 says six INT16
+        gtype, angle, cx, cy, _step, num = struct.unpack_from("<B5i", d, pos) if len(d) >= pos + 21 else (0,) * 6
+        if 1 < num <= 64 and -720 <= angle <= 720 and len(d) >= pos + 21 + 4 * num:
+            pos += 21
+        else:
+            gtype, angle, cx, cy, _step, num = struct.unpack_from("<hhhhhh", d, pos)
+            pos += 12
         if not 1 < num <= 64:
             raise ValueError("bad gradation")
         if num > 2:

@@ -149,7 +149,9 @@ def fill_bytes(brush: ET.Element | None, bin_ids: dict[str, int] | None = None) 
             colors = (colors + [0xFFFFFF, 0xFFFFFF])[:2]
         num = len(colors)
         kind |= 4
-        body += struct.pack("<6h", GRADIENT_TYPES.get(grad.get("type", "LINEAR"), 1), _int(grad.get("angle")),
+        # [관찰] 한글 writes the type as one byte and the other five values as INT32 (hwplib basic_etc.hwp),
+        # not the six INT16 of the spec's table 28
+        body += struct.pack("<B5i", GRADIENT_TYPES.get(grad.get("type", "LINEAR"), 1), _int(grad.get("angle")),
                             _int(grad.get("centerX")), _int(grad.get("centerY")), _int(grad.get("step"), 50), num)
         if num > 2:  # change positions, spread evenly (OWPML stores none)
             body += b"".join(struct.pack("<i", round(100 * k / (num - 1))) for k in range(num))

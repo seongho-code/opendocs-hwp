@@ -347,11 +347,12 @@ def test_gradient_and_image_fills():
                 'stepCenter="40" alpha="0"><hc:color value="#FF0000"/><hc:color value="#0000FF"/></hc:gradation></hc:fillBrush>')
     brush = ET_fill(gradient)
     from opendocs_hwp.hwp5.writer import fill_bytes
-    assert fill_bytes(brush) == (struct.pack("<I6h", 4, 1, 90, 0, 0, 50, 2) + struct.pack("<II", 0x0000FF, 0xFF0000)
+    # [관찰] 한글 writes a BYTE type and five INT32 (hwplib basic_etc.hwp), not the six INT16 of the spec table
+    assert fill_bytes(brush) == (struct.pack("<IB5i", 4, 1, 90, 0, 0, 50, 2) + struct.pack("<II", 0x0000FF, 0xFF0000)
                                  + struct.pack("<I", 1) + b"\x28" + b"\x00")
     three = ET_fill(gradient.replace('colorNum="2"', 'colorNum="3"').replace(
         '<hc:color value="#0000FF"/>', '<hc:color value="#00FF00"/><hc:color value="#0000FF"/>'))
-    assert fill_bytes(three)[16:28] == struct.pack("<3i", 0, 50, 100)
+    assert fill_bytes(three)[25:37] == struct.pack("<3i", 0, 50, 100)
     image = ET_fill('<hc:fillBrush><hc:imgBrush mode="TOTAL"><hc:img binaryItemIDRef="image1" bright="0" contrast="0" '
                     'effect="REAL_PIC" alpha="0"/></hc:imgBrush></hc:fillBrush>')
     assert fill_bytes(image, {"image1": 3}) == (struct.pack("<I", 2) + struct.pack("<BbbBH", 5, 0, 0, 0, 3)

@@ -142,10 +142,10 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
                     ia.pop("shape")
                     for k in ("angle", "flipH", "flipV", "cur"):  # read for shapes only by the HWPX adapter
                         ia.pop(k, None)
-    # - the HWP5 adapter cannot read a gradient fill whose bytes follow table 28 exactly and leaves it out
+    # - a fill image that is linked, not embedded, is dropped by the converter with a warning (basic_etc.hwp)
     for k, fill in a.get("borderFills", {}).items():
-        if "gradient" not in fill and "gradient" in b["borderFills"].get(k, {}):
-            b["borderFills"][k].pop("gradient")
+        if str(fill.get("image", {}).get("src", "")).startswith("missing:") and "image" not in b["borderFills"].get(k, {}):
+            fill.pop("image")
     issues: list[str] = []
     _drop_where(a, b, "", issues)
     return issues
