@@ -509,7 +509,11 @@ export function layoutParagraph(p, width, env) {
     if (wrap === 'BEHIND_TEXT' || wrap === 'IN_FRONT_OF_TEXT' || vrel === 'PAPER' || vrel === 'PAGE') floats.push(a);
     else blocks.push(a);
   }
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats, stored: !!stored };
+  // [관찰] a paragraph that only holds objects placed above/below the text: 한글 keeps its empty line at
+  // the objects' top (stored segment width 0), so the line adds no height after them
+  const objectOnly = blocks.length > 0 && atoms.every(a => a.type === 'hidden' || a.type === 'anchor');
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats,
+    stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
   return L;
@@ -680,7 +684,8 @@ export function placeList(listId, paragraphs, width, env) {
     const L = layoutParagraph(p, width, env);
     const top = y;
     y += L.before;
-    if (!L.stored) dirty = true;
+    if (!L.stored && !L.objectOnly) dirty = true;
+    const linesTop = y;
     const blocks = [];
     for (const b of L.blocks) {
       const it = b.item;
@@ -691,13 +696,22 @@ export function placeList(listId, paragraphs, width, env) {
       anchor = null;
     }
     const lineYs = [];
-    for (const line of L.lines) {
-      if (L.stored && !dirty) {
-        if (anchor === null) anchor = y - line.vpos;
-        y = anchor + line.vpos;
+    if (L.objectOnly) {
+      let h = 0;
+      for (const line of L.lines) {
+        lineYs.push(linesTop + h);
+        h += line.height;
       }
-      lineYs.push(y);
-      y += line.height;
+      y = Math.max(y, linesTop + h);
+    } else {
+      for (const line of L.lines) {
+        if (L.stored && !dirty) {
+          if (anchor === null) anchor = y - line.vpos;
+          y = anchor + line.vpos;
+        }
+        lineYs.push(y);
+        y += line.height;
+      }
     }
     y += L.after;
     entries.push({ pi, L, top, blocks, lineYs, floats: L.floats });
@@ -705,7 +719,7 @@ export function placeList(listId, paragraphs, width, env) {
   // 한글 does not count the line spacing below the last line of a list
   // (a cell is as tall as its margins plus the text).
   const lastE = entries[entries.length - 1];
-  if (lastE && lastE.L.lines.length) {
+  if (lastE && lastE.L.lines.length && !lastE.L.objectOnly) {
     const ll = lastE.L.lines[lastE.L.lines.length - 1];
     y -= Math.max(ll.height - ll.ascent - ll.descent, 0);
   }
@@ -996,22 +1010,52 @@ export function layoutDocument(doc, env) {
       if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
       else if (p.columnBreak && !empty) advance();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
-      if (!L.stored) dirty = true;
+      if (!L.stored && !L.objectOnly) dirty = true;
       const paraTop = y;
       const paraPage = page;
       y += L.before;
+      const top = { y, page, x: cx, w: cw, cs: serial };
       for (const b of L.blocks) {
         if (b.obj.kind === 'table') placeTable(b, list, pi, zone);
         else placeObject(b, list, pi, zone);
         anchor = null;
         lastV = null;
       }
-      L.lines.forEach((line, li) => {
-        const snap = L.stored && !dirty;
+      if (L.objectOnly) {
+        // the empty line stays at the objects' top, on the page where they start
+        let at = top;
+        if (top.page !== page || top.cs !== serial) {
+          const own = e => e.list === list && e.pi === pi && (e.k === 'table' || e.k === 'object' || e.k === 'caption');
+          if (!top.page.items.some(own)) {
+            for (let k = top.page.index + 1; k < pages.length; k++) {
+              const e = pages[k].items.find(own);
+              if (e) {
+                at = { y: e.y, page: pages[k], x: e.x, w: top.w, cs: pages[k] === page ? serial : top.cs };
+                break;
+              }
+            }
+          }
+        }
+        let h = 0;
+        L.lines.forEach((line, li) => {
+          at.page.items.push({ k: 'line', list, pi, L, li, x: at.x, y: at.y + h, zone, cx0: at.x, cx1: at.x + at.w, cs: at.cs });
+          h += line.height;
+        });
+        if (at.page === page && at.cs === serial) y = Math.max(y, at.y + h);
+        empty = false;
+      }
+      if (!L.objectOnly) L.lines.forEach((line, li) => {
+        let snap = L.stored && !dirty;
         if (snap) {
           // 한글 started a new column or page where the stored position goes back
           if (lastV !== null && line.vpos < lastV && !empty) advance();
-        } else {
+          else if (!empty && (anchor === null ? y : anchor + line.vpos) + line.ascent + line.descent > bottom() + 1) {
+            // our page is fuller than 한글's (e.g. an edited table above grew): measure from here on
+            dirty = true;
+            snap = false;
+          }
+        }
+        if (!snap) {
           const need = line.ascent + line.descent + noteHeight(line, L);
           if (y + need > bottom() && !empty) advance();
         }
