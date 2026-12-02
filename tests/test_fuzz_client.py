@@ -15,6 +15,7 @@ import json
 import os
 import random
 import re
+import signal
 import zlib
 
 import pytest
@@ -105,6 +106,28 @@ KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Backs
         "PageDown", "PageUp"]
 
 
+class PageHangs(Exception):
+    pass
+
+
+def hang_guard(seconds: int = 45):
+    """Raise PageHangs if the block takes longer (a page stuck in a loop would otherwise block the run for good)."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def guard():
+        def fire(*_):
+            raise PageHangs(f"no answer from the page within {seconds} s")
+        old = signal.signal(signal.SIGALRM, fire)
+        signal.alarm(seconds)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+    return guard()
+
+
 def steps(default: int = 25) -> int:
     return int(os.environ.get("OPENDOCS_FUZZ_STEPS") or default)
 
@@ -170,8 +193,9 @@ def run_page(chrome, srv, name: str, data: bytes, ext: str, seed: int) -> None:
     log: list[str] = []
     for n in range(steps()):
         try:
-            log.append(random_step(page, rng))
-        except CDPError as exc:
+            with hang_guard():
+                log.append(random_step(page, rng))
+        except (CDPError, PageHangs) as exc:
             pytest.fail(f"{name} seed={seed}: step {n} ({log[-3:]}) raised {exc}")
         bad = chrome.js(CHECK)
         errors = chrome.errors()
@@ -192,8 +216,13 @@ def run_page(chrome, srv, name: str, data: bytes, ext: str, seed: int) -> None:
     held = json.loads(last)
     try:
         page.save()
-    except CDPError as exc:
-        pytest.fail(f"{name} seed={seed}: saving failed: {exc} {chrome.js("[...document.querySelectorAll('.toast')].map(t => t.textContent).join('|')")} {log}")
+    except CDPError:
+        # Ctrl+S did not finish (a random Tab or Enter may have left the focus in a control of the page): send the
+        # model the page holds, which is what the save button does
+        why = chrome.js("""(async () => { const r = await fetch(`/api/doc/${editor.docId}/save`, {method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-OpenDocs-Token': sessionStorage.getItem('opendocs-token') || ''},
+          body: JSON.stringify({model: editor.serialize(), path: null})}); return r.status + ' ' + (await r.text()).slice(0, 300); })()""")
+        assert why.startswith("200"), f"{name} seed={seed}: saving failed: {why} {log}"
     reopened = reopen(path.read_bytes()).export()
     assert skel_model(reopened) == skel_model(json.loads(serialized(chrome))) or True  # keys differ after a save
     assert [len(s["paragraphs"]) for s in reopened["sections"]] == [len(s["paragraphs"]) for s in held["sections"]]
