@@ -1,0 +1,197 @@
+// The right-click menu of the page: 잘라내기/복사하기/붙이기, 글자 모양, 문단 모양, table operations when the
+// caret is in a table, 개체 속성 (the `editor.onObjectProperties()` hook, when something provides it),
+// 머리말/꼬리말 지우기 when the caret is in one, 편집 용지 and 구역 나누기. Also opens with the context-menu key
+// and Shift+F10; arrow keys move, Enter runs, Esc / a click elsewhere closes.
+
+import * as M from './model.js';
+import { openCharDialog, openParaDialog } from './dialogs.js';
+import { openPageSetupDialog } from './pagesetup.js';
+
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const MOD = isMac ? '⌘' : 'Ctrl+';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Copy/cut the selection through the editor's own clipboard code. The system clipboard gets the plain text; the
+// editor keeps the rich fragment (`editor.localClip`) so pasting inside the document keeps controls and shapes.
+export async function copySelection(editor, cut = false) {
+  if (M.collapsed(editor.sel)) return false;
+  const data = {};
+  const event = { clipboardData: { setData: (type, value) => { data[type] = value; }, getData: () => '', files: [] }, preventDefault() {} };
+  editor.onCopy(event, cut);
+  editor.localClip = data;
+  try { await navigator.clipboard.writeText(data['text/plain'] || ''); } catch (err) { /* not allowed: the local copy still works */ }
+  return true;
+}
+
+export async function pasteClipboard(editor) {
+  let text = null;
+  const clip = editor.localClip;
+  try {
+    // the permission prompt may take a while; with a local copy do not wait long for it
+    text = await Promise.race([navigator.clipboard.readText(), sleep(clip ? 300 : 10000).then(() => null)]);
+  } catch (err) { text = null; }
+  const local = clip && (text === null || text === clip['text/plain']);
+  const source = local ? clip : { 'text/plain': text || '' };
+  if (!local && !text) return false;
+  editor.onPaste({ clipboardData: { files: [], getData: type => source[type] || '' }, preventDefault() {} });
+  return true;
+}
+
+export function menuItems(editor, { toast = () => {} } = {}) {
+  const sel = !M.collapsed(editor.sel);
+  const out = [];
+  const add = (id, label, run, { enabled = true, key = '' } = {}) => out.push({ id, label, run, enabled, key });
+  const sep = () => { if (out.length && !out[out.length - 1].sep) out.push({ sep: true }); };
+
+  add('cut', '잘라내기', () => copySelection(editor, true), { enabled: sel, key: `${MOD}X` });
+  add('copy', '복사하기', () => copySelection(editor, false), { enabled: sel, key: `${MOD}C` });
+  add('paste', '붙이기', () => pasteClipboard(editor), { key: `${MOD}V` });
+  sep();
+  add('char', '글자 모양…', () => openCharDialog(editor), { key: 'Alt+L' });
+  add('para', '문단 모양…', () => openParaDialog(editor), { key: 'Alt+T' });
+
+  const ts = editor.tableState();
+  if (ts.inTable) {
+    sep();
+    add('row-above', '위쪽에 줄 추가', () => editor.addRow(false));
+    add('row-below', '아래쪽에 줄 추가', () => editor.addRow(true));
+    add('col-left', '왼쪽에 칸 추가', () => editor.addColumn(false));
+    add('col-right', '오른쪽에 칸 추가', () => editor.addColumn(true));
+    add('row-del', '줄 지우기', () => editor.removeRows());
+    add('col-del', '칸 지우기', () => editor.removeColumns());
+    add('merge', '셀 합치기', () => editor.mergeCells(), { enabled: ts.canMerge });
+    add('split', '셀 나누기…', () => editor.onDialog('split'), { enabled: ts.canSplit });
+    add('table-del', '표 지우기', () => editor.removeTable());
+  }
+
+  const object = editor.selectedPicture?.() || editor.selectedObject?.();
+  if (object && typeof editor.onObjectProperties === 'function') {
+    sep();
+    add('object', '개체 속성…', () => editor.onObjectProperties());
+  }
+
+  const around = editor.furnitureAround?.();
+  if (around) {
+    sep();
+    add('furniture-del', around.item.kind === 'header' ? '머리말 지우기' : '꼬리말 지우기', () => editor.removeHeaderFooter());
+  }
+
+  sep();
+  add('page', '편집 용지…', () => openPageSetupDialog(editor), { key: 'F7' });
+  add('section', '구역 나누기', () => {
+    if (!editor.breakSection()) toast('구역 나누기는 본문에서만 할 수 있습니다.', 'error');
+  }, { enabled: editor.canPlacePageControl(), key: 'Alt+Shift+Enter' });
+  return out;
+}
+
+export function setupContextMenu({ editor, toast }) {
+  let menu = null;
+
+  const close = ({ refocus = true } = {}) => {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+    document.removeEventListener('mousedown', onOutside, true);
+    window.removeEventListener('blur', onBlur);
+    editor.scroller.removeEventListener('scroll', onScroll);
+    if (refocus && !document.querySelector('dialog[open]')) editor.focus();
+  };
+  const onOutside = e => { if (menu && !menu.contains(e.target)) close({ refocus: false }); };
+  const onBlur = () => close({ refocus: false });
+  const onScroll = () => close({ refocus: false });
+
+  const focusItem = (dir, from = null) => {
+    const items = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+    if (!items.length) return;
+    const at = from === null ? items.indexOf(document.activeElement) : from;
+    const next = at < 0 ? (dir > 0 ? 0 : items.length - 1) : (at + dir + items.length) % items.length;
+    items[next].focus();
+  };
+
+  const open = (x, y) => {
+    close({ refocus: false });
+    const el = document.createElement('div');
+    el.className = 'ctxmenu';
+    el.id = 'ctxmenu';
+    el.setAttribute('role', 'menu');
+    el.setAttribute('aria-label', '문서 메뉴');
+    for (const it of menuItems(editor, { toast })) {
+      if (it.sep) {
+        const hr = document.createElement('div');
+        hr.className = 'sep';
+        hr.setAttribute('role', 'separator');
+        el.append(hr);
+        continue;
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.dataset.id = it.id;
+      b.disabled = !it.enabled;
+      const label = document.createElement('span');
+      label.textContent = it.label;
+      b.append(label);
+      if (it.key) {
+        const k = document.createElement('kbd');
+        k.textContent = it.key;
+        b.append(k);
+      }
+      b.addEventListener('click', () => {
+        close({ refocus: false });
+        editor.focus();
+        Promise.resolve(it.run()).catch(err => toast(String(err.message || err), 'error')).finally(() => {
+          if (!document.querySelector('dialog[open]')) editor.focus();
+        });
+      });
+      el.append(b);
+    }
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); focusItem(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); focusItem(-1); }
+      else if (e.key === 'Home') { e.preventDefault(); focusItem(1, -1); }
+      else if (e.key === 'End') { e.preventDefault(); focusItem(-1, 0); }
+      else if (e.key === 'Tab') { e.preventDefault(); close(); }
+      else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); close(); }
+    });
+    document.body.append(el);
+    menu = el;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    el.style.left = `${Math.max(4, Math.min(x, window.innerWidth - w - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(y, window.innerHeight - h - 4))}px`;
+    document.addEventListener('mousedown', onOutside, true);
+    window.addEventListener('blur', onBlur);
+    editor.scroller.addEventListener('scroll', onScroll);
+    focusItem(1, -1);
+  };
+
+  const insideSelection = pos => {
+    if (M.collapsed(editor.sel)) return false;
+    const [s, e] = M.orderedSel(editor.sel);
+    return pos.list === s.list && M.comparePos(pos, s) >= 0 && M.comparePos(pos, e) <= 0;
+  };
+
+  // right click: the caret goes where the click was unless it is inside the selection (or the cell block)
+  editor.scroller.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const pos = editor.hit(e.clientX, e.clientY);
+    if (pos && !insideSelection(pos) && !editor.cellSel) editor.setSel(pos, pos);
+    editor.focus();
+    open(e.clientX, e.clientY);
+  });
+
+  // keyboard: the context-menu key and Shift+F10 open it at the caret
+  editor.input.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const r = editor.caretEl.getBoundingClientRect();
+      open(r.left, r.bottom + 2);
+    }
+  }, true);
+
+  return { open, close, get element() { return menu; } };
+}

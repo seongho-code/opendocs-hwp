@@ -126,7 +126,7 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
   새 모양 항목이 없는 번호·글머리표를 가리키면 거부합니다(`check_heading_refs`).
 - 문단 번호를 새로 켜면 새 번호 모양을 만들어 1부터 시작하고, 바로 위 문단이 같은 모양의 번호면 그 번호를 잇습니다(한글은 같은 번호 모양이면
   문서 전체에서 이어서 셉니다). 수준을 바꾸면 왼쪽 여백이 수준당 20pt씩 바뀝니다(`lists.js`의 `LEVEL_INDENT`). 한글이 저장한 시험 파일은
-  1수준 여백이 0이었습니다. 자동 내어쓰기(`autoIndent`)는 화면 조판이 아직 그리지 않습니다.
+  1수준 여백이 0이었습니다. 자동 내어쓰기(`autoIndent`)는 아래 "편집 용지·구역·쪽 번호" 절 참고.
 - 글자 모양(Alt+L)·문단 모양(Alt+T) 대화상자(`dialogs.js`)는 바꾼 칸만 `setChar`/`setPara`로 보냅니다. 단위는 pt(1pt = 100 HWPUNIT).
 - 찾기·바꾸기(`find.js`): 문단 목록을 문서 순서(본문 → 컨트롤 안의 목록)로 훑고, 문단 경계와 컨트롤을 넘는 일치는 건너뜁니다.
   찾은 것은 선택(`editor.setSel`)하고 모두 노란 표시(`editor.overlayExtra`)합니다. 모두 바꾸기는 되돌리기 한 단계입니다.
@@ -274,7 +274,35 @@ Ctrl+N N/E)입니다.
   구역 첫 문단에 넣고 캐럿을 그 안(빈 문단)에 놓습니다. 머리말/꼬리말 안에서 "지우기"는 컨트롤을 뺍니다. 쪽 번호 대화상자는 위치(11가지,
   바깥쪽/안쪽 포함)·번호 모양·"- 1 -" 줄표를 고르고, 구역에 이미 있으면 그 자리에서 바꿉니다("쪽 번호 없음"은 지움). 각주/미주는 캐럿
   자리에 표시를 넣고 캐럿을 노트 글 안으로 옮기며, 표시를 지우면 노트도 사라집니다. 모두 되돌리기/다시 실행 한 단계입니다.
-- 한계: 새로 시작하는 쪽 번호(`newNum`)와 쪽 숨김은 만들지 못합니다(HWPX→HWP 변환기가 `newNum`을 아직 쓰지 못함). 노트 번호 모양·장식과
+- 한계: 새로 시작하는 쪽 번호(`newNum`)와 쪽 숨김은 아래 "편집 용지·구역·쪽 번호" 절. 노트 번호 모양·장식과
   머리말/꼬리말 문단 서식은 스타일/기존 노트를 따를 뿐 대화상자가 없습니다. Windows의 Chrome은 Ctrl+N을 가로채지 못하므로 거기서는 단추를 씁니다.
 - 시험: `tests/test_editor_furniture.py`(서버, 두 형식: 만들기·키로 다시 저장·바이트 동일·HWPX→.hwp 변환·잘못된 항목 거부),
   `tests/test_editor_furniture_e2e.py`(Chrome: 머리말 입력과 모든 쪽에 그리기, 쪽 번호 대화상자와 바꾸기, Ctrl+N N/E, 되돌리기, 저장 후 읽기).
+
+## 편집 용지·구역·쪽 번호·내어쓰기·오른쪽 단추 메뉴
+
+표시: [스펙] 공개 스펙/HWPX 스키마, [관찰] 한글이 저장한 시험 파일에서 확인, [추정] 확인하지 못해 가정한 것.
+
+- 편집 용지(F7, 도구줄 "편집 용지", 오른쪽 메뉴): 용지(A4/A3/B4/B5/Letter/Legal/사용자), 방향, 여백(위·아래·왼쪽·오른쪽·머리말·꼬리말·제본),
+  제본 방식, 적용 범위(캐럿 구역/문서 전체). 저장 위치는 HWPX `hp:secPr/hp:pagePr`(+`hp:margin`, `gutterType`)과 HWP 5.0 `secd`
+  아래 `PAGE_DEF` [스펙]. 용지 너비·높이는 세로 기준 값이고 가로는 `landscape`(HWPX) / 속성 비트 0(HWP) 플래그로 돌립니다 [관찰: 한글은 값을
+  맞바꾸지 않음]. 화면 조판은 `landscape`이고 너비<높이이면 맞바꿔 그립니다. 바꾸지 않은 mm 값은 원래 HWPUNIT을 그대로 둡니다(297mm = 84188).
+- 서버(`app/sections.py`): 파일과 다른 쪽 설정만 검사하고(`check_page`: 용지 크기·여백 범위, 본문 폭/높이 최소) 거부 시 `EditError`. 바뀌지 않은 문서는
+  바이트 동일하게 저장됩니다. 저장 실패 시 어댑터 상태는 되돌립니다(HWPX 새 부분 제거, HWP5 루트 복원).
+- 구역 나누기(Alt+Shift+Enter): 새 구역의 첫 문단에 새 `secd` 항목(필요하면 `cold`)을 `from`=복사할 컨트롤 키/tmp로 넣고, 모델의 구역에는 `tmp`가
+  붙습니다. `created`가 tmp→키를 돌려줍니다. HWPX는 `Contents/sectionN.xml`, manifest `opf:item`, spine `opf:itemref`, `hh:head secCnt`를
+  만들고, HWP5는 `BodyText/SectionN` 스트림과 DocInfo 구역 수를 갱신합니다. 복사본은 쪽 정의·각주 모양·쪽 테두리만 가지며 시작 번호(바이트 20:28)는
+  0(이어서)으로 둡니다. 표 칸 안에서는 할 수 없습니다. 한계: 구역 삭제/병합/순서 바꾸기는 서버가 거부합니다. HWPX `container.rdf`는 새 부분을
+  적지 않습니다.
+- 새 번호로 시작(`newNum`: `numType` PAGE/FOOTNOTE/ENDNOTE/PICTURE/TABLE/EQUATION, `number`)과 감추기(`pageHiding`: header/footer/masterPage/border/fill/pageNum)
+  는 새 컨트롤 규약으로 만들고 지웁니다. HWPX는 `hp:newNum`/`hp:pageHiding`, HWP5는 `nwno`/`pghd` CTRL_HEADER(감추기 비트 0x01~0x20) [스펙, 시험 파일 `basic_새번호지정.hwp`,
+  `basic_페이지숨김.hwp`의 구조와 같음]. 조판은 컨트롤이 있는 문단의 첫 줄에서 적용합니다: PAGE이면 그 쪽부터 쪽 번호를 다시 세고(머리말/꼬리말 짝/홀 선택도 다시),
+  감추기는 그 쪽만 머리말·꼬리말·쪽 번호·테두리/배경을 그리지 않습니다. 각주/미주/그림/표/수식 번호도 `numberingPass`가 따릅니다.
+  한계: HWPX→.hwp 변환의 `newNum`/`pageHiding`은 `hwp5/writer.py` 쪽 작업에 달려 있어 해당 시험은 xfail입니다.
+- 내어쓰기: 번호/글머리표가 있는 문단의 둘째 줄부터는 `autoIndent`가 켜져 있으면 첫 줄 번호 뒤 글자 위치에 맞춰(`firstX + 번호 폭`) 시작하고, 꺼져 있으면
+  `left + max(-indent, 0)`. [추정] 한글의 정확한 규칙은 확인하지 못했습니다: 시험 파일에 줄이 넘어가는 번호 문단이 없습니다.
+- 오른쪽 단추 메뉴(`contextmenu.js`): 잘라내기/복사하기/붙이기(시스템 클립보드 + `editor.localClip`에 리치 조각 보관), 글자/문단 모양, 표 안이면 줄·칸 추가/삭제·셀 합치기/나누기·표 지우기,
+  `editor.onObjectProperties?.()`가 함수이고 그림/개체가 선택되면 개체 속성, 머리말/꼬리말 안이면 지우기, 편집 용지, 구역 나누기. 오른쪽 클릭은 선택 안이면 선택을 유지합니다.
+  Shift+F10/메뉴 키로 캐럿에서 열리고, 화살표·Home/End·Enter, Esc/바깥 클릭/스크롤로 닫힙니다.
+- 시험: `tests/test_editor_pagesetup.py`(서버, 두 형식: 쪽 설정·구역 나누기·중간 구역·newNum/pageHiding·바이트 동일·잘못된 값 거부·HWPX→.hwp),
+  `tests/test_editor_pagesetup_e2e.py`(Chrome: F7 가로 전환과 재조판, 구역 나누기와 구역별 설정, 되돌리기, 쪽 번호 다시 시작·감추기, 내어쓰기 기하, 오른쪽 메뉴).

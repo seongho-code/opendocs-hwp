@@ -19,6 +19,7 @@ from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
+from . import sections as secs
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
@@ -276,6 +277,7 @@ class DocInfo:
         return {"align": ["LEFT", "CENTER", "RIGHT"][min(attr & 3, 2)],
                 "numFormat": NUM_FORMATS[fmt] if fmt < len(NUM_FORMATS) else "DIGIT",
                 "textOffset": text_offset, "textOffsetPercent": not attr >> 4 & 1,
+                "autoIndent": bool(attr >> 3 & 1), "widthAdjust": width_adjust,
                 "charShape": None if char_shape == 0xFFFFFFFF else char_shape}, pos + 12
 
     def numberings(self) -> dict[int, dict]:
@@ -445,6 +447,7 @@ class Hwp5Adapter:
         self.baseline: dict[str, dict] = {}
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
@@ -461,20 +464,23 @@ class Hwp5Adapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.page_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
             "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
             "styles": info.styles(), "sections": [],
         }
-        for roots in self.trees:
+        keys = secs.assign_keys(self, len(self.trees))
+        for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
-            model["sections"].append(self._section(roots, paragraphs))
+            model["sections"].append(secs.keyed(self, key, self._section(roots, paragraphs)))
         return model
 
     def _section(self, roots: list[Node], paragraphs: list[dict]) -> dict:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
-                        "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0},
+                        "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
+                        "binding": "LEFT_ONLY"},
                "tabStop": 8000, "outline": 1, "pageStart": 0, "paragraphs": paragraphs}
         first = roots[0] if roots else None
         secd = None
@@ -499,9 +505,7 @@ class Hwp5Adapter:
                 sec["pageBorder"] = borders
             page = secd.child(R.TAG_PAGE_DEF)
             if page is not None and len(page.rec.data) >= 40:
-                w, h, left, right, top, bottom, header, footer, gutter, attr = struct.unpack_from("<10I", page.rec.data)
-                sec["page"] = {"width": w, "height": h, "landscape": bool(attr & 1), "left": left, "right": right,
-                               "top": top, "bottom": bottom, "header": header, "footer": footer, "gutter": gutter}
+                sec["page"] = secs.hwp5_page(page.rec.data)
         return sec
 
     def _tokens(self, node: Node) -> list[_Tok]:
@@ -624,6 +628,12 @@ class Hwp5Adapter:
                          "format": NUM_FORMATS[attr >> 4 & 0xFF] if (attr >> 4 & 0xFF) < len(NUM_FORMATS) else "DIGIT",
                          "number": number, "prefix": chr(prefix) if prefix else "",
                          "suffix": chr(suffix) if suffix else "", "sup": bool(attr >> 12 & 1)})
+        elif kind == "newNum" and len(data) >= 10:
+            attr, number = struct.unpack_from("<IH", data, 4)
+            item.update({"numType": AUTO_NUMBER_TYPES[attr & 0xF] if (attr & 0xF) < 6 else "PAGE", "number": number})
+        elif kind == "pageHiding" and len(data) >= 8:
+            (attr,) = struct.unpack_from("<I", data, 4)
+            item["hide"] = {name: bool(attr & bit) for name, _, bit in secs.HIDE_FIELDS}
         elif kind == "pageNum" and len(data) >= 16:
             attr, _user, prefix, suffix, side = struct.unpack_from("<IHHHH", data, 4)
             pos = attr >> 8 & 0xF
@@ -819,25 +829,60 @@ class Hwp5Adapter:
     def apply(self, model: dict) -> None:
         check_unique_keys(model)
         check_furniture(model)
-        if len(model["sections"]) != len(self.trees):
-            raise EditError("sections cannot be added or removed yet")
+        secs.check_model(model, self.page_base)
+        secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
+                        lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
+        keys = secs.assign_keys(self, len(self.trees))
+        plan = secs.plan_sections(keys, model["sections"])
         self._add_definitions(model)
         self._add_shapes(model)
         self._add_border_fills(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
-        for stream, roots, sec in zip(self.streams, self.trees, model["sections"]):
-            self._changed = False
-            template = roots[0]
-            new_roots = self._apply_list(sec["paragraphs"], 0, template)
-            if [id(n) for n in new_roots] != [id(n) for n in roots]:
-                self._changed = True
-            if self._changed:
-                roots[:] = new_roots
-                self.file._records[stream] = flatten(roots)
-                self.file.mark_dirty(stream)
-                self.file._text_changed = True
+        # (old index or None, section tree, changed) in the model's order
+        final: list[tuple[int | None, list[Node], bool]] = []
+        new_keys: list[str] = []
+        saved = [list(r) for r in self.trees]
+        try:
+            for index, sec in zip(plan, model["sections"]):
+                self._changed = False
+                if index is None:
+                    prev = final[-1][1] if final else self.trees[0]
+                    roots: list[Node] = []
+                    new_roots = self._apply_list(sec["paragraphs"], 0, prev[0])
+                    roots[:] = new_roots
+                    new_keys.append(secs.new_key(self))
+                    self.created[str(sec["tmp"])] = new_keys[-1]
+                    self._changed = True
+                else:
+                    roots = self.trees[index]
+                    new_keys.append(keys[index])
+                    new_roots = self._apply_list(sec["paragraphs"], 0, roots[0])
+                    if [id(n) for n in new_roots] != [id(n) for n in roots]:
+                        self._changed = True
+                    roots[:] = new_roots
+                if "page" in sec and secs.hwp5_write_page(roots, sec["page"]):
+                    self._changed = True
+                final.append((index, roots, self._changed))
+        except Exception:
+            for roots, old in zip(self.trees, saved):  # the sections keep their paragraphs
+                roots[:] = old
+            raise
+        names = [f"BodyText/Section{i}" for i in range(len(final))]
+        pending = {}
+        for name, (index, roots, changed) in zip(names, final):
+            if changed or (index is not None and self.streams[index] != name):
+                pending[name] = flatten(roots)
+        for name, recs in pending.items():
+            self.file._records[name] = recs
+            self.file.mark_dirty(name)
+            self.file._text_changed = True
+        if len(final) != len(self.trees):
+            secs.hwp5_set_section_count(self.file, len(final))
+        self.streams = names
+        self.trees = [roots for _, roots, _ in final]
+        self.sec_keys = new_keys
 
     # -- new character / paragraph shapes --
 
@@ -1249,6 +1294,8 @@ class Hwp5Adapter:
             return self._build_picture(it, level)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwp5(self, it, level)
+        if it.get("kind") in secs.SECTION_KINDS:
+            return secs.hwp5_build(self, it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     # -- pictures --
@@ -1410,6 +1457,8 @@ class Hwp5Adapter:
 
         mask = (old_mask & ~codes(old_toks)) | codes(toks)
         brk = (old_brk & 3) | (4 if pj.get("pageBreak") else 0) | (8 if pj.get("columnBreak") else 0)
+        if any(it.get("kind") == "secd" for it in pj["items"] if "t" not in it):
+            brk |= 3  # the paragraph that starts a section (as hwp5.writer writes it)
         ranges = self._remap_ranges(node, old_toks, toks)
         ps = pj.get("ps", 0)
         if not isinstance(ps, int) or not 0 <= ps < self.para_count:

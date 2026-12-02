@@ -14,7 +14,7 @@ import copy
 import secrets
 
 from ..hwpx import namespaces as ns
-from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
+from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
@@ -25,6 +25,7 @@ from .common import (
 from .pictures import UploadStore, check_new_picture, check_resize
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
+from . import sections as secs
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -187,6 +188,7 @@ class HwpxAdapter:
         self.split: dict[str, ET.Element] = {}  # key of a child of a multi-child hp:ctrl -> that hp:ctrl
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
@@ -310,6 +312,8 @@ class HwpxAdapter:
                                "align": head.get("align", "LEFT"), "numFormat": head.get("numFormat", "DIGIT"),
                                "format": head.text or "", "textOffset": _int(head.get("textOffset"), 50),
                                "textOffsetPercent": head.get("textOffsetType", "PERCENT") == "PERCENT",
+                               "autoIndent": head.get("autoIndent", "1") != "0",
+                               "widthAdjust": _int(head.get("widthAdjust")),
                                "charShape": None if head.get("charPrIDRef") in (None, "4294967295")
                                else _int(head.get("charPrIDRef"))})
             levels.sort(key=lambda h: h["level"])
@@ -334,19 +338,23 @@ class HwpxAdapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.page_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
-        for section in self.file.sections:
+        sections = self.file.sections
+        keys = secs.assign_keys(self, len(sections))
+        for key, section in zip(keys, sections):
             root = section.root
             paragraphs = [self._paragraph(p) for p in root.findall(HP + "p")]
-            model["sections"].append(self._section(root, paragraphs))
+            model["sections"].append(secs.keyed(self, key, self._section(root, paragraphs)))
         return model
 
     @staticmethod
     def _section(root: ET.Element, paragraphs: list[dict]) -> dict:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
-                        "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0},
+                        "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
+                        "binding": "LEFT_ONLY"},
                "tabStop": 8000, "outline": 1, "pageStart": 0, "paragraphs": paragraphs}
         sec_pr = root.find(f"{HP}p/{HP}run/{HP}secPr")
         if sec_pr is None:
@@ -369,13 +377,7 @@ class HwpxAdapter:
                 sec["pageBorder"] = borders
             page = sec_pr.find(HP + "pagePr")
             if page is not None:
-                margin = page.find(HP + "margin")
-                g = (lambda k, d: _int(margin.get(k), d)) if margin is not None else (lambda k, d: d)
-                sec["page"] = {"width": _int(page.get("width"), 59528), "height": _int(page.get("height"), 84188),
-                               "landscape": page.get("landscape") == "NARROWLY",
-                               "left": g("left", 8504), "right": g("right", 8504), "top": g("top", 5668),
-                               "bottom": g("bottom", 4252), "header": g("header", 4252),
-                               "footer": g("footer", 4252), "gutter": g("gutter", 0)}
+                sec["page"] = secs.hwpx_page(page)
         return sec
 
     def _paragraph(self, p: ET.Element) -> dict:
@@ -479,6 +481,10 @@ class HwpxAdapter:
             elif kind == "pageNum":
                 item.update({"pos": inner.get("pos", "BOTTOM_CENTER"), "format": inner.get("formatType", "DIGIT"),
                              "sideChar": inner.get("sideChar", ""), "prefix": "", "suffix": ""})
+            elif kind == "newNum":
+                item.update({"numType": inner.get("numType", "PAGE"), "number": _int(inner.get("num"))})
+            elif kind == "pageHiding":
+                item["hide"] = {name: inner.get(attr) == "1" for name, attr, _ in secs.HIDE_FIELDS}
             elif kind == "fieldBegin":
                 item.update({"name": inner.get("name"), "fieldType": inner.get("type", "")})
                 if inner.get("type") == "CLICK_HERE":
@@ -675,9 +681,12 @@ class HwpxAdapter:
     def apply(self, model: dict) -> None:
         check_unique_keys(model)
         check_furniture(model)
+        secs.check_model(model, self.page_base)
+        secs.check_refs(model, self, lambda o: isinstance(o, ET.Element) and o.tag == HP + "secPr",
+                        lambda o: isinstance(o, ET.Element) and (o.tag == HP + "colPr" or o.find(HP + "colPr") is not None))
         sections = self.file.sections
-        if len(model["sections"]) != len(sections):
-            raise EditError("sections cannot be added or removed yet")
+        keys = secs.assign_keys(self, len(sections))
+        plan = secs.plan_sections(keys, model["sections"])
         self._add_definitions(model)
         self._add_shapes(model)
         self._add_border_fills(model)
@@ -685,10 +694,35 @@ class HwpxAdapter:
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
         self.style_ids = {_int(st.get("id")) for st in self._ref("styles")}
         self.border_ids = {_int(bf.get("id")) for bf in self._ref("borderFills")}
-        for section, sec in zip(sections, model["sections"]):
-            if self._apply_container(section.root, sec["paragraphs"]):
-                self.file.package.mark_dirty(section.name)
-                self.file._sections_changed = True
+        # sections made in the editor become new parts (after the section before them)
+        final: list[Section] = []
+        new_keys: list[str] = []
+        added: list[str] = []
+        try:
+            for index, sec in zip(plan, model["sections"]):
+                if index is None:
+                    before = final[-1].name if final else None
+                    name = secs.hwpx_new_section(self, final[-1].name if final else sections[0].name, before)
+                    added.append(name)
+                    final.append(Section(self.file, name))
+                    new_keys.append(secs.new_key(self))
+                    self.created[str(sec["tmp"])] = new_keys[-1]
+                else:
+                    final.append(sections[index])
+                    new_keys.append(keys[index])
+            for section, sec in zip(final, model["sections"]):
+                if self._apply_container(section.root, sec["paragraphs"]):
+                    self.file.package.mark_dirty(section.name)
+                    self.file._sections_changed = True
+                if "page" in sec and secs.hwpx_write_page(section.root, sec["page"]):
+                    self.file.package.mark_dirty(section.name)
+        except Exception:
+            for name in added:  # no half-made sections stay behind
+                secs.hwpx_drop_section(self, name)
+            raise
+        if added:
+            self.file._sections_changed = True
+        self.sec_keys = new_keys
 
     # -- new bullets and numberings --
 
@@ -1047,6 +1081,8 @@ class HwpxAdapter:
             return self._build_picture(it)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwpx(self, it)
+        if it.get("kind") in secs.SECTION_KINDS:
+            return secs.hwpx_build(self, it)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     def _build_table(self, it: dict) -> ET.Element:

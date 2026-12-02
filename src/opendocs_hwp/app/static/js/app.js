@@ -7,6 +7,10 @@ import { Finder } from './find.js';
 import { setupFurnitureUi } from './furniture.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
+import { installPageSetup, setupPageUi } from './pagesetup.js';
+import { setupContextMenu } from './contextmenu.js';
+
+installPageSetup(Editor);
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -69,6 +73,7 @@ function refreshStatus() {
   refreshFormat(st);
   refreshTableBar();
   furnitureUi.refresh();
+  pageUi.refresh();
 }
 
 // ---------------------------------------------------------- format bar --
@@ -376,6 +381,8 @@ function refreshTableBar() {
 }
 
 const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
+const pageUi = setupPageUi({ editor, toast, $ });
+window.contextMenu = setupContextMenu({ editor, toast });
 
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
