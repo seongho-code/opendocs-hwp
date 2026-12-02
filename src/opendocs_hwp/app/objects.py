@@ -20,6 +20,7 @@ written back, so an unchanged object stays byte-identical.
 
 from __future__ import annotations
 
+import math
 import struct
 import xml.etree.ElementTree as ET
 
@@ -32,7 +33,7 @@ from .common import BORDER_TYPES, EditError
 HP = "{%s}" % ns.HP
 HC = "{%s}" % ns.HC
 
-DRAW_TYPES = ("rect", "ellipse", "line")
+DRAW_TYPES = ("rect", "ellipse", "line", "polygon")
 #: types whose line and fill the editor may change on a known shape
 STYLE_TYPES = ("rect", "ellipse", "line", "arc", "polygon", "curve")
 WRAPS = ("SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT")
@@ -44,11 +45,13 @@ H_ALIGNS = ("LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE")
 LINE_STYLES = ("NONE", "SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE")
 POS_KEYS = ("vertRelTo", "vertAlign", "horzRelTo", "horzAlign", "vertOffset", "horzOffset", "flowWithText",
             "textWrap", "textFlow", "allowOverlap")
+CAPTION_SIDES = ("LEFT", "RIGHT", "TOP", "BOTTOM")
 MAX_SIZE = 0xFFFFFF
 MAX_OFFSET = 1 << 28
 MAX_LINE_WIDTH = 20000
 DEFAULT_MARGIN = [283, 283, 283, 283]
-DESCRIPTIONS = {"rect": "사각형입니다.", "ellipse": "타원입니다.", "line": "선입니다.", "textbox": "글상자입니다."}
+DESCRIPTIONS = {"rect": "사각형입니다.", "ellipse": "타원입니다.", "line": "선입니다.", "textbox": "글상자입니다.",
+                "polygon": "다각형입니다."}
 #: the shadow block 한글 stores after the fill of every drawing object (no shadow), copied as observed
 SHADOW = bytes.fromhex("00000000b2b2b200") + bytes(14)
 #: line attribute word 한글 writes for ordinary lines: solid, flat ends, medium arrow sizes [관찰]
@@ -103,7 +106,20 @@ def snapshot(it: dict) -> dict:
     sh = it.get("shape") if it.get("kind") == "shape" else None
     if isinstance(sh, dict) and sh.get("type") in STYLE_TYPES:
         snap["style"] = (sh.get("line"), sh.get("fill"))
+    snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
+    snap["z"] = it.get("zOrder") or 0
+    if it.get("kind") == "picture":
+        crop = it.get("crop")
+        snap["crop"] = tuple(crop) if crop else None
     return snap
+
+
+def caption_sig(it: dict) -> tuple | None:
+    """(side, width, gap) of the caption of an object or table item, or None."""
+    cap = it.get("caption")
+    if not isinstance(cap, dict):
+        return None
+    return (cap.get("side"), cap.get("width"), cap.get("gap"))
 
 
 def new_base(it: dict) -> dict:
@@ -114,6 +130,24 @@ def new_base(it: dict) -> dict:
     snap["outMargin"] = [0, 0, 0, 0]
     snap["pos"] = {k: None for k in snap["pos"]}
     return snap
+
+
+def new_z(it: dict) -> int | None:
+    """The z-order of a new object when the editor set it explicitly (zSet), else None (the writer's own)."""
+    if not it.get("zSet"):
+        return None
+    z = it.get("zOrder")
+    if not (_is_int(z) and 0 <= z <= 0x7FFFFFFF):
+        raise EditError(f"bad z-order: {z!r}")
+    return z
+
+
+def new_crop(it: dict) -> list[int] | None:
+    """The crop of a new picture when it does not show the whole image, else None (checked)."""
+    crop, dim = it.get("crop"), it.get("imgDim")
+    if crop is None or not isinstance(dim, (list, tuple)) or len(dim) != 2 or list(crop) == [0, 0, dim[0], dim[1]]:
+        return None
+    return check_crop(it)
 
 
 def changes(base: dict, it: dict) -> dict:
@@ -138,10 +172,83 @@ def changes(base: dict, it: dict) -> dict:
         out["pos"] = pos
     if now["outMargin"] != base["outMargin"]:
         out["outMargin"] = _check_margin(it.get("outMargin"))
+    if now["rot"] != base.get("rot", now["rot"]):
+        out["rot"] = check_rot(it)
+        if "size" in out:
+            # turning changes the bounding box: that is the one size change that goes with it
+            cur = it.get("cur")
+            ok = isinstance(cur, (list, tuple)) and len(cur) == 2 and all(_is_int(v) and v >= 0 for v in cur)
+            if not ok or tuple(out["size"]) != rot_bbox(cur[0], cur[1], out["rot"]["angle"]):
+                raise EditError("an object cannot be resized and rotated in one step")
+            del out["size"]
+    # only an explicit change of the order (zSet) counts: new objects carry a provisional zOrder in the editor
+    if it.get("zSet") and now["z"] != base.get("z", now["z"]):
+        z = it.get("zOrder")
+        if not (_is_int(z) and 0 <= z <= 0x7FFFFFFF):
+            raise EditError(f"bad z-order: {z!r}")
+        out["z"] = z
+    if now.get("crop") is not None and now["crop"] != base.get("crop", now["crop"]):
+        out["crop"] = check_crop(it)
     if "style" in base and now.get("style", base["style"]) != base["style"]:
         (nl, nf), (bl, bf) = now["style"], base["style"]
         out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)
     return out
+
+
+def check_rot(it: dict) -> dict:
+    """{"angle": 0..359, "flipH": bool, "flipV": bool} of a rotated / flipped object."""
+    angle = it.get("angle") or 0
+    if not (_is_int(angle) and 0 <= angle < 360):
+        raise EditError(f"bad rotation angle: {angle!r}")
+    flips = (it.get("flipH") or False, it.get("flipV") or False)
+    if not all(isinstance(f, bool) for f in flips):
+        raise EditError("the flip flags must be true or false")
+    return {"angle": angle, "flipH": flips[0], "flipV": flips[1]}
+
+
+def is_turned(it: dict) -> bool:
+    """True when a new item is rotated or flipped (its width/height are then the bounding box)."""
+    return bool(it.get("angle") or it.get("flipH") or it.get("flipV"))
+
+
+def unturned_size(it: dict) -> tuple[int, int]:
+    """The size of an object before rotation: ``cur`` for a turned one, else width and height."""
+    if not is_turned(it):
+        return it["width"], it["height"]
+    cur = it.get("cur")
+    if not (isinstance(cur, (list, tuple)) and len(cur) == 2 and all(_is_int(v) and 0 <= v <= MAX_SIZE for v in cur)):
+        raise EditError("a turned object needs its size before rotation")
+    return cur[0], cur[1]
+
+
+def check_crop(it: dict) -> list[int]:
+    """The crop rectangle [left, top, right, bottom] of a picture, in image units (inside ``imgDim``)."""
+    crop, dim = it.get("crop"), it.get("imgDim")
+    if not (isinstance(dim, (list, tuple)) and len(dim) == 2 and all(_is_int(v) and v > 0 for v in dim)):
+        raise EditError("the picture has no original image size")
+    if not (isinstance(crop, (list, tuple)) and len(crop) == 4 and all(_is_int(v) for v in crop)):
+        raise EditError(f"bad crop rectangle: {crop!r}")
+    left, top, right, bottom = crop
+    if not (0 <= left < right <= dim[0] and 0 <= top < bottom <= dim[1]):
+        raise EditError("the crop rectangle must lie inside the picture and keep some of it")
+    return [left, top, right, bottom]
+
+
+def check_caption(it: dict, kind_ok: bool = True) -> dict | None:
+    """The caption of an item as {"side", "width", "gap", "new": list | None}; None when there is none."""
+    cap = it.get("caption")
+    if cap is None:
+        return None
+    if not isinstance(cap, dict) or cap.get("side") not in CAPTION_SIDES:
+        raise EditError(f"bad caption: {cap!r}")
+    width, gap = cap.get("width"), cap.get("gap")
+    if not (_is_int(width) and 0 <= width <= MAX_SIZE) or not (_is_int(gap) and 0 <= gap <= 0x7FFF):
+        raise EditError("bad caption size or gap")
+    lists = it.get("lists")
+    k = cap.get("list")
+    if not (isinstance(lists, list) and _is_int(k) and 0 <= k < len(lists) and lists[k].get("caption")):
+        raise EditError("the caption has no paragraph list")
+    return {"side": cap["side"], "width": width, "gap": gap, "list": lists[k]}
 
 
 def check_style(sh: dict, *, line_changed: bool = True, fill_changed: bool = True) -> dict:
@@ -167,7 +274,8 @@ def check_new_shape(it: dict) -> dict:
     if not isinstance(sh, dict) or sh.get("type") not in DRAW_TYPES:
         raise EditError("only lines, rectangles, ellipses and text boxes can be created")
     typ = sh["type"]
-    width, height = check_size(it, min_value=0 if typ == "line" else 1)
+    check_size(it, min_value=0 if typ == "line" else 1)
+    width, height = unturned_size(it)
     if typ == "line" and width == 0 and height == 0:
         raise EditError("bad object size")
     if not isinstance(it.get("inline"), bool):
@@ -196,12 +304,19 @@ def check_new_shape(it: dict) -> dict:
                 and 0 <= p[0] <= width and 0 <= p[1] <= height for p in pts)):
             raise EditError("bad line end points")
         spec["points"] = [list(p) for p in pts]
+    elif typ == "polygon":
+        pts = sh.get("points")
+        if not (isinstance(pts, list) and 3 <= len(pts) <= 1000 and all(
+                isinstance(p, list) and len(p) == 2 and _is_int(p[0]) and _is_int(p[1])
+                and 0 <= p[0] <= width and 0 <= p[1] <= height for p in pts)):
+            raise EditError("a polygon needs 3 to 1000 points inside its box")
+        spec["points"] = [list(p) for p in pts]
     text = sh.get("text")
     if text is not None:
         if typ != "rect":
             raise EditError("only a rectangle can hold text")
-        lists = it.get("lists")
-        if not (isinstance(lists, list) and len(lists) == 1 and lists[0].get("paragraphs")):
+        lists = [lst for lst in (it.get("lists") or []) if isinstance(lst, dict) and not lst.get("caption")]
+        if not (len(lists) == 1 and lists[0].get("paragraphs") and not it["lists"][0].get("caption")):
             raise EditError("a text box needs one paragraph list")
         if not isinstance(text, dict):
             raise EditError("bad text box")
@@ -209,7 +324,7 @@ def check_new_shape(it: dict) -> dict:
                         "vAlign": lists[0].get("vAlign", "CENTER")}
         if spec["text"]["vAlign"] not in ("TOP", "CENTER", "BOTTOM"):
             raise EditError("bad vertical alignment")
-    elif it.get("lists"):
+    elif any(not lst.get("caption") for lst in it.get("lists") or ()):
         raise EditError("only a text box holds paragraph lists")
     return spec
 
@@ -229,6 +344,8 @@ def model_shape(spec: dict) -> dict:
         out["ellipse"] = [w / 2, h / 2, w / 2, h / 2]
     else:
         out["points"] = spec["points"]
+        if spec["type"] == "polygon":
+            out["closed"] = True
     return out
 
 
@@ -253,7 +370,7 @@ def hwpx_element(spec: dict, ctx: WriteContext) -> Element:
         attrs["ratio"] = spec["radius"]
     elif typ == "ellipse":
         attrs.update({"intervalDirty": 0, "hasArcPr": 0, "arcType": "NORMAL"})
-    else:
+    elif typ == "line":
         attrs["isReverseHV"] = 0
     el = Element(f"hp:{typ}", attrs)
     el.sub("hp:offset", {"x": 0, "y": 0})
@@ -280,6 +397,10 @@ def hwpx_element(spec: dict, ctx: WriteContext) -> Element:
         for tag, (x, y) in (("center", (w // 2, h // 2)), ("ax1", (w, h // 2)), ("ax2", (w // 2, 0)),
                             ("start1", (0, 0)), ("end1", (0, 0)), ("start2", (0, 0)), ("end2", (0, 0))):
             el.sub(f"hc:{tag}", {"x": x, "y": y})
+    elif typ == "polygon":
+        # [추정] the outline is closed explicitly: the first point comes again at the end
+        for x, y in [*spec["points"], spec["points"][0]]:
+            el.sub("hc:pt", {"x": x, "y": y})
     else:
         (x1, y1), (x2, y2) = spec["points"]
         el.sub("hc:startPt", {"x": x1, "y": y1})
@@ -470,6 +591,9 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
     if spec["type"] == "ellipse":
         return R.TAG_SHAPE_COMPONENT_ELLIPSE, struct.pack(
             "<I14i", 0, w // 2, h // 2, w, h // 2, w // 2, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    if spec["type"] == "polygon":
+        pts = [*spec["points"], spec["points"][0]]
+        return R.TAG_SHAPE_COMPONENT_POLYGON, struct.pack("<i", len(pts)) + b"".join(struct.pack("<ii", *p) for p in pts)
     (x1, y1), (x2, y2) = spec["points"]
     return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iI", x1, y1, x2, y2, 0)  # 20 bytes in 한글's files
 
@@ -482,3 +606,156 @@ def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) ->
 
 def hwp5_shape_tail(spec: dict) -> bytes:
     return line_bytes(spec["line"]) + fill_bytes(spec["fill"]) + SHADOW
+
+
+# ---------------------------------------------------------------------------
+# Rotation, flip, crop, z-order, captions
+# ---------------------------------------------------------------------------
+#
+# [관찰] 한글 stores the size of the rotated object's bounding box in ``sz`` (CTRL_HEADER width/height) and the size
+# before rotation in ``curSz`` (SHAPE_COMPONENT current size); the rotation centre is the middle of ``curSz``.
+# [추정] positive angles turn clockwise on the page and the object matrix is trans · sca · rot (the last applied first),
+# as the editor's reader composes them; a flip is written as the flag *and* as a mirrored rotation matrix.
+
+
+def rot_bbox(cw: int, ch: int, angle: int) -> tuple[int, int]:
+    """Width and height of the bounding box of a ``cw`` x ``ch`` rectangle turned by ``angle`` degrees."""
+    th = math.radians(angle)
+    c, s = abs(math.cos(th)), abs(math.sin(th))
+    return round(cw * c + ch * s), round(cw * s + ch * c)
+
+
+def mat_mul(a: list[float], b: list[float]) -> list[float]:
+    return [a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4], a[0] * b[2] + a[1] * b[5] + a[2],
+            a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]]
+
+
+def mat_inv(m: list[float]) -> list[float]:
+    det = m[0] * m[4] - m[1] * m[3]
+    if abs(det) < 1e-9:
+        raise EditError("this object cannot be rotated (its scale matrix is singular)")
+    a, b, d, e = m[4] / det, -m[1] / det, -m[3] / det, m[0] / det
+    return [a, b, -(a * m[2] + b * m[5]), d, e, -(d * m[2] + e * m[5])]
+
+
+def rot_matrix(cur: tuple[int, int], rot: dict, sca: list[float], trans: list[float]) -> tuple[list[float], tuple[int, int]]:
+    """(the new rotation matrix, the new bounding box) of an object of size ``cur`` before rotation.
+
+    The object matrix trans · sca · rot maps the object's own coordinates into its bounding box; it turns the object
+    (scaled by ``sca`` into ``cur``) about its centre and moves that centre to the middle of the box."""
+    cw, ch = cur
+    box = rot_bbox(cw, ch, rot["angle"])
+    th = math.radians(rot["angle"])
+    c, s = math.cos(th), math.sin(th)
+    fx = -1.0 if rot["flipH"] else 1.0
+    fy = -1.0 if rot["flipV"] else 1.0
+    middle = mat_mul([1, 0, box[0] / 2, 0, 1, box[1] / 2], mat_mul([c, -s, 0, s, c, 0], [fx, 0, 0, 0, fy, 0]))
+    want = mat_mul(mat_mul(middle, [1, 0, -cw / 2, 0, 1, -ch / 2]), sca)
+    return mat_mul(mat_inv(sca), mat_mul(mat_inv(trans), want)), box
+
+
+def _mat_attrs(m: list[float]) -> dict:
+    return {f"e{k + 1}": (f"{v:.6f}".rstrip("0").rstrip(".") if abs(v) > 1e-9 else "0") for k, v in enumerate(m)}
+
+
+def hwpx_rot_apply(el: ET.Element, rot: dict) -> None:
+    """Write angle, flips, the centre, the rotation matrix and the bounding box ``sz`` of a known object."""
+    cur = el.find(HP + "curSz")
+    org = el.find(HP + "orgSz")
+    cw, ch = (int(cur.get("width", 0)), int(cur.get("height", 0))) if cur is not None else (0, 0)
+    if not (cw or ch) and org is not None:
+        cw, ch = int(org.get("width", 0)), int(org.get("height", 0))
+    sz = el.find(HP + "sz")
+    if not (cw or ch) and sz is not None:
+        cw, ch = int(sz.get("width", 0)), int(sz.get("height", 0))
+    info = el.find(HP + "renderingInfo")
+    if info is None or sz is None:
+        raise EditError("the object cannot be rotated (no rendering information)")
+
+    def read(tag: str) -> list[float]:
+        e = info.find(HC + tag)
+        if e is None:
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        return [float(e.get(f"e{k}", 1.0 if k in (1, 5) else 0.0)) for k in range(1, 7)]
+
+    if len(info.findall(HC + "scaMatrix")) != 1:
+        raise EditError("grouped objects cannot be rotated here")
+    rm, box = rot_matrix((cw, ch), rot, read("scaMatrix"), read("transMatrix"))
+    rot_el = info.find(HC + "rotMatrix")
+    if rot_el is None:
+        rot_el = ET.SubElement(info, HC + "rotMatrix")
+    for k, v in _mat_attrs(rm).items():
+        rot_el.set(k, v)
+    flip = el.find(HP + "flip")
+    if flip is None:
+        flip = ET.Element(HP + "flip")
+        el.insert(list(el).index(info), flip)
+    flip.set("horizontal", "1" if rot["flipH"] else "0")
+    flip.set("vertical", "1" if rot["flipV"] else "0")
+    ri = el.find(HP + "rotationInfo")
+    if ri is None:
+        ri = ET.Element(HP + "rotationInfo", {"rotateimage": "1"})
+        el.insert(list(el).index(info), ri)
+    ri.set("angle", str(rot["angle"]))
+    ri.set("centerX", str(cw // 2))
+    ri.set("centerY", str(ch // 2))
+    sz.set("width", str(box[0]))
+    sz.set("height", str(box[1]))
+
+
+def hwpx_crop_apply(el: ET.Element, crop: list[int]) -> None:
+    clip = el.find(HP + "imgClip")
+    if clip is None:
+        raise EditError("the picture has no crop rectangle")
+    for k, v in zip(("left", "top", "right", "bottom"), crop):
+        clip.set(k, str(v))
+
+
+def hwp5_rot_apply(ctrl_data: bytes, comp_data: bytes, rot: dict) -> tuple[bytes, bytes]:
+    """(CTRL_HEADER data, SHAPE_COMPONENT data) with the rotation, flips and bounding box written."""
+    d = bytearray(comp_data)
+    base = 8 if bytes(d[:4]) == bytes(d[4:8]) else 4
+    cw, ch = struct.unpack_from("<II", d, base + 20)
+    if not (cw or ch):
+        cw, ch = struct.unpack_from("<II", d, base + 12)
+    (cnt,) = struct.unpack_from("<H", d, base + 42)
+    if cnt != 1 or len(d) < base + 44 + 144:
+        raise EditError("grouped objects cannot be rotated here")
+    trans = list(struct.unpack_from("<6d", d, base + 44))
+    sca = list(struct.unpack_from("<6d", d, base + 92))
+    rm, box = rot_matrix((cw, ch), rot, sca, trans)
+    (attr,) = struct.unpack_from("<I", d, base + 28)
+    struct.pack_into("<I", d, base + 28, (attr & ~3) | int(rot["flipH"]) | int(rot["flipV"]) << 1)
+    struct.pack_into("<hii", d, base + 32, rot["angle"], cw // 2, ch // 2)
+    struct.pack_into("<6d", d, base + 140, *rm)
+    c = bytearray(ctrl_data)
+    struct.pack_into("<II", c, 16, *box)
+    return bytes(c), bytes(d)
+
+
+def hwp5_crop_apply(pic_data: bytes, crop: list[int]) -> bytes:
+    if len(pic_data) < 73:
+        raise EditError("the picture record is too short")
+    return pic_data[:44] + struct.pack("<4i", *crop) + pic_data[60:]
+
+
+def hwp5_apply_z(ctrl_data: bytes, z: int) -> bytes:
+    return ctrl_data[:24] + struct.pack("<i", z) + ctrl_data[28:]
+
+
+def hwpx_caption_element(cap: dict, object_width: int) -> Element:
+    """A new ``hp:caption`` (its paragraphs are filled in by the adapter)."""
+    last = cap["width"] if cap["side"] in ("LEFT", "RIGHT") else object_width
+    el = Element("hp:caption", {"side": cap["side"], "fullSz": 0, "width": cap["width"], "gap": cap["gap"],
+                                "lastWidth": last})
+    el.sub("hp:subList", {"id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK", "vertAlign": "TOP",
+                          "linkListIDRef": 0, "linkListNextIDRef": 0, "textWidth": 0, "textHeight": 0,
+                          "hasTextRef": 0, "hasNumRef": 0})
+    return el
+
+
+def hwp5_caption_header(count: int, cap: dict, object_width: int) -> bytes:
+    """LIST_HEADER of a caption (30 bytes) [관찰: 한글 and hwp5/writer.py]."""
+    last = cap["width"] if cap["side"] in ("LEFT", "RIGHT") else object_width
+    return (struct.pack("<hHI", count, 0, 0)
+            + struct.pack("<IIHI", CAPTION_SIDES.index(cap["side"]), cap["width"], cap["gap"], last) + bytes(8))

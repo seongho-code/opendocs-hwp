@@ -249,8 +249,8 @@ def test_resizing_a_known_picture_changes_only_its_size(server, tmp_path, hwp):
     back = check(path, hwp)
     (new,) = pictures_of(back)
     assert (new["width"], new["height"]) == (w // 2, h // 2)
-    assert {k: v for k, v in new.items() if k not in ("width", "height", "c")} == \
-        {k: v for k, v in pic.items() if k not in ("width", "height", "c")}
+    assert {k: v for k, v in new.items() if k not in ("width", "height", "c", "cur", "m")} == \
+        {k: v for k, v in pic.items() if k not in ("width", "height", "c", "cur", "m")}
     if hwp:
         recs = load(path.read_bytes()).file.records("BodyText/Section0")
         comp = next(r for r in recs if r.tag == R.TAG_SHAPE_COMPONENT)

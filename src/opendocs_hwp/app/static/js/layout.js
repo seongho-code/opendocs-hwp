@@ -1374,6 +1374,7 @@ export function flatten(page, env) {
   if (bg) out.push(bg);
   const behind = page.items.filter(e => e.behind);
   const front = page.items.filter(e => !e.behind);
+  zGroups = [];
   for (const e of behind) emit(e, out, env, 0);
   // header and footer
   curSerial = 0;
@@ -1417,8 +1418,47 @@ export function flatten(page, env) {
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
     out.push({ k: 'text', x, y, text, cs, anchor });
   }
-  page.flat = addParaBoxes(out, env);
+  // z-order first: it moves entries by the indices recorded while drawing; the boxes go in after
+  page.flat = addParaBoxes(zOrdered(out, zGroups), env);
   return page.flat;
+}
+
+// Floating objects (with the text of a text box) are drawn in the order of their zOrder: the groups of entries
+// that belong to one floating object trade places, everything else stays where it is.
+let zGroups = [];
+
+function zOrdered(out, groups) {
+  groups.sort((a, b) => a.start - b.start);
+  const top = [];
+  let end = -1;
+  for (const g of groups) {
+    if (g.start >= end && g.end > g.start) {
+      top.push(g);
+      end = g.end;
+    }
+  }
+  if (top.length < 2) return out;
+  const rank = g => [g.behind ? 0 : 1, g.z];
+  const sorted = top.map((g, i) => ({ g, i })).sort((a, b) => {
+    const ra = rank(a.g);
+    const rb = rank(b.g);
+    return ra[0] - rb[0] || ra[1] - rb[1] || a.i - b.i;
+  });
+  if (sorted.every((s, k) => s.i === k)) return out;
+  const res = [];
+  let at = 0;
+  top.forEach((slot, k) => {
+    res.push(...out.slice(at, slot.start), ...out.slice(sorted[k].g.start, sorted[k].g.end));
+    at = slot.end;
+  });
+  res.push(...out.slice(at));
+  return res;
+}
+
+function floating(out, item, draw) {
+  const start = out.length;
+  draw();
+  zGroups.push({ start, end: out.length, z: item?.zOrder || 0, behind: item?.pos?.textWrap === 'BEHIND_TEXT' });
 }
 
 // The page border/background that applies to `page` ({k:'pageBorder', fill, border, bf}).
@@ -1473,7 +1513,8 @@ function emit(e, out, env, depth, page) {
   } else if (e.k === 'table') {
     emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page);
   } else if (e.k === 'object') {
-    emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home);
+    if (e.float) floating(out, e.O.item, () => emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home));
+    else emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home);
   } else if (e.k === 'caption') {
     emitList(e.R, e.x, e.y, out, env, depth, e.zone || 'body', e.x, e.x + e.R.width, page);
   } else if (e.k === 'rule' || e.k === 'colsep') {
@@ -1517,7 +1558,7 @@ function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page) {
     for (const f of e.floats) {
       if (!page?.g) continue;
       const [fx, fy] = floatXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g);
-      emitObject(f.obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g));
+      floating(out, f.item, () => emitObject(f.obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g)));
     }
   }
 }

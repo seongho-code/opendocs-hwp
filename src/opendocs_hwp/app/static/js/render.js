@@ -281,6 +281,37 @@ function renderShape(e, ctx) {
   return out.join('');
 }
 
+// A picture: cropped to item.crop (a rectangle of the original image, item.imgDim) and, when turned or flipped,
+// drawn in its own coordinates (item.orig) through the matrix item.m into the bounding box.
+function renderPicture(e, binUrl, ctx) {
+  const it = e.item;
+  const src = it?.src;
+  const turned = (it?.angle || it?.flipH || it?.flipV) && it.m && it.orig && it.orig[0] && it.orig[1];
+  const [x, y, w, h] = turned ? [0, 0, it.orig[0], it.orig[1]] : [e.x, e.y, e.w, e.h];
+  let s;
+  if (!src) {
+    s = `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="#f4f4f4" stroke="#999" stroke-width="10"/>`;
+  } else {
+    const dim = it.imgDim;
+    const c = it.crop;
+    const cropped = dim && c && c.length === 4 && (c[0] > 0 || c[1] > 0 || c[2] < dim[0] || c[3] < dim[1]) && c[2] > c[0] && c[3] > c[1];
+    const href = esc(binUrl(src));
+    if (cropped) {
+      // the cropped part of the image stretched over the box (a clip path: nested <svg> would take the page CSS)
+      const id = `${ctx.prefix}crop${ctx.n++}`;
+      const kx = w / (c[2] - c[0]);
+      const ky = h / (c[3] - c[1]);
+      ctx.defs += `<clipPath id="${id}"><rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/></clipPath>`;
+      s = `<g clip-path="url(#${id})"><image href="${href}" x="${r1(x - c[0] * kx)}" y="${r1(y - c[1] * ky)}" width="${r1(dim[0] * kx)}" height="${r1(dim[1] * ky)}" preserveAspectRatio="none"/></g>`;
+    } else {
+      s = `<image href="${href}" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" preserveAspectRatio="none"/>`;
+    }
+  }
+  if (!turned) return s;
+  const m = it.m;
+  return `<g transform="translate(${r1(e.x)} ${r1(e.y)}) matrix(${m[0]} ${m[3]} ${m[1]} ${m[4]} ${m[2]} ${m[5]})">${s}</g>`;
+}
+
 function renderPageBorder(e, ctx) {
   const bf = e.bf;
   let s = fillRect({ color: bf.fill, gradient: bf.gradient, image: bf.image }, e.fill.x, e.fill.y, e.fill.w, e.fill.h, ctx);
@@ -303,12 +334,7 @@ export function renderPage(page, env, { binUrl }) {
       case 'shape': s += renderShape(e, ctx); break;
       case 'pbox': s += renderParaBox(e, ctx); break;
       case 'line': s += renderLine(e, env, page, ctx); break;
-      case 'picture': {
-        const src = e.item?.src;
-        if (src) s += `<image href="${esc(binUrl(src))}" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" preserveAspectRatio="none"/>`;
-        else s += `<rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="#f4f4f4" stroke="#999" stroke-width="10"/>`;
-        break;
-      }
+      case 'picture': s += renderPicture(e, binUrl, ctx); break;
       case 'object': {
         if (e.item?.kind === 'equation' && e.item.eq) {
           s += renderEquation(e);

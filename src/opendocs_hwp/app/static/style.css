@@ -380,3 +380,11 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay g.mk.comment rect { stroke: #d97706; } .page svg.overlay g.mk.comment text { fill: #b45309; }
 .page svg.overlay g.mk.link rect { stroke: #7c3aed; } .page svg.overlay g.mk.link text { fill: #6d28d9; }
 .page svg.overlay g.mk.click rect { stroke: #059669; } .page svg.overlay g.mk.click text { fill: #047857; }
+
+.page svg.overlay rect.pic-frame.box { stroke-dasharray: 4 3; opacity: 0.6; }
+.page svg.overlay rect.pic-handle.crop { fill: #000; }
+.page svg.overlay circle.rot-handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; cursor: grab; }
+.page svg.overlay line.rot-stem { stroke: var(--accent); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.page svg.overlay polygon.pic-frame { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.page svg.overlay polygon.pic-frame.dragging { stroke-dasharray: 5 3; }
+#object-dialog button.zbtn { margin-right: 4px; }

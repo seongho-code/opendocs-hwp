@@ -140,6 +140,8 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
                 if ia.get("kind") == "shape" and ia.get("shape", {}).get("type") == "ole" and ib.get("kind") == "ole":
                     ia["kind"] = "ole"
                     ia.pop("shape")
+                    for k in ("angle", "flipH", "flipV", "cur"):  # read for shapes only by the HWPX adapter
+                        ia.pop(k, None)
     # - the HWP5 adapter cannot read a gradient fill whose bytes follow table 28 exactly and leaves it out
     for k, fill in a.get("borderFills", {}).items():
         if "gradient" not in fill and "gradient" in b["borderFills"].get(k, {}):

@@ -7,6 +7,7 @@ import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
+import { installObjects2 } from './objects2.js';
 import { installFurniture } from './furniture.js';
 import { installEquations } from './equation.js';
 import { installMarks } from './marks.js';
@@ -1282,6 +1283,7 @@ export class Editor {
 installTableEditing(Editor);
 installPictures(Editor);
 installObjects(Editor);
+installObjects2(Editor);
 installFurniture(Editor);
 installEquations(Editor);
 installMarks(Editor);
