@@ -22,6 +22,7 @@ from ..hwpx.section import WriteContext
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
+from . import objects as OBJ
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
@@ -386,8 +387,10 @@ def object_common(data: bytes) -> dict:
                 "horzRelTo": ["PAPER", "PAGE", "COLUMN", "PARA"][attr >> 8 & 3],
                 "horzAlign": ["LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE", "LEFT", "LEFT", "LEFT"][attr >> 10 & 7],
                 "vertOffset": vert, "horzOffset": horz, "flowWithText": bool(attr >> 13 & 1),
+                "allowOverlap": bool(attr >> 14 & 1),
                 "textWrap": ["SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT", "SQUARE", "SQUARE",
-                             "SQUARE", "SQUARE"][attr >> 21 & 7]},
+                             "SQUARE", "SQUARE"][attr >> 21 & 7],
+                "textFlow": ["BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY"][attr >> 24 & 3]},
         "outMargin": [ml, mr, mt, mb],
     }
 
@@ -445,7 +448,8 @@ class Hwp5Adapter:
         self.baseline: dict[str, dict] = {}
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
-        self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
+        self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
+        self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
@@ -461,6 +465,7 @@ class Hwp5Adapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.obj_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -595,6 +600,7 @@ class Hwp5Adapter:
                 item["kind"] = "picture"
                 item["src"] = str(struct.unpack_from("<H", pic.rec.data, 71)[0])
                 self.pic_base[key] = (item["width"], item["height"])
+                self.obj_base[key] = OBJ.snapshot(item)
             else:
                 item["kind"] = "shape"
                 lists: list[dict] = []
@@ -605,6 +611,8 @@ class Hwp5Adapter:
                         lists = []
                 if lists:
                     item["lists"] = lists
+                self.pic_base[key] = (item["width"], item["height"])
+                self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "equation":
             item.update(object_common(data))
         elif kind == "cold":
@@ -1118,7 +1126,7 @@ class Hwp5Adapter:
             ctrl = self.reg.get(it["c"])
             if not isinstance(ctrl, Node):
                 continue
-            if it.get("kind") == "picture" and it["c"] in self.pic_base and self._resize_picture(ctrl, it) and para:
+            if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
                 self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
@@ -1247,6 +1255,8 @@ class Hwp5Adapter:
             return self._build_table(it, level)
         if it.get("kind") == "picture":
             return self._build_picture(it, level)
+        if it.get("kind") == "shape":
+            return self._build_shape(it, level)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwp5(self, it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
@@ -1296,19 +1306,79 @@ class Hwp5Adapter:
         self.raw[key] = raw
         self.created[str(it["tmp"])] = key
         self.pic_base[key] = (width, height)
+        self.obj_base[key] = OBJ.snapshot(it)
         return raw, ctrl
 
-    def _resize_picture(self, ctrl: Node, it: dict) -> bool:
-        """A known picture whose size changed: CTRL_HEADER size, SHAPE_COMPONENT current size, centre and scale matrix."""
-        width, height = check_resize(it)
+    def _build_shape(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new line, rectangle, ellipse or text box: gso CTRL_HEADER, SHAPE_COMPONENT (+ text list) and the
+        geometry record, as 한글 stores them [관찰: basic_글상자.hwp, basic_선-사각형-타원.hwp]."""
+        spec = OBJ.check_new_shape(it)
+        ctx = WriteContext()
+        ctx._next_id = 1_000_000_001 + secrets.randbelow(1_000_000_000)
+        ctx._next_z = 1000 + len(self.created)
+        el = _to_et(OBJ.hwpx_element(spec, ctx))
+        writer = SectionWriter(None, {})
+        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
+        comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin"}[spec["type"]])
+        comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1,
+                             writer.shape_component(el, comp_id) + OBJ.hwp5_shape_tail(spec)))
+        ctrl.children.append(comp)
+        if spec["text"]:
+            lst = it["lists"][0]
+            lh = Node(R.Record(R.TAG_LIST_HEADER, level + 2, OBJ.hwp5_list_header(
+                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"])))
+            lst["key"] = self.reg.key(lh)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            paras = self._apply_list(lst["paragraphs"], level + 2, lh)
+            lh.rec.data = struct.pack("<H", len(paras)) + lh.rec.data[2:]
+            comp.children += [lh] + paras
+        tag, data = OBJ.hwp5_geometry(spec)
+        comp.children.append(Node(R.Record(tag, level + 2, data)))
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (spec["width"], spec["height"])
+        self.obj_base[key] = OBJ.snapshot(it)
+        return raw, ctrl
+
+    def _apply_object(self, ctrl: Node, it: dict) -> bool:
+        """A known picture or shape: size, placement and (shapes) line and fill, only what the editor changed."""
+        if not isinstance(ctrl, Node) or ctrl.rec.tag != R.TAG_CTRL_HEADER or _ctrl_id(ctrl.rec.data) != "gso ":
+            raise EditError(f"{it['c']} is not a picture or a shape")
+        ch = OBJ.changes(self.obj_base[it["c"]], it)
+        if not ch:
+            return False
+        if "size" in ch:
+            self._resize_picture(ctrl, it, ch["size"])
+        if {"inline", "pos", "outMargin"} & set(ch):
+            ctrl.rec.data = OBJ.hwp5_apply_place(ctrl.rec.data, ch)
+        if "style" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            if comp is None:
+                raise EditError(f"{it['c']} has no shape component")
+            comp.rec.data = OBJ.hwp5_apply_style(comp.rec.data, ch["style"])
+        self.obj_base[it["c"]] = OBJ.snapshot(it)
+        self._changed = True
+        return True
+
+    def _resize_picture(self, ctrl: Node, it: dict, size: tuple[int, int] | None = None) -> bool:
+        """A known picture or shape whose size changed: CTRL_HEADER size, SHAPE_COMPONENT current size, centre and
+        scale matrix (and the text width of a text box)."""
+        width, height = size or check_resize(it)
         old_w, old_h = self.pic_base[it["c"]]
         if (width, height) == (old_w, old_h):
             return False
         comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
         if len(ctrl.rec.data) < 24 or comp is None:
-            raise EditError(f"{it['c']} is not a picture")
+            raise EditError(f"{it['c']} is not a picture or a shape")
         ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
-        kw, kh = (width / old_w, height / old_h) if old_w and old_h else (1.0, 1.0)
+        kw = width / old_w if old_w and width else 1.0
+        kh = height / old_h if old_h and height else 1.0
+        lh = comp.child(R.TAG_LIST_HEADER)
+        if lh is not None and len(lh.rec.data) >= 20:
+            lh.rec.data = lh.rec.data[:16] + struct.pack("<I", width) + lh.rec.data[20:]
         d = bytearray(comp.rec.data)
         # a top-level object repeats its control id (8 bytes), a child of a group has it once
         base = 0 if bytes(d[:4]) == bytes(d[4:8]) else -4

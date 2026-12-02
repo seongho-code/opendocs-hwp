@@ -299,3 +299,12 @@ dialog.form .choice label { display: flex; align-items: center; gap: 4px; }
 body { display: flex; flex-direction: column; }
 #workspace { flex: 1 1 auto; min-height: 0; }
 .titlebar, .toolbar, .statusbar { flex: 0 0 auto; }
+
+/* -- objects: shape tools, drawing preview (js/objects.js) -- */
+.shapebar { padding: 3px 8px; }
+.shapebar .group { align-items: center; }
+.shapebar button { padding: 3px 7px; }
+.shapebar button[aria-pressed="true"] { background: #dbe6fd; border-color: #b9cdf6; }
+.pages.drawing-tool, .pages.drawing-tool .page { cursor: crosshair; }
+.page svg.overlay .draw-preview { fill: rgba(47, 111, 237, 0.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
+dialog.fmt-dialog input.num.small { width: 52px; }

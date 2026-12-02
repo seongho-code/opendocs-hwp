@@ -7,6 +7,7 @@ import { Finder } from './find.js';
 import { setupFurnitureUi } from './furniture.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
+import { setupObjectUi } from './objects.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -598,6 +599,7 @@ async function uploadImage(blob) {
 }
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
+setupObjectUi(editor, { toast });
 
 // ------------------------------------------------------------------ start --
 

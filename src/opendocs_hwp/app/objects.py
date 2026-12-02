@@ -1,0 +1,473 @@
+"""Drawing objects (선, 사각형, 타원, 글상자) and object placement in the editor,
+shared by the HWPX and HWP 5.0 adapters.
+
+New shapes follow the new-control protocol (common.py)::
+
+    {"tmp", "cs", "kind": "shape", "inline", "width", "height" (HWPUNIT), "zOrder": 0, "outMargin": [l, r, t, b],
+     "pos": {vertRelTo, vertAlign, horzRelTo, horzAlign, vertOffset, horzOffset, flowWithText, textWrap, textFlow},
+     "shape": {"type": "rect" | "ellipse" | "line", "orig": [w, h], "m": [1, 0, 0, 0, 1, 0],
+               "line": {"color": "#000000", "width": 33, "style": "SOLID"} | None,
+               "fill": {"color": "#FFFFFF"} | None,
+               "radius": 0..50 (rect), "points": [[x1, y1], [x2, y2]] (line, inside the box),
+               "text": {"list": 0, "margin": [l, r, t, b]} (rect: a 글상자)},
+     "lists": [{"tmp", "vAlign", "paragraphs": [...]}]   (only with "text")}
+
+The placement fields (``inline``, ``pos``, ``outMargin``) and the size of a known
+picture or shape may change; so may ``shape.line`` and ``shape.fill`` of a known
+rect/ellipse/line. Only what differs from the exported value (``snapshot``) is
+written back, so an unchanged object stays byte-identical.
+"""
+
+from __future__ import annotations
+
+import struct
+import xml.etree.ElementTree as ET
+
+from ..hwp5 import records as R
+from ..hwpx import namespaces as ns
+from ..hwpx.section import WriteContext
+from ..hwpx.xmlwriter import Element
+from .common import BORDER_TYPES, EditError
+
+HP = "{%s}" % ns.HP
+HC = "{%s}" % ns.HC
+
+DRAW_TYPES = ("rect", "ellipse", "line")
+#: types whose line and fill the editor may change on a known shape
+STYLE_TYPES = ("rect", "ellipse", "line", "arc", "polygon", "curve")
+WRAPS = ("SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT")
+FLOWS = ("BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY")
+V_REL = ("PAPER", "PAGE", "PARA")
+H_REL = ("PAPER", "PAGE", "COLUMN", "PARA")
+ALIGNS = ("TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE")  # vertical (LEFT/RIGHT map to TOP/BOTTOM in the file bits)
+H_ALIGNS = ("LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE")
+LINE_STYLES = ("NONE", "SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE")
+POS_KEYS = ("vertRelTo", "vertAlign", "horzRelTo", "horzAlign", "vertOffset", "horzOffset", "flowWithText",
+            "textWrap", "textFlow", "allowOverlap")
+MAX_SIZE = 0xFFFFFF
+MAX_OFFSET = 1 << 28
+MAX_LINE_WIDTH = 20000
+DEFAULT_MARGIN = [283, 283, 283, 283]
+DESCRIPTIONS = {"rect": "사각형입니다.", "ellipse": "타원입니다.", "line": "선입니다.", "textbox": "글상자입니다."}
+#: the shadow block 한글 stores after the fill of every drawing object (no shadow), copied as observed
+SHADOW = bytes.fromhex("00000000b2b2b200") + bytes(14)
+#: line attribute word 한글 writes for ordinary lines: solid, flat ends, medium arrow sizes [관찰]
+LINE_ATTR = 0xD1000041
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _color_ok(v: object) -> bool:
+    return isinstance(v, str) and len(v) == 7 and v[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in v[1:])
+
+
+# ---------------------------------------------------------------------------
+# Checks and snapshots
+# ---------------------------------------------------------------------------
+
+
+def _check_pos_value(key: str, v: object) -> None:
+    ok = {
+        "vertRelTo": lambda: v in V_REL, "horzRelTo": lambda: v in H_REL,
+        "vertAlign": lambda: v in ALIGNS, "horzAlign": lambda: v in H_ALIGNS,
+        "vertOffset": lambda: _is_int(v) and abs(v) <= MAX_OFFSET,
+        "horzOffset": lambda: _is_int(v) and abs(v) <= MAX_OFFSET,
+        "flowWithText": lambda: isinstance(v, bool), "allowOverlap": lambda: isinstance(v, bool),
+        "textWrap": lambda: v in WRAPS, "textFlow": lambda: v in FLOWS,
+    }[key]()
+    if not ok:
+        raise EditError(f"bad object position field {key}: {v!r}")
+
+
+def _check_margin(v: object, what: str = "outer margin") -> list[int]:
+    if not (isinstance(v, (list, tuple)) and len(v) == 4 and all(_is_int(x) and 0 <= x <= 0x7FFF for x in v)):
+        raise EditError(f"bad {what}: {v!r}")
+    return list(v)
+
+
+def check_size(it: dict, *, min_value: int = 1) -> tuple[int, int]:
+    w, h = it.get("width"), it.get("height")
+    if not (_is_int(w) and _is_int(h) and min_value <= w <= MAX_SIZE and min_value <= h <= MAX_SIZE):
+        raise EditError("bad object size")
+    return w, h
+
+
+def snapshot(it: dict) -> dict:
+    """What may change on a known object, as exported (compared with the editor's copy when saving)."""
+    pos = it.get("pos") or {}
+    snap = {"inline": bool(it.get("inline")), "size": (it.get("width"), it.get("height")),
+            "outMargin": list(it.get("outMargin") or [0, 0, 0, 0]),
+            "pos": {k: pos[k] for k in POS_KEYS if k in pos}}
+    sh = it.get("shape") if it.get("kind") == "shape" else None
+    if isinstance(sh, dict) and sh.get("type") in STYLE_TYPES:
+        snap["style"] = (sh.get("line"), sh.get("fill"))
+    return snap
+
+
+def changes(base: dict, it: dict) -> dict:
+    """The parts of a known object that the editor changed: {"size", "inline", "pos": {...}, "outMargin", "style"}.
+
+    Values are checked only where they differ from the exported ones."""
+    now = snapshot(it)
+    out: dict = {}
+    if now["size"] != base["size"]:
+        line = it.get("kind") == "shape" and isinstance(it.get("shape"), dict) and it["shape"].get("type") == "line"
+        out["size"] = check_size(it, min_value=0 if line else 1)
+    if now["inline"] != base["inline"]:
+        if not isinstance(it.get("inline"), bool):
+            raise EditError("inline must be true or false")
+        out["inline"] = now["inline"]
+    pos = {}
+    for k, v in now["pos"].items():
+        if base["pos"].get(k, v) != v:
+            _check_pos_value(k, v)
+            pos[k] = v
+    if pos:
+        out["pos"] = pos
+    if now["outMargin"] != base["outMargin"]:
+        out["outMargin"] = _check_margin(it.get("outMargin"))
+    if "style" in base and now.get("style", base["style"]) != base["style"]:
+        (nl, nf), (bl, bf) = now["style"], base["style"]
+        out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)
+    return out
+
+
+def check_style(sh: dict, *, line_changed: bool = True, fill_changed: bool = True) -> dict:
+    """{"line", "fill", "line_changed", "fill_changed"} from a shape model; only the changed parts are checked.
+
+    line: {color, width, style} | None; fill: {color} | None (gradient and picture fills cannot be made here)."""
+    line, fill = sh.get("line"), sh.get("fill")
+    if line_changed and line is not None:
+        if not isinstance(line, dict) or not _color_ok(line.get("color")) or line.get("style") not in LINE_STYLES \
+                or not (_is_int(line.get("width")) and 0 <= line["width"] <= MAX_LINE_WIDTH):
+            raise EditError(f"bad line of a shape: {line!r}")
+        if line["style"] == "NONE":
+            line = None
+    if fill_changed and fill is not None:
+        if not isinstance(fill, dict) or set(fill) - {"color", "alpha"} or not _color_ok(fill.get("color")):
+            raise EditError(f"bad fill of a shape: {fill!r}")
+    return {"line": line, "fill": fill, "line_changed": line_changed, "fill_changed": fill_changed}
+
+
+def check_new_shape(it: dict) -> dict:
+    """Validate a new shape item; the normalized spec used by the builders."""
+    sh = it.get("shape")
+    if not isinstance(sh, dict) or sh.get("type") not in DRAW_TYPES:
+        raise EditError("only lines, rectangles, ellipses and text boxes can be created")
+    typ = sh["type"]
+    width, height = check_size(it, min_value=0 if typ == "line" else 1)
+    if typ == "line" and width == 0 and height == 0:
+        raise EditError("bad object size")
+    if not isinstance(it.get("inline"), bool):
+        raise EditError("inline must be true or false")
+    pos = it.get("pos")
+    if not isinstance(pos, dict):
+        raise EditError("a shape needs its position fields")
+    full = {"textFlow": "BOTH_SIDES", "allowOverlap": False} | {k: pos[k] for k in POS_KEYS if k in pos}
+    for k in POS_KEYS:
+        if k not in full:
+            raise EditError(f"missing position field {k}")
+        _check_pos_value(k, full[k])
+    style = check_style(sh)
+    spec = {"type": typ, "width": width, "height": height, "inline": it["inline"], "pos": full,
+            "outMargin": _check_margin(it.get("outMargin", [0, 0, 0, 0])), **style, "radius": 0, "points": None,
+            "text": None}
+    if typ == "rect":
+        radius = sh.get("radius", 0)
+        if not (_is_int(radius) and 0 <= radius <= 50):
+            raise EditError("the corner radius must be 0 to 50 percent")
+        spec["radius"] = radius
+    elif typ == "line":
+        pts = sh.get("points") or [[0, 0], [width, height]]
+        if not (isinstance(pts, list) and len(pts) == 2 and all(
+                isinstance(p, list) and len(p) == 2 and _is_int(p[0]) and _is_int(p[1])
+                and 0 <= p[0] <= width and 0 <= p[1] <= height for p in pts)):
+            raise EditError("bad line end points")
+        spec["points"] = [list(p) for p in pts]
+    text = sh.get("text")
+    if text is not None:
+        if typ != "rect":
+            raise EditError("only a rectangle can hold text")
+        lists = it.get("lists")
+        if not (isinstance(lists, list) and len(lists) == 1 and lists[0].get("paragraphs")):
+            raise EditError("a text box needs one paragraph list")
+        if not isinstance(text, dict):
+            raise EditError("bad text box")
+        spec["text"] = {"margin": _check_margin(text.get("margin", DEFAULT_MARGIN), "text margin"),
+                        "vAlign": lists[0].get("vAlign", "CENTER")}
+        if spec["text"]["vAlign"] not in ("TOP", "CENTER", "BOTTOM"):
+            raise EditError("bad vertical alignment")
+    elif it.get("lists"):
+        raise EditError("only a text box holds paragraph lists")
+    return spec
+
+
+def model_shape(spec: dict) -> dict:
+    """The ``shape`` field the adapters export for a shape made from ``spec`` (what the editor draws)."""
+    w, h = spec["width"], spec["height"]
+    out: dict = {"type": spec["type"], "orig": [w, h], "m": [1, 0, 0, 0, 1, 0]}
+    if spec["line"]:
+        out["line"] = dict(spec["line"])
+    if spec["fill"]:
+        out["fill"] = dict(spec["fill"])
+    if spec["type"] == "rect":
+        out["box"] = [0, 0, w, h]
+        out["radius"] = spec["radius"]
+    elif spec["type"] == "ellipse":
+        out["ellipse"] = [w / 2, h / 2, w / 2, h / 2]
+    else:
+        out["points"] = spec["points"]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# HWPX
+# ---------------------------------------------------------------------------
+
+
+def _matrix(tag: str) -> Element:
+    return Element(tag, {"e1": 1, "e2": 0, "e3": 0, "e4": 0, "e5": 1, "e6": 0})
+
+
+def hwpx_element(spec: dict, ctx: WriteContext) -> Element:
+    """The ``hp:rect`` / ``hp:ellipse`` / ``hp:line`` for a new shape (child order as 한글 writes it [관찰])."""
+    w, h = spec["width"], spec["height"]
+    typ = spec["type"]
+    oid = ctx.new_id()
+    attrs = {"id": oid, "zOrder": ctx.new_z(), "numberingType": "PICTURE", "textWrap": spec["pos"]["textWrap"],
+             "textFlow": spec["pos"]["textFlow"], "lock": 0, "dropcapstyle": "None", "href": "", "groupLevel": 0,
+             "instid": oid}
+    if typ == "rect":
+        attrs["ratio"] = spec["radius"]
+    elif typ == "ellipse":
+        attrs.update({"intervalDirty": 0, "hasArcPr": 0, "arcType": "NORMAL"})
+    else:
+        attrs["isReverseHV"] = 0
+    el = Element(f"hp:{typ}", attrs)
+    el.sub("hp:offset", {"x": 0, "y": 0})
+    el.sub("hp:orgSz", {"width": w, "height": h})
+    el.sub("hp:curSz", {"width": w, "height": h})
+    el.sub("hp:flip", {"horizontal": 0, "vertical": 0})
+    el.sub("hp:rotationInfo", {"angle": 0, "centerX": w // 2, "centerY": h // 2, "rotateimage": 1})
+    el.sub("hp:renderingInfo", children=[_matrix("hc:transMatrix"), _matrix("hc:scaMatrix"), _matrix("hc:rotMatrix")])
+    el.append(hwpx_line(spec["line"]))
+    if spec["fill"]:
+        el.append(hwpx_fill(spec["fill"]["color"]))
+    el.sub("hp:shadow", {"type": "NONE", "color": "#B2B2B2", "offsetX": 0, "offsetY": 0, "alpha": 0})
+    if spec["text"]:
+        m = spec["text"]["margin"]
+        draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
+        draw.sub("hp:subList", {"id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK",
+                                "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
+                                "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
+        draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m)))
+    if typ == "rect":
+        for k, (x, y) in enumerate([(0, 0), (w, 0), (w, h), (0, h)]):
+            el.sub(f"hc:pt{k}", {"x": x, "y": y})
+    elif typ == "ellipse":
+        for tag, (x, y) in (("center", (w // 2, h // 2)), ("ax1", (w, h // 2)), ("ax2", (w // 2, 0)),
+                            ("start1", (0, 0)), ("end1", (0, 0)), ("start2", (0, 0)), ("end2", (0, 0))):
+            el.sub(f"hc:{tag}", {"x": x, "y": y})
+    else:
+        (x1, y1), (x2, y2) = spec["points"]
+        el.sub("hc:startPt", {"x": x1, "y": y1})
+        el.sub("hc:endPt", {"x": x2, "y": y2})
+    el.sub("hp:sz", {"width": w, "widthRelTo": "ABSOLUTE", "height": h, "heightRelTo": "ABSOLUTE", "protect": 0})
+    p = spec["pos"]
+    el.sub("hp:pos", {"treatAsChar": spec["inline"], "affectLSpacing": 0, "flowWithText": p["flowWithText"],
+                      "allowOverlap": p["allowOverlap"], "holdAnchorAndSO": 0, "vertRelTo": p["vertRelTo"],
+                      "horzRelTo": p["horzRelTo"], "vertAlign": p["vertAlign"], "horzAlign": p["horzAlign"],
+                      "vertOffset": p["vertOffset"], "horzOffset": p["horzOffset"]})
+    el.sub("hp:outMargin", dict(zip(("left", "right", "top", "bottom"), spec["outMargin"])))
+    el.sub("hp:shapeComment", children=[DESCRIPTIONS["textbox" if spec["text"] else typ]])
+    return el
+
+
+def hwpx_line(line: dict | None) -> Element:
+    line = line or {"color": "#000000", "width": 0, "style": "NONE"}
+    return Element("hp:lineShape", {"color": line["color"].upper(), "width": line["width"], "style": line["style"],
+                                    "endCap": "FLAT", "headStyle": "NORMAL", "tailStyle": "NORMAL", "headfill": 1,
+                                    "tailfill": 1, "headSz": "MEDIUM_MEDIUM", "tailSz": "MEDIUM_MEDIUM",
+                                    "outlineStyle": "NORMAL", "alpha": 0})
+
+
+def hwpx_fill(color: str) -> Element:
+    brush = Element("hc:fillBrush")
+    brush.sub("hc:winBrush", {"faceColor": color.upper(), "hatchColor": "#000000", "alpha": 0})
+    return brush
+
+
+def hwpx_apply(el: ET.Element, ch: dict) -> None:
+    """Write the changed placement and style parts (``changes``) into a known object element (not its size)."""
+    pos = el.find(HP + "pos")
+    if pos is None and ({"inline", "pos"} & set(ch)):
+        raise EditError("the object has no position element")
+    if "inline" in ch:
+        pos.set("treatAsChar", "1" if ch["inline"] else "0")
+    for k, v in ch.get("pos", {}).items():
+        if k == "textWrap" or k == "textFlow":
+            el.set(k, v)
+        elif k in ("flowWithText", "allowOverlap"):
+            pos.set(k, "1" if v else "0")
+        else:
+            pos.set(k, str(v))
+    if "outMargin" in ch:
+        out = el.find(HP + "outMargin")
+        if out is None:
+            out = ET.SubElement(el, HP + "outMargin")
+        for k, v in zip(("left", "right", "top", "bottom"), ch["outMargin"]):
+            out.set(k, str(v))
+    style = ch.get("style")
+    if style is not None:
+        _hwpx_style(el, style)
+
+
+def _hwpx_style(el: ET.Element, style: dict) -> None:
+    ls = el.find(HP + "lineShape")
+    if style["line_changed"]:
+        line = style["line"]
+        if ls is None:
+            ls = ET.Element(HP + "lineShape")
+            for k, v in {"endCap": "FLAT", "headStyle": "NORMAL", "tailStyle": "NORMAL", "headfill": "1",
+                         "tailfill": "1", "headSz": "MEDIUM_MEDIUM", "tailSz": "MEDIUM_MEDIUM",
+                         "outlineStyle": "NORMAL", "alpha": "0"}.items():
+                ls.set(k, v)
+            at = next((i for i, c in enumerate(el) if c.tag in (HC + "fillBrush", HP + "shadow", HP + "drawText")),
+                      len(el))
+            el.insert(at, ls)
+        if line is None:
+            ls.set("style", "NONE")
+        else:
+            ls.set("color", line["color"].upper())
+            ls.set("width", str(line["width"]))
+            ls.set("style", line["style"])
+    if not style["fill_changed"]:
+        return
+    brush = el.find(HC + "fillBrush")
+    fill = style["fill"]
+    if fill is None:
+        if brush is not None:
+            el.remove(brush)
+        return
+    if brush is None:
+        brush = ET.Element(HC + "fillBrush")
+        at = list(el).index(ls) + 1 if ls is not None else next(
+            (i for i, c in enumerate(el) if c.tag == HP + "shadow"), len(el))
+        el.insert(at, brush)
+    for c in list(brush):
+        brush.remove(c)
+    ET.SubElement(brush, HC + "winBrush", {"faceColor": fill["color"].upper(), "hatchColor": "#000000", "alpha": "0"})
+
+
+# ---------------------------------------------------------------------------
+# HWP 5.0
+# ---------------------------------------------------------------------------
+
+_V_ALIGN = {"TOP": 0, "CENTER": 1, "BOTTOM": 2, "INSIDE": 3, "OUTSIDE": 4}
+_H_ALIGN = {"LEFT": 0, "CENTER": 1, "RIGHT": 2, "INSIDE": 3, "OUTSIDE": 4}
+_WRAP = {"SQUARE": 0, "TOP_AND_BOTTOM": 1, "BEHIND_TEXT": 2, "IN_FRONT_OF_TEXT": 3}
+
+
+def _bits(attr: int, shift: int, width: int, value: int) -> int:
+    mask = ((1 << width) - 1) << shift
+    return (attr & ~mask) | ((value << shift) & mask)
+
+
+def hwp5_apply_place(data: bytes, ch: dict) -> bytes:
+    """CTRL_HEADER data with the changed placement parts written (bit fields and offsets of the object common header)."""
+    d = bytearray(data)
+    attr, vert, horz = struct.unpack_from("<Iii", d, 4)
+    if "inline" in ch:
+        attr = _bits(attr, 0, 1, int(ch["inline"]))
+    pos = ch.get("pos", {})
+    for key, shift, width, table in (("vertRelTo", 3, 2, {"PAPER": 0, "PAGE": 1, "PARA": 2}),
+                                     ("vertAlign", 5, 3, _V_ALIGN),
+                                     ("horzRelTo", 8, 2, {"PAPER": 0, "PAGE": 1, "COLUMN": 2, "PARA": 3}),
+                                     ("horzAlign", 10, 3, _H_ALIGN),
+                                     ("textWrap", 21, 3, _WRAP),
+                                     ("textFlow", 24, 2, {f: i for i, f in enumerate(FLOWS)})):
+        if key in pos:
+            attr = _bits(attr, shift, width, table[pos[key]])
+    if "flowWithText" in pos:
+        attr = _bits(attr, 13, 1, int(pos["flowWithText"]))
+    if "allowOverlap" in pos:
+        attr = _bits(attr, 14, 1, int(pos["allowOverlap"]))
+    vert = pos.get("vertOffset", vert)
+    horz = pos.get("horzOffset", horz)
+    struct.pack_into("<Iii", d, 4, attr, vert, horz)
+    if "outMargin" in ch:
+        struct.pack_into("<4H", d, 28, *ch["outMargin"])
+    return bytes(d)
+
+
+def _tail(d: bytes) -> int:
+    """Offset in SHAPE_COMPONENT data where the line information begins (after the matrices)."""
+    pos = 8 if d[:4] == d[4:8] else 4
+    pos += 32 + 10
+    (cnt,) = struct.unpack_from("<H", d, pos)
+    return pos + 2 + 48 + cnt * 96
+
+
+def fill_bytes(fill: dict | None) -> bytes:
+    if fill is None:
+        return struct.pack("<II", 0, 0)
+    c = fill["color"]
+    face = int(c[1:3], 16) | int(c[3:5], 16) << 8 | int(c[5:7], 16) << 16
+    return struct.pack("<IIIiIB", 1, face, 0, -1, 0, 0)
+
+
+def line_bytes(line: dict | None, old: bytes | None = None) -> bytes:
+    """Line information (color, width, attribute, outline style); ``old`` keeps its other attribute bits."""
+    if line is None:
+        color, width, style = 0, 0, 0
+    else:
+        c = line["color"]
+        color = int(c[1:3], 16) | int(c[3:5], 16) << 8 | int(c[5:7], 16) << 16
+        width, style = line["width"], BORDER_TYPES.index(line["style"])
+    attr, outline = LINE_ATTR, 0
+    if old is not None:
+        attr, outline = struct.unpack_from("<IB", old, 8)
+    return struct.pack("<IiIB", color, width, (attr & ~0x3F) | style, outline)
+
+
+def hwp5_apply_style(data: bytes, style: dict) -> bytes:
+    """SHAPE_COMPONENT data with the changed line and fill rewritten; everything else (shadow, ...) is kept."""
+    from .hwp5_model import parse_fill  # the reader of the same layout
+
+    at = _tail(data)
+    _fill, end = parse_fill(data, at + 13)
+    line = data[at:at + 13]
+    fill = data[at + 13:end]
+    if style["line_changed"]:
+        line = line_bytes(style["line"], line)
+    if style["fill_changed"]:
+        new = fill_bytes(style["fill"])
+        if style["fill"] is not None and struct.unpack_from("<I", fill)[0] == 1:
+            new = fill[:4] + new[4:8] + fill[8:]  # a solid fill stays solid: keep pattern and alpha
+        fill = new
+    return data[:at] + line + fill + data[end:]
+
+
+def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
+    """(tag, data) of the SHAPE_COMPONENT_RECTANGLE / ELLIPSE / LINE record of a new shape."""
+    w, h = spec["width"], spec["height"]
+    if spec["type"] == "rect":
+        return R.TAG_SHAPE_COMPONENT_RECTANGLE, bytes([spec["radius"]]) + struct.pack(
+            "<8i", 0, w, w, 0, 0, 0, h, h)
+    if spec["type"] == "ellipse":
+        return R.TAG_SHAPE_COMPONENT_ELLIPSE, struct.pack(
+            "<I14i", 0, w // 2, h // 2, w, h // 2, w // 2, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    (x1, y1), (x2, y2) = spec["points"]
+    return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iH", x1, y1, x2, y2, 0)
+
+
+def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:
+    """LIST_HEADER of a text box [관찰: 30 bytes in 한글's files]."""
+    attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5
+    return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(10)
+
+
+def hwp5_shape_tail(spec: dict) -> bytes:
+    return line_bytes(spec["line"]) + fill_bytes(spec["fill"]) + SHADOW

@@ -23,6 +23,7 @@ from .common import (
     table_struct,
 )
 from .pictures import UploadStore, check_new_picture, check_resize
+from . import objects as OBJ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 
@@ -187,7 +188,8 @@ class HwpxAdapter:
         self.split: dict[str, ET.Element] = {}  # key of a child of a multi-child hp:ctrl -> that hp:ctrl
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
-        self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
+        self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
+        self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
 
@@ -334,6 +336,7 @@ class HwpxAdapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.obj_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
@@ -494,11 +497,14 @@ class HwpxAdapter:
             img = el.find(HC + "img")
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
             self.pic_base[key] = (item["width"], item["height"])
+            self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
             if lists:
                 item["lists"] = lists
+            self.pic_base[key] = (item["width"], item["height"])
+            self.obj_base[key] = OBJ.snapshot(item)
         cap = el.find(HP + "caption")
         sub = cap.find(HP + "subList") if cap is not None else None
         if sub is not None:
@@ -619,8 +625,8 @@ class HwpxAdapter:
             "pos": {"vertRelTo": g(pos, "vertRelTo", "PARA"), "vertAlign": g(pos, "vertAlign", "TOP"),
                     "horzRelTo": g(pos, "horzRelTo", "COLUMN"), "horzAlign": g(pos, "horzAlign", "LEFT"),
                     "vertOffset": _int(g(pos, "vertOffset")), "horzOffset": _int(g(pos, "horzOffset")),
-                    "flowWithText": g(pos, "flowWithText") == "1",
-                    "textWrap": el.get("textWrap", "TOP_AND_BOTTOM")},
+                    "flowWithText": g(pos, "flowWithText") == "1", "allowOverlap": g(pos, "allowOverlap") == "1",
+                    "textWrap": el.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": el.get("textFlow", "BOTH_SIDES")},
             "outMargin": [_int(g(out, k)) for k in ("left", "right", "top", "bottom")],
         }
 
@@ -935,8 +941,8 @@ class HwpxAdapter:
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(it)
                 changed = True
-            if it.get("kind") == "picture" and it["c"] in self.pic_base:
-                changed |= self._resize_picture(it)
+            if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
+                changed |= self._apply_object(it)
             for lst in it.get("lists", ()):
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
@@ -1045,6 +1051,8 @@ class HwpxAdapter:
             return self._build_table(it)
         if it.get("kind") == "picture":
             return self._build_picture(it)
+        if it.get("kind") == "shape":
+            return self._build_shape(it)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwpx(self, it)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
@@ -1078,18 +1086,55 @@ class HwpxAdapter:
         key = self.reg.key(pic)
         self.created[str(it["tmp"])] = key
         self.pic_base[key] = (width, height)
+        self.obj_base[key] = OBJ.snapshot(it)
         return pic
 
-    def _resize_picture(self, it: dict) -> bool:
-        """A known picture whose size changed: size fields only (sz, curSz, rotation centre, scale matrix)."""
-        width, height = check_resize(it)
+    def _build_shape(self, it: dict) -> ET.Element:
+        """A new line, rectangle, ellipse or text box (see objects.py)."""
+        spec = OBJ.check_new_shape(it)
+        el = _to_et(OBJ.hwpx_element(spec, self.file._context()))
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        if spec["text"]:
+            lst = it["lists"][0]
+            sub = el.find(f"{HP}drawText/{HP}subList")
+            lst["key"] = self.reg.key(sub)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            self._apply_container(sub, lst["paragraphs"])
+        self.pic_base[key] = (spec["width"], spec["height"])
+        self.obj_base[key] = OBJ.snapshot(it)
+        return el
+
+    def _apply_object(self, it: dict) -> bool:
+        """A known picture or shape: size, placement and (shapes) line and fill, only what the editor changed."""
+        el = self.reg.get(it["c"])
+        if not isinstance(el, ET.Element) or _local(el.tag) not in SHAPE_TAGS:
+            raise EditError(f"{it['c']} is not a picture or a shape")
+        ch = OBJ.changes(self.obj_base[it["c"]], it)
+        if not ch:
+            return False
+        if "size" in ch:
+            self._resize_picture(it, ch["size"])
+        OBJ.hwpx_apply(el, ch)
+        self.obj_base[it["c"]] = OBJ.snapshot(it)
+        return True
+
+    def _resize_picture(self, it: dict, size: tuple[int, int] | None = None) -> bool:
+        """A known picture or shape whose size changed: size fields only (sz, curSz, rotation centre, scale matrix,
+        the text width of a text box)."""
+        width, height = size or check_resize(it)
         old_w, old_h = self.pic_base[it["c"]]
         if (width, height) == (old_w, old_h):
             return False
         pic = self.reg.get(it["c"])
-        if not isinstance(pic, ET.Element) or pic.tag != HP + "pic":
-            raise EditError(f"{it['c']} is not a picture")
-        kw, kh = (width / old_w, height / old_h) if old_w and old_h else (1.0, 1.0)
+        if not isinstance(pic, ET.Element) or _local(pic.tag) not in SHAPE_TAGS:
+            raise EditError(f"{it['c']} is not a picture or a shape")
+        kw = width / old_w if old_w and width else 1.0
+        kh = height / old_h if old_h and height else 1.0
+        draw = pic.find(HP + "drawText")
+        if draw is not None and draw.get("lastWidth") is not None:
+            draw.set("lastWidth", str(width))
         sz = pic.find(HP + "sz")
         if sz is not None:
             sz.set("width", str(width))

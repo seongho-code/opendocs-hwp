@@ -369,7 +369,34 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
   return lines;
 }
 
-function layoutLines(p, width, env, prefix) {
+// Free horizontal intervals [x0, x1] of a text row at local y..y+h between `left` and `right`, around the
+// rectangles `obs` ({x0, y0, x1, y1, flow}); or {skip}: no room, move down by that much.
+function rowSlots(obs, left, right, y, h, minW) {
+  const hit = obs.filter(o => o.y1 > y && o.y0 < y + h);
+  if (!hit.length) return { slots: [{ x0: left, avail: Math.max(right - left, 1) }] };
+  let free = [[left, right]];
+  for (const o of hit) {
+    free = free.flatMap(([a, b]) => {
+      if (o.x1 <= a || o.x0 >= b) return [[a, b]];
+      const out = [];
+      if (o.x0 > a) out.push([a, o.x0]);
+      if (o.x1 < b) out.push([o.x1, b]);
+      return out;
+    });
+  }
+  free = free.filter(([a, b]) => b - a >= minW);
+  if (!free.length) return { skip: Math.max(Math.max(...hit.map(o => o.y1)) - y, 1) };
+  const flow = hit[0].flow;
+  if (flow === 'LEFT_ONLY') free = [free[0]];
+  else if (flow === 'RIGHT_ONLY') free = [free[free.length - 1]];
+  else if (flow === 'LARGEST_ONLY') free = [free.reduce((m, f) => (f[1] - f[0] > m[1] - m[0] ? f : m))];
+  return { slots: free.map(([a, b]) => ({ x0: a, avail: b - a })) };
+}
+
+// `obs`: rectangles in paragraph coordinates (x from the column's left edge, y from the first line's top) that
+// the text goes around (objects with 어울림 wrapping). Lines of a row that is split by an object share one y:
+// all but the last get height 0 (as the stored line segments do).
+function layoutLines(p, width, env, prefix, obs = null) {
   const ps = env.ps(p.ps);
   const sec = env.tabStop || 8000;
   const atoms = atomsOf(p, env, width);
@@ -382,10 +409,11 @@ function layoutLines(p, width, env, prefix) {
   let i = 0;
   const n = atoms.length;
   let first = true;
-  for (;;) {
-    const x0 = first ? firstX : restX;
-    const avail = Math.max(width - ps.right - x0, 1);
-    let x = first && pre ? pre.w : 0;
+  let yAcc = 0; // local y of the next row
+  let lead = 0; // space above the first row: an object is in the way
+  // One line from atom i into [x0, x0 + avail]; returns {j, forced, line}.
+  const fill = (x0, avail, isFirst) => {
+    let x = isFirst && pre ? pre.w : 0;
     let j = i;
     let lastBreak = -1;
     let forced = false;
@@ -421,7 +449,7 @@ function layoutLines(p, width, env, prefix) {
       j += 1;
     }
     const boxes = [];
-    let bx = x0 + (first && pre ? pre.w : 0);
+    let bx = x0 + (isFirst && pre ? pre.w : 0);
     for (let k = i; k < j; k++) {
       const a = atoms[k];
       const w = widths[k - i] ?? 0;
@@ -431,21 +459,54 @@ function layoutLines(p, width, env, prefix) {
     const start = n ? (atoms[i]?.off ?? atoms[n - 1].off + atoms[n - 1].len) : 0;
     const end = j < n ? atoms[j].off : (n ? atoms[n - 1].off + atoms[n - 1].len : 0);
     const metrics = lineMetrics(boxes, p, env, ps);
-    lines.push({ start, end, x0, avail, boxes, forced, prefix: first ? pre : null, ...metrics });
-    i = j;
+    return { j, forced, line: { start, end, x0, avail, boxes, forced, prefix: isFirst ? pre : null, ...metrics } };
+  };
+  for (;;) {
+    const x0 = first ? firstX : restX;
+    const avail = Math.max(width - ps.right - x0, 1);
+    let slots = [{ x0, avail }];
+    if (obs && obs.length) {
+      const prev = lines.length ? lines[lines.length - 1] : null;
+      const hEst = (prev ? Math.max(prev.height, prev.ascent + prev.descent) : (atoms[i]?.size || 1000) * 1.6);
+      const minW = Math.max(atoms[i]?.w || 0, 500);
+      const r = rowSlots(obs, x0, x0 + avail, yAcc, hEst, minW);
+      if (r.skip) {
+        if (prev) prev.height += r.skip;
+        else lead += r.skip;
+        yAcc += r.skip;
+        continue;
+      }
+      slots = r.slots;
+    }
+    const row = [];
+    let forced = false;
+    for (let si = 0; si < slots.length; si++) {
+      const r = fill(slots[si].x0, slots[si].avail, first && si === 0);
+      row.push(r.line);
+      i = r.j;
+      forced = r.forced;
+      if (i >= n || forced) break;
+    }
+    if (row.length > 1) {
+      const h = Math.max(...row.map(l => l.height));
+      row.forEach((l, k) => { l.height = k === row.length - 1 ? h : 0; });
+    }
+    lines.push(...row);
+    yAcc += row.reduce((m, l) => m + l.height, 0);
     first = false;
     if (i >= n) {
       if (forced) {
         // a line break at the very end leaves an empty last line
         const m = lineMetrics([], p, env, ps);
-        lines.push({ start: end, end, x0: restX, avail: Math.max(width - ps.right - restX, 1), boxes: [], forced: false, prefix: null, ...m });
+        lines.push({ start: lines[lines.length - 1].end, end: lines[lines.length - 1].end, x0: restX,
+          avail: Math.max(width - ps.right - restX, 1), boxes: [], forced: false, prefix: null, ...m });
       }
       break;
     }
   }
   lines[lines.length - 1].last = true;
   for (const line of lines) align(line, ps);
-  return { lines, atoms, ps };
+  return { lines, atoms, ps, lead };
 }
 
 function align(line, ps) {
@@ -485,7 +546,7 @@ function align(line, ps) {
 }
 
 // Layout of one paragraph at a given width. Cached per paragraph object.
-export function layoutParagraph(p, width, env) {
+export function layoutParagraph(p, width, env, obs = null) {
   const prefix = env.prefixes.get(p) || null;
   let labels = '';
   for (const it of p.items) {
@@ -493,27 +554,31 @@ export function layoutParagraph(p, width, env) {
     if (env.labels.has(it.c)) labels += env.labels.get(it.c) + ',';
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}`;
+  const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}|${obsKey}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
   if (hit && hit.env === env.shapesKey) return hit.L;
-  const { lines, atoms, ps, stored } = layoutLines(p, width, env, prefix);
+  const { lines, atoms, ps, stored, lead } = layoutLines(p, width, env, prefix, obs);
   const blocks = [];
   const floats = [];
+  const wraps = []; // objects the text of this paragraph (and the next ones) goes around
   for (const a of atoms) {
     if (a.type !== 'anchor') continue;
     const it = a.item;
     const wrap = it.pos?.textWrap || 'TOP_AND_BOTTOM';
     const vrel = it.pos?.vertRelTo || 'PARA';
     if (wrap === 'BEHIND_TEXT' || wrap === 'IN_FRONT_OF_TEXT' || vrel === 'PAPER' || vrel === 'PAGE') floats.push(a);
+    else if (wrap === 'SQUARE' || wrap === 'TIGHT' || wrap === 'THROUGH') floats.push(a);
     else blocks.push(a);
+    if (wrap === 'SQUARE' || wrap === 'TIGHT' || wrap === 'THROUGH') wraps.push(a);
   }
   // [관찰] a paragraph that only holds objects placed above/below the text: 한글 keeps its empty line at
   // the objects' top (stored segment width 0), so the line adds no height after them
   const objectOnly = blocks.length > 0 && atoms.every(a => a.type === 'hidden' || a.type === 'anchor');
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats,
-    stored: !!stored, objectOnly };
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: (ps.before || 0) + (lead || 0), after: ps.after || 0,
+    blocks, floats, wraps, stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
   return L;
@@ -691,7 +756,8 @@ export function placeList(listId, paragraphs, width, env) {
       const it = b.item;
       const m = it.outMargin || [0, 0, 0, 0];
       y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
-      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width), y });
+      const home = [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, b.obj.w, 0, width, 0, width), y - Math.max(it.pos?.vertOffset || 0, 0)];
+      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width), y, home });
       y += (b.obj.fullH ?? b.obj.h) + m[3];
       anchor = null;
     }
@@ -729,6 +795,13 @@ export function placeList(listId, paragraphs, width, env) {
 }
 
 // Position of an object that does not take part in the text flow.
+// The position an object would have with zero offsets and top/left alignment: dragging an object sets its
+// offsets from here.
+function homeXY(it, w, h, paraTop, colX, colW, g) {
+  const zero = { ...it, pos: { ...(it.pos || {}), vertAlign: 'TOP', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0 } };
+  return floatXY(zero, w, h, paraTop, colX, colW, g);
+}
+
 function floatXY(it, w, h, paraTop, colX, colW, g) {
   const pos = it.pos || {};
   let base = paraTop;
@@ -984,8 +1057,10 @@ export function layoutDocument(doc, env) {
     const h = a.obj.h + m[2] + m[3] + Math.max(it.pos?.vertOffset || 0, 0);
     if (y + h > bottom() && !empty) advance();
     const x = blockX(it, a.obj.w, cx, cw, g.body.x, g.body.w, g.width);
+    const home = [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, a.obj.w, cx, cw, g.body.x, g.body.w, g.width),
+      y + m[2]];
     y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
-    page.items.push({ k: 'object', O: a.obj, x, y, list, pi, zone });
+    page.items.push({ k: 'object', O: a.obj, x, y, list, pi, zone, home });
     y += a.obj.h + m[3];
     empty = false;
   };
@@ -995,7 +1070,7 @@ export function layoutDocument(doc, env) {
     const [fx, fy] = floatXY(it, a.obj.w, a.obj.h, paraTop, cx, cw, g);
     const entry = a.obj.kind === 'table'
       ? { k: 'table', T: a.obj, x: fx, y: fy, r0: 0, r1: a.obj.rows, repeat: 0, list, pi, float: true }
-      : { k: 'object', O: a.obj, x: fx, y: fy, list, pi, float: true };
+      : { k: 'object', O: a.obj, x: fx, y: fy, list, pi, float: true, home: homeXY(it, a.obj.w, a.obj.h, paraTop, cx, cw, g) };
     entry.behind = pos.textWrap === 'BEHIND_TEXT';
     page.items.push(entry);
   };
@@ -1004,15 +1079,33 @@ export function layoutDocument(doc, env) {
     anchor = null;
     lastV = null;
     dirty = false;
+    const activeWraps = []; // 어울림 objects placed so far: {page, serial, x0, y0, x1, y1, flow} in page units
     paragraphs.forEach((p, pi) => {
       for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols) setCols(columnsOf(it.cols, g));
-      const L = layoutParagraph(p, cw, env);
+      const L0 = layoutParagraph(p, cw, env);
+      let L = L0;
       if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
       else if (p.columnBreak && !empty) advance();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
       if (!L.stored && !L.objectOnly) dirty = true;
       const paraTop = y;
       const paraPage = page;
+      // objects the text goes around: those of this paragraph and the ones above that still reach down here
+      const mine = [];
+      for (const a of L0.wraps) {
+        const [fx, fy] = floatXY(a.item, a.obj.w, a.obj.h, paraTop, cx, cw, g);
+        const m = a.item.outMargin || [0, 0, 0, 0];
+        mine.push({ page: paraPage, serial, x0: fx - m[0], y0: fy - m[2], x1: fx + a.obj.w + m[1],
+          y1: fy + (a.obj.fullH ?? a.obj.h) + m[3], flow: a.item.pos?.textFlow || 'BOTH_SIDES' });
+      }
+      if (!L0.stored) {
+        const first = paraTop + L0.before;
+        const obs = [...activeWraps.filter(o => o.page === paraPage && o.serial === serial && o.y1 > first), ...mine];
+        if (obs.length) {
+          L = layoutParagraph(p, cw, env, obs.map(o => ({ x0: o.x0 - cx, y0: o.y0 - first, x1: o.x1 - cx, y1: o.y1 - first, flow: o.flow })));
+        }
+      }
+      activeWraps.push(...mine);
       y += L.before;
       const top = { y, page, x: cx, w: cw, cs: serial };
       for (const b of L.blocks) {
@@ -1038,7 +1131,7 @@ export function layoutDocument(doc, env) {
         }
         let h = 0;
         L.lines.forEach((line, li) => {
-          at.page.items.push({ k: 'line', list, pi, L, li, x: at.x, y: at.y + h, zone, cx0: at.x, cx1: at.x + at.w, cs: at.cs });
+          at.page.items.push({ k: 'line', list, pi, L, li, x: at.x, y: at.y + h, zone, cx0: at.x, cx1: at.x + at.w, cs: at.cs, ptop: paraTop });
           h += line.height;
         });
         if (at.page === page && at.cs === serial) y = Math.max(y, at.y + h);
@@ -1064,7 +1157,7 @@ export function layoutDocument(doc, env) {
           y = anchor + line.vpos;
           lastV = line.vpos;
         }
-        page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial });
+        page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial, ptop: paraTop });
         addNotes(line);
         y += line.height;
         empty = false;
@@ -1220,11 +1313,11 @@ let curSerial = 0; // reading-order id of the column being emitted
 function emit(e, out, env, depth, page) {
   curSerial = e.cs ?? 0;
   if (e.k === 'line') {
-    emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page);
+    emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page, e.ptop);
   } else if (e.k === 'table') {
     emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page);
   } else if (e.k === 'object') {
-    emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page);
+    emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home);
   } else if (e.k === 'caption') {
     emitList(e.R, e.x, e.y, out, env, depth, e.zone || 'body', e.x, e.x + e.R.width, page);
   } else if (e.k === 'rule' || e.k === 'colsep') {
@@ -1232,25 +1325,25 @@ function emit(e, out, env, depth, page) {
   }
 }
 
-function emitObject(O, x, y, out, env, depth, zone, page) {
+function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
   if (O.kind === 'captioned') {
-    emitObject(O.body, x + O.ox, y + O.oy, out, env, depth, zone, page);
+    emitObject(O.body, x + O.ox, y + O.oy, out, env, depth, zone, page, home && [home[0] + O.ox, home[1] + O.oy]);
     emitList(O.cap.R, x + O.cx, y + O.cy, out, env, depth + 1, zone, x + O.cx, x + O.cx + O.cap.R.width, page);
   } else if (O.kind === 'table') {
     const top = O.cap?.side === 'TOP';
     emitTable(O, x, y + (top ? O.cap.h + O.cap.gap : 0), 0, O.rows, 0, out, env, depth + 1, zone, page);
     if (O.cap) emitList(O.cap.R, x, top ? y : y + O.h + O.cap.gap, out, env, depth + 1, zone, x, x + O.cap.R.width, page);
   } else if (O.kind === 'shape') {
-    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item });
+    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home });
     for (const t of O.texts) emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
   } else {
-    out.push({ k: O.kind === 'picture' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item });
+    out.push({ k: O.kind === 'picture' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, home });
   }
 }
 
-function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page) {
+function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, ptop = null) {
   const line = L.lines[li];
-  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial });
+  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial, ptop });
   for (const b of line.boxes) {
     if (b.type !== 'obj') continue;
     const it = b.item;
@@ -1263,12 +1356,12 @@ function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page) 
 
 function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page) {
   for (const e of R.entries) {
-    for (const b of e.blocks) emitObject(b.a.obj, x + b.x, y + b.y, out, env, depth, zone, page);
-    e.L.lines.forEach((line, li) => emitLine(e.L, li, x, y + e.lineYs[li], R.listId, e.pi, out, env, depth, zone, cx0, cx1, page));
+    for (const b of e.blocks) emitObject(b.a.obj, x + b.x, y + b.y, out, env, depth, zone, page, b.home && [x + b.home[0], y + b.home[1]]);
+    e.L.lines.forEach((line, li) => emitLine(e.L, li, x, y + e.lineYs[li], R.listId, e.pi, out, env, depth, zone, cx0, cx1, page, y + e.top));
     for (const f of e.floats) {
       if (!page?.g) continue;
       const [fx, fy] = floatXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g);
-      emitObject(f.obj, fx, fy, out, env, depth, zone, page);
+      emitObject(f.obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g));
     }
   }
 }

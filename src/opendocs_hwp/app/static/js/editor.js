@@ -6,6 +6,7 @@ import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, 
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installPictures } from './pictures.js';
+import { installObjects } from './objects.js';
 import { installFurniture } from './furniture.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
@@ -386,6 +387,19 @@ export class Editor {
     for (const e of lines) {
       if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + Math.max(e.line.height, e.line.ascent + e.line.descent)) {
         if (!pick || e.depth > pick.depth) pick = e;
+      }
+    }
+    if (!pick) {
+      // inside a text box (a shape with text): its nearest line, not the text underneath
+      let box = null;
+      for (const e of flat) if (e.k === 'shape' && e.item?.lists?.length && x >= e.x && x <= e.x + e.w && y >= e.y && y <= e.y + e.h) box = e;
+      if (box) {
+        let bestD = Infinity;
+        for (const e of lines) {
+          if (!e.list.startsWith(`${box.item.c}:`)) continue;
+          const d = (y < e.y ? e.y - y : y > e.y + e.line.height ? y - e.y - e.line.height : 0) * 4 + (x < e.cx0 ? e.cx0 - x : x > e.cx1 ? x - e.cx1 : 0);
+          if (d < bestD) { bestD = d; pick = e; }
+        }
       }
     }
     if (!pick) {
@@ -1069,6 +1083,7 @@ export class Editor {
 
   onKeyDown(e) {
     if (this.furnitureKey(e)) return;
+    if (this.objectKey(e)) return;
     if (e.isComposing || e.keyCode === 229) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const wordMod = isMac ? e.altKey : e.ctrlKey;
@@ -1261,4 +1276,5 @@ export class Editor {
 
 installTableEditing(Editor);
 installPictures(Editor);
+installObjects(Editor);
 installFurniture(Editor);
