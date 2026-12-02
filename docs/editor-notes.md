@@ -114,11 +114,34 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 - 선 `hp:lineShape`, 채우기 `hc:fillBrush`(`winBrush`, `gradation`, `imgBrush`), 글상자 `hp:drawText/hp:subList` +
   `hp:textMargin`.
 
+## 글머리표·문단 번호, 대화상자, 찾기, 인쇄 (4단계)
+
+- 문단 모양의 `heading = {type: NONE|OUTLINE|NUMBER|BULLET, id, level}`을 고칠 수 있습니다(`PARA_EDITABLE`). 수준은 0~6(1~7수준).
+  HWPX는 `hh:heading type idRef level`, HWP 5.0은 PARA_SHAPE 속성1의 비트 23–24(종류)·25–27(수준), 오프셋 30의 번호/글머리표 id,
+  5.1 이후 레코드면 오프셋 54의 수준 전체 값입니다. OUTLINE의 id는 구역의 개요 번호 모양이라 0으로 둡니다.
+- 새 글머리표·문단 번호 모양은 모양 표와 같은 방식(append-only)으로 더합니다. 클라이언트가 `bullets[id] = {id, char}`,
+  `numberings[id] = {id, start, levels: [{level, start, align, numFormat, format, textOffset, textOffsetPercent, charShape: null}]}`을
+  넣고(id는 문서의 가장 큰 id 다음 번호부터 이어서), 서버가 저장할 때 그 뒤 id를 정의로 더합니다. HWPX는 `hh:bullets`/`hh:numberings`
+  자식(없으면 refList 순서에 맞춰 컨테이너를 만들고 `itemCnt` 갱신), HWP 5.0은 `NUMBERING`/`BULLET` 레코드와 ID_MAPPINGS 11/12번 칸입니다.
+  새 모양 항목이 없는 번호·글머리표를 가리키면 거부합니다(`check_heading_refs`).
+- 문단 번호를 새로 켜면 새 번호 모양을 만들어 1부터 시작하고, 바로 위 문단이 같은 모양의 번호면 그 번호를 잇습니다(한글은 같은 번호 모양이면
+  문서 전체에서 이어서 셉니다). 수준을 바꾸면 왼쪽 여백이 수준당 20pt씩 바뀝니다(`lists.js`의 `LEVEL_INDENT`). 한글이 저장한 시험 파일은
+  1수준 여백이 0이었습니다. 자동 내어쓰기(`autoIndent`)는 화면 조판이 아직 그리지 않습니다.
+- 글자 모양(Alt+L)·문단 모양(Alt+T) 대화상자(`dialogs.js`)는 바꾼 칸만 `setChar`/`setPara`로 보냅니다. 단위는 pt(1pt = 100 HWPUNIT).
+- 찾기·바꾸기(`find.js`): 문단 목록을 문서 순서(본문 → 컨트롤 안의 목록)로 훑고, 문단 경계와 컨트롤을 넘는 일치는 건너뜁니다.
+  찾은 것은 선택(`editor.setSel`)하고 모두 노란 표시(`editor.overlayExtra`)합니다. 모두 바꾸기는 되돌리기 한 단계입니다.
+  입력칸은 일반 `<input>`이라 한글 조합이 되고, 조합 중 Enter는 무시합니다.
+- 인쇄(`print.js`): 쪽을 전부 그려 `#print-root`에 넣고(쪽은 화면에서 보일 때만 그리므로), 인쇄 스타일이 나머지를 숨깁니다.
+  용지 크기는 `@page <이름> { size }`와 쪽마다 `page:` 속성으로 정합니다(구역마다 용지가 달라도 됩니다). 1 HWPUNIT = 1/7200 in.
+
 ## 시험
 
 - `tests/test_editor_server.py`: 토큰·Host 검사, 정적 파일 경로, keep-alive 연결, HWPX/HWP 열기·수정·저장(바뀌지 않은 저장은
   바이트 동일), tmp → 키, HWPX → .hwp, HWP → HWPX 거부, 잘못된 모델이 파일을 건드리지 않음, 폴더 목록.
 - `tests/test_editor_e2e.py`: 헤드리스 Chrome(DevTools 프로토콜, `tests/cdp.py`)으로 입력, 한글 조합, 되돌리기·다시 실행,
   선택 바꾸기, 셀 이동·편집, 문단 나누기, 두 번 저장. Chrome이 없으면 건너뜁니다.
+- `tests/test_editor_format.py`(서버): heading·새 번호/글머리표 정의·대화상자 칸이 두 형식에서 저장되고 읽힘, 잘못된 값 거부.
+  `tests/test_editor_stage4_e2e.py`(Chrome): 글머리표/번호 단추와 수준, 대화상자, 찾기·바꾸기·되돌리기, 찾기 입력칸의 한글 조합,
+  `Page.printToPDF`로 쪽 수와 용지 크기(가로 구역 포함).
 - 저장소 밖 시험 파일(HWPX 저장본·hwplib .hwp)로는 전부 열기(자바스크립트 오류 없음), 캡션·글상자 편집 후 저장,
   한글 뷰어 표시 비교를 했습니다.

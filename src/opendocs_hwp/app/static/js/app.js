@@ -1,6 +1,10 @@
 // Application shell: toolbar, file dialogs, status bar, talking to the local server.
 
 import { Editor } from './editor.js';
+import * as Lists from './lists.js';
+import { openCharDialog, openParaDialog } from './dialogs.js';
+import { Finder } from './find.js';
+import { printDocument, preparePrint, cleanupPrint } from './print.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -31,6 +35,9 @@ const editor = new Editor($('#workspace'), {
   onSaveRequest: as => (as ? saveAs() : save()),
 });
 window.editor = editor; // for tests and debugging
+const finder = new Finder(editor, { toast: m => toast(m) });
+window.finder = finder;
+window.printApi = { preparePrint: () => preparePrint(editor), cleanupPrint };
 
 function toast(message, kind = 'info') {
   const el = document.createElement('div');
@@ -113,9 +120,76 @@ function refreshFormat(st) {
   const line = $('#fmt-line');
   const known = ps.lineType === 'PERCENT' && [...line.options].some(o => o.value === String(ps.lineValue));
   const other = line.querySelector('option[value="other"]');
-  other.textContent = ps.lineType === 'PERCENT' ? `${ps.lineValue}%` : `고정 ${Number((ps.lineValue / 100).toFixed(1))}pt`;
+  other.textContent = ps.lineType === 'PERCENT' ? `${ps.lineValue}%` : `${{ FIXED: '고정', AT_LEAST: '최소', BETWEEN_LINES: '여백' }[ps.lineType] || ''} ${Number((ps.lineValue / 100).toFixed(1))}pt`;
   if (document.activeElement !== line) line.value = known ? String(ps.lineValue) : 'other';
+  const h = ps.heading || { type: 'NONE' };
+  press('#fmt-bullet', h.type === 'BULLET');
+  press('#fmt-number', h.type === 'NUMBER');
+  $('#fmt-bullet').title = h.type === 'BULLET' ? `글머리표 (${h.level + 1}수준)` : '글머리표';
+  $('#fmt-number').title = h.type === 'NUMBER' ? `문단 번호 (${h.level + 1}수준)` : h.type === 'OUTLINE' ? `개요 (${h.level + 1}수준)` : '문단 번호';
+  $('#fmt-level-down').disabled = h.type === 'NONE' || h.level <= 0;
+  $('#fmt-level-up').disabled = h.type === 'NONE' || h.level >= Lists.MAX_LEVEL;
 }
+
+// ------------------------------------------------- bullets & numbering --
+
+let menu = null;
+function closeMenu() { menu?.remove(); menu = null; }
+function popup(anchor, build) {
+  const was = menu && menu.dataset.for === anchor.id;
+  closeMenu();
+  if (was) return;
+  menu = document.createElement('div');
+  menu.className = 'menu';
+  menu.dataset.for = anchor.id;
+  build(menu);
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+}
+document.addEventListener('mousedown', e => { if (menu && !menu.contains(e.target) && !e.target.closest('.narrow')) closeMenu(); });
+
+$('#fmt-bullet').addEventListener('click', () => { Lists.toggleBullet(editor); editor.focus(); });
+$('#fmt-number').addEventListener('click', () => { Lists.toggleNumber(editor); editor.focus(); });
+$('#fmt-level-up').addEventListener('click', () => { Lists.shiftLevel(editor, 1); editor.focus(); });
+$('#fmt-level-down').addEventListener('click', () => { Lists.shiftLevel(editor, -1); editor.focus(); });
+$('#fmt-bullet-menu').addEventListener('click', e => popup(e.currentTarget, m => {
+  const grid = document.createElement('div');
+  grid.className = 'chars';
+  const h = editor.status().paraShape.heading;
+  const cur = h?.type === 'BULLET' ? editor.doc.bullets[h.id]?.char : null;
+  for (const ch of Lists.BULLET_CHARS) {
+    const b = document.createElement('button');
+    b.textContent = ch;
+    b.dataset.char = ch;
+    b.title = `글머리표 ${ch}`;
+    b.setAttribute('aria-pressed', ch === cur ? 'true' : 'false');
+    b.addEventListener('click', () => { closeMenu(); Lists.toggleBullet(editor, ch); editor.focus(); });
+    grid.append(b);
+  }
+  m.append(grid);
+}));
+$('#fmt-number-menu').addEventListener('click', e => popup(e.currentTarget, m => {
+  const list = document.createElement('div');
+  list.className = 'list';
+  const h = editor.status().paraShape.heading;
+  const cur = h?.type === 'NUMBER' ? Lists.presetOf(editor.doc, h.id) : null;
+  Lists.NUMBER_PRESETS.forEach((p, k) => {
+    const b = document.createElement('button');
+    b.textContent = p.label;
+    b.dataset.preset = String(k);
+    b.setAttribute('aria-pressed', p === cur ? 'true' : 'false');
+    b.addEventListener('click', () => { closeMenu(); Lists.toggleNumber(editor, p); editor.focus(); });
+    list.append(b);
+  });
+  m.append(list);
+}));
+$('#fmt-chardlg').addEventListener('click', () => openCharDialog(editor));
+$('#fmt-paradlg').addEventListener('click', () => openParaDialog(editor));
+$('#btn-find').addEventListener('click', () => finder.open());
+$('#btn-replace').addEventListener('click', () => finder.open({ replace: true }));
+$('#btn-print').addEventListener('click', () => printDocument(editor));
 
 const formatButtons = {
   '#fmt-bold': () => editor.toggleChar('bold'),
@@ -319,10 +393,31 @@ for (const b of document.querySelectorAll('.toolbar button')) b.addEventListener
 
 window.addEventListener('keydown', e => {
   const mod = /Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+  if (e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
+  // 한글 shortcuts: Alt+L 글자 모양, Alt+T 문단 모양, Ctrl+NumPad+/− 수준 증가/감소
+  if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyL' || e.code === 'KeyT')) {
+    e.preventDefault();
+    if (e.code === 'KeyL') openCharDialog(editor); else openParaDialog(editor);
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'NumpadAdd' || e.code === 'NumpadSubtract')) {
+    e.preventDefault();
+    Lists.shiftLevel(editor, e.code === 'NumpadAdd' ? 1 : -1);
+    return;
+  }
   if (!mod) return;
+  if (!e.shiftKey && !e.altKey && ['KeyF', 'KeyH', 'KeyP'].includes(e.code)) {
+    e.preventDefault();
+    if (e.code === 'KeyP') printDocument(editor);
+    else finder.open({ replace: e.code === 'KeyH' });
+    return;
+  }
   if (e.key.toLowerCase() === 'o') { e.preventDefault(); openDialog('open'); }
   else if (e.key.toLowerCase() === 's' && document.activeElement !== editor.input) { e.preventDefault(); if (e.shiftKey) saveAs(); else save(); }
 });
+// Printing from the browser's own menu: draw the pages first.
+window.addEventListener('beforeprint', () => { if (editor.layout && !document.getElementById('print-root')) preparePrint(editor); });
+window.addEventListener('afterprint', cleanupPrint);
 // Warn before leaving with unsaved changes. The listener is present only while
 // there are changes: a permanent one keeps the page out of the back/forward
 // cache, and Chrome can stall a later navigation back to this site.

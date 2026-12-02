@@ -17,13 +17,14 @@ from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _unit
 from .hwpx_model import mat_mul
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_unique_keys, color_hex, line_list, merged_items,
-    new_shapes, shallow,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_unique_keys, color_hex,
+    line_list, merged_items, new_definitions, new_shapes, shallow,
 )
 
 #: Character controls shown as text in the editor, and back.
 CHAR_OF_CODE = {9: "\t", 10: "\n", 24: "­", 30: " ", 31: " "}
 CODE_OF_CHAR = {v: k for k, v in CHAR_OF_CODE.items()}
+ALIGN3 = ("LEFT", "CENTER", "RIGHT")
 DEFAULT_TAB = struct.pack("<8H", 9, 0, 0, 0, 0, 0, 0, 9)
 DEFAULT_LINE_SEG = struct.pack("<9i", 0, 0, 1000, 1000, 850, 600, 0, 0, 0x60000)
 MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp",
@@ -782,6 +783,7 @@ class Hwp5Adapter:
         check_unique_keys(model)
         if len(model["sections"]) != len(self.trees):
             raise EditError("sections cannot be added or removed yet")
+        self._add_definitions(model)
         self._add_shapes(model)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
@@ -827,12 +829,74 @@ class Hwp5Adapter:
         self._bump_mapping(1 + lang)
         return len(names)
 
+    # -- new bullets and numberings --
+
+    @staticmethod
+    def _head_bytes(h: dict | None, bullet: bool = False) -> bytes:
+        if h is None:
+            return struct.pack("<IhhI", 0x0C, 0, 50, 0xFFFFFFFF)
+        attr = ALIGN3.index(h["align"]) | (0 if bullet else 4) | 8
+        attr |= (0 if h["textOffsetPercent"] else 1) << 4
+        attr |= NUM_FORMATS.index(h["numFormat"]) << 5
+        return struct.pack("<IhhI", attr, 0, h["textOffset"], 0xFFFFFFFF)
+
+    @staticmethod
+    def _utf16(text: str) -> bytes:
+        data = text.encode("utf-16-le")
+        return struct.pack("<H", len(data) // 2) + data
+
+    def _numbering_bytes(self, d: dict) -> bytes:
+        heads = {h["level"]: h for h in d["levels"]}
+        data = b""
+        for lv in range(1, 8):
+            h = heads.get(lv)
+            data += self._head_bytes(h) + self._utf16(h["format"] if h else "")
+        data += struct.pack("<H", d["start"])
+        data += b"".join(struct.pack("<I", heads[lv]["start"] if lv in heads else 1) for lv in range(1, 8))
+        for lv in range(8, 11):  # 5.1.0.0 and later
+            h = heads.get(lv)
+            data += self._head_bytes(h) + self._utf16(h["format"] if h else "")
+        return data + b"".join(struct.pack("<I", heads[lv]["start"] if lv in heads else 1) for lv in range(8, 11))
+
+    def _bullet_bytes(self, d: dict) -> bytes:
+        head = {"align": "LEFT", "textOffsetPercent": True, "numFormat": "DIGIT", "textOffset": 50}
+        return (self._head_bytes(head, bullet=True) + struct.pack("<H", ord(d["char"])) + struct.pack("<i", 0)
+                + b"\x00" * 5 + struct.pack("<H", 0))
+
+    def _add_definitions(self, model: dict) -> None:
+        recs = self.file.docinfo
+        before = {R.TAG_NUMBERING: (R.TAG_TAB_DEF, R.TAG_CHAR_SHAPE, R.TAG_BORDER_FILL),
+                  R.TAG_BULLET: (R.TAG_NUMBERING, R.TAG_TAB_DEF, R.TAG_CHAR_SHAPE, R.TAG_BORDER_FILL)}
+        counts = {}
+        for kind, key, tag, slot in (("numbering", "numberings", R.TAG_NUMBERING, 11),
+                                     ("bullet", "bullets", R.TAG_BULLET, 12)):
+            count = sum(1 for r in recs if r.tag == tag)
+            added = new_definitions(model.get(key), count, kind)
+            for d in added:
+                level = next((r.level for r in recs if r.tag == tag), 1)
+                last = max((i for i, r in enumerate(recs) if r.tag == tag), default=None)
+                for earlier in before[tag]:
+                    if last is not None:
+                        break
+                    last = max((i for i, r in enumerate(recs) if r.tag == earlier), default=None)
+                if last is None:
+                    raise EditError("this document's DocInfo has no place for a new numbering or bullet")
+                data = self._numbering_bytes(d) if kind == "numbering" else self._bullet_bytes(d)
+                recs.insert(last + 1, R.Record(tag, level, data))
+                self._bump_mapping(slot)
+                self.file.mark_dirty("DocInfo")
+            counts[kind] = count + len(added)
+        self._ref_ids = {k: set(range(1, n + 1)) for k, n in counts.items()}
+
     def _add_shapes(self, model: dict) -> None:
         recs = self.file.docinfo
         changed = False
         for kind, tag, slot in (("char", R.TAG_CHAR_SHAPE, 9), ("para", R.TAG_PARA_SHAPE, 13)):
             count = sum(1 for r in recs if r.tag == tag)
-            for _new_id, base, changes in new_shapes(model.get(f"{kind}Shapes"), count, kind):
+            added = new_shapes(model.get(f"{kind}Shapes"), count, kind)
+            if kind == "para":
+                check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
+            for _new_id, base, changes in added:
                 where = [i for i, r in enumerate(recs) if r.tag == tag]
                 source = recs[where[base]]
                 data = bytearray(source.data)
@@ -900,6 +964,13 @@ class Hwp5Adapter:
         (attr1,) = struct.unpack_from("<I", d, 0)
         if "align" in changes:
             attr1 = attr1 & ~(7 << 2) | ALIGNS.index(changes["align"]) << 2
+        if "heading" in changes:
+            h = changes["heading"]
+            kind = HEADINGS.index(h["type"])
+            attr1 = attr1 & ~(3 << 23) & ~(7 << 25) | kind << 23 | min(h["level"], 6) << 25
+            struct.pack_into("<H", d, 30, h["id"] if kind in (2, 3) else 0)
+            if len(d) >= 58:
+                struct.pack_into("<I", d, 54, h["level"])
         # margins are stored doubled
         for key, at in (("left", 4), ("right", 8), ("indent", 12), ("before", 16), ("after", 20)):
             if key in changes:
