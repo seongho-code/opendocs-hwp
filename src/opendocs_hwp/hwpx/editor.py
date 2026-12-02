@@ -106,10 +106,11 @@ class _Unit:
     child (control, table, ...) for objects.
     """
 
-    __slots__ = ("t", "ch", "el", "obj")
+    __slots__ = ("t", "ch", "el", "obj", "deleted")
 
     def __init__(self, t: ET.Element | None, ch: str, el: ET.Element | None = None, obj: ET.Element | None = None):
         self.t, self.ch, self.el, self.obj = t, ch, el, obj
+        self.deleted = False  # inside a tracked deletion (hp:deleteBegin ... hp:deleteEnd)
 
 
 def _t_units(t: ET.Element) -> list[_Unit]:
@@ -128,6 +129,19 @@ def _paragraph_units(p: ET.Element) -> list[_Unit]:
                 units.extend(_t_units(child))
             else:
                 units.append(_Unit(None, _OBJECT, obj=child))
+    # A deletion may continue from an earlier paragraph (an end without a begin: everything before it is
+    # deleted) or into a later one (a begin without an end: everything after it); only these marks are seen.
+    deleting = 0
+    for k, unit in enumerate(units):
+        name = _local(unit.el.tag) if unit.el is not None else ""
+        if name == "deleteBegin":
+            deleting += 1
+        elif name == "deleteEnd":
+            if deleting == 0:
+                for earlier in units[:k]:
+                    earlier.deleted = True
+            deleting = max(deleting - 1, 0)
+        unit.deleted = unit.deleted or deleting > 0
     return units
 
 
@@ -409,7 +423,7 @@ class Run:
 
     @property
     def text(self) -> str:
-        return "".join(u.ch for t in self.element.findall(HP + "t") for u in _t_units(t))
+        return "".join(u.ch for t in self.element.findall(HP + "t") for u in _t_units(t))  # deleted text too
 
 
 class Paragraph:
@@ -432,6 +446,14 @@ class Paragraph:
 
     @property
     def text(self) -> str:
+        """The paragraph text as it reads with every tracked change accepted: text inside a tracked deletion
+        (``hp:deleteBegin`` ... ``hp:deleteEnd``) is left out, tracked insertions are included. See
+        :attr:`text_with_deleted`. Setting the text replaces everything, marks and deleted text included."""
+        return "".join(u.ch for u in _paragraph_units(self.element) if u.t is not None and not u.deleted)
+
+    @property
+    def text_with_deleted(self) -> str:
+        """The text including what tracked changes mark as deleted."""
         return "".join(u.ch for u in _paragraph_units(self.element) if u.t is not None)
 
     @property

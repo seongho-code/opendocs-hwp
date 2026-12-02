@@ -247,7 +247,7 @@ def test_bullets_numbers_and_outline():
 def test_unknown_elements_raise_instead_of_being_dropped():
     writer = SectionWriter(None, {})  # type: ignore[arg-type]
     for xml in (f'<hp:ole xmlns:hp="{ns.HP}"/>', f'<hp:ctrl xmlns:hp="{ns.HP}"><hp:autoNumBogus/></hp:ctrl>',
-                f'<hp:t xmlns:hp="{ns.HP}">a<hp:insertBegin/></hp:t>'):
+                f'<hp:t xmlns:hp="{ns.HP}">a<hp:unknownMark/></hp:t>'):
         with pytest.raises(R.HwpError):
             writer.run_child(_Para(), ET.fromstring(xml), 0)
 

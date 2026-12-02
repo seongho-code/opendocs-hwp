@@ -7,6 +7,11 @@
 import { width100, langOf, isCJK } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
+import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './trackmodel.js';
+
+// Text left out of the view of the tracked changes (변경 내용 표시: 최종본 / 원본) is laid out as zero-width
+// hidden atoms (`trk`), see atomsOf.
+const HIDDEN_TRACK = { kind: 'trackHidden' };
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
 export const options = { useStored: true };
@@ -64,18 +69,28 @@ export function formatNumber(n, fmt) {
 // ------------------------------------------------------------ environment --
 
 // Per document version: shapes, paragraph numbers, note numbers.
-export function makeEnv(doc, { binUrl = () => '' } = {}) {
+export function makeEnv(doc, { binUrl = () => '', trackView = 'all' } = {}) {
+  const virtual = new Map(); // "<shape>|<i|d>|<color>" (text of a tracked change) → shape
   const env = {
     doc,
     binUrl,
+    trackView,
     prefixes: new Map(), // paragraph object → {text, cs}
     labels: new Map(), // control key → text shown for it (note numbers, auto numbers)
-    cs(id) { return doc.charShapes[id] || doc.charShapes[0]; },
+    cs(id) {
+      if (typeof id === 'string') {
+        let sh = virtual.get(id);
+        if (!sh) virtual.set(id, (sh = trackShape(this.cs(Number.parseInt(id, 10)), id)));
+        return sh;
+      }
+      return doc.charShapes[id] || doc.charShapes[0];
+    },
     ps(id) { return doc.paraShapes[id] || doc.paraShapes[0]; },
     bf(id) { return doc.borderFills[id] || null; },
   };
   numberingPass(doc, env);
-  env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets].map(idOf).join('/');
+  env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets].map(idOf).join('/') +
+    `/${trackView}:${doc.track?.changes?.length ?? 0}:${doc.track?.authors?.length ?? 0}`;
   env.labelsKey = [...env.labels.values()].join(',');
   return env;
 }
@@ -195,9 +210,23 @@ let layoutSerial = 0;
 function atomsOf(p, env, width) {
   const atoms = [];
   let off = 0;
+  const tracked = hasMarks(p) ? itemStates(p) : null; // tracked changes: the state of every item
+  let itemNo = -1;
   for (const it of p.items) {
+    itemNo += 1;
     if ('t' in it) {
-      const shape = env.cs(it.cs);
+      const disp = tracked ? displayFor(env.doc, tracked[itemNo], env.trackView) : null;
+      if (disp?.hide) {
+        for (let k = 0; k < it.t.length; k++) {
+          const len = it.t.codePointAt(k) > 0xffff ? 2 : 1;
+          atoms.push({ type: 'hidden', off, len, cs: it.cs, item: HIDDEN_TRACK, w: 0, size: env.cs(it.cs).size, trk: true });
+          off += len;
+          k += len - 1;
+        }
+        continue;
+      }
+      const csId = disp ? trackShapeId(it.cs, disp.kind, disp.color) : it.cs;
+      const shape = env.cs(csId);
       const t = it.t;
       for (let k = 0; k < t.length; k++) {
         let ch = t[k];
@@ -205,7 +234,7 @@ function atomsOf(p, env, width) {
         if (code > 0xffff) ch = t.slice(k, k + 2);
         const len = ch.length;
         const lang = langOf(code);
-        const a = { type: 'ch', off, len, ch, cs: it.cs, lang, size: drawSize(shape, lang), w: 0 };
+        const a = { type: 'ch', off, len, ch, cs: csId, lang, size: drawSize(shape, lang), w: 0 };
         if (ch === '\t') a.type = 'tab';
         else if (ch === '\n') a.type = 'br';
         else {
@@ -311,7 +340,7 @@ function prefixBox(prefix, env) {
 // apply (edited, other width, placeholder written by a program, no matching positions).
 function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
   const segs = p.lines;
-  if (!options.useStored || !segs || p.lineSig !== paraSig(p)) return null;
+  if (!options.useStored || !segs || p.lineSig !== paraSig(p) || atoms.some(a => a.trk)) return null;
   const n = atoms.length;
   const total = n ? atoms[n - 1].off + atoms[n - 1].len : 0;
   const tol = Math.max(120, width * 0.004);

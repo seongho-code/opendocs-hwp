@@ -14,6 +14,7 @@ from typing import Iterable
 from ..hwpx import namespaces as ns
 from ..hwpx.xmlwriter import Element
 from . import records as R
+from . import track as TRACK
 from .document import EXTENDED_CONTROLS, decode_text
 from .to_hwpx_head import Head, Rd, char_of, colorhex, fill_brush, pick
 from .writer import (ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, FIELD_IDS, H_ALIGN, NUM_FORMATS,
@@ -232,6 +233,12 @@ class Section:
                                              "type": kind if kind < 8 else 0}))
             elif code == 8:
                 st.inline(Element("hp:titleMark", {"ignore": 0}))
+            elif code in (TRACK.CODE_BEGIN, TRACK.CODE_END) and TRACK.decode_mark(tok.raw) is not None:
+                mark = TRACK.decode_mark(tok.raw)
+                attrs = {"Id": mark["id"], "TcId": mark["tc"]}
+                if mark["name"].endswith("End"):
+                    attrs["paraend"] = mark["paraend"]
+                st.inline(Element("hp:" + mark["name"], attrs))
             elif code == 4:
                 st.flush()
                 st.run.append(Element("hp:ctrl", children=[self.field_end(tok.raw)]))

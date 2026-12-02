@@ -23,6 +23,7 @@ from typing import BinaryIO, Iterable
 from ..hwpx import namespaces as ns
 from ..hwpx.archive import HwpxPackage
 from . import records as R
+from . import track as TRACK
 from .cfb import CompoundFile
 
 HH = "{%s}" % ns.HH
@@ -199,8 +200,10 @@ class _Ids:
 
 
 class DocInfoWriter:
-    def __init__(self, head: ET.Element, section_count: int, bin_items: list[tuple[str, str]]) -> None:
+    def __init__(self, head: ET.Element, section_count: int, bin_items: list[tuple[str, str]],
+                 track_changes: str = "keep") -> None:
         self.head = head
+        self.track_changes = track_changes
         self.section_count = section_count
         self.bin_items = bin_items  # (manifest id, extension) in BinData order
         ref = head.find(HH + "refList")
@@ -223,6 +226,9 @@ class DocInfoWriter:
         self.bullet_id = _Ids(self.bullets, 1)
         self.para_pr_id = _Ids(self.para_prs, 0)
         self.style_id = _Ids(self.styles, 0)
+        # tracked changes (see hwp5/track.py): only written when they are kept
+        self.changes = self._all("trackChanges", "trackChange") if track_changes == "keep" else []
+        self.authors = self._all("trackChangeAuthors", "trackChangeAuthor") if track_changes == "keep" else []
 
     def _all(self, container: str, item: str) -> list[ET.Element]:
         box = self.ref.find(HH + container)
@@ -236,7 +242,7 @@ class DocInfoWriter:
         props += struct.pack("<III", 0, 0, 16)  # caret: list 0, paragraph 0, after secd/cold
         counts = [len(self.bin_items)] + [len(self.fonts[lang]) for lang in LANGS] + [
             len(self.border_fills), len(self.char_prs), len(self.tab_prs), len(self.numberings),
-            len(self.bullets), len(self.para_prs), len(self.styles), 0, 0, 0]
+            len(self.bullets), len(self.para_prs), len(self.styles), 0, len(self.changes), len(self.authors)]
         out = [_rec(R.TAG_DOCUMENT_PROPERTIES, 0, props),
                _rec(R.TAG_ID_MAPPINGS, 0, struct.pack("<18i", *counts))]
         for k, (_, ext) in enumerate(self.bin_items):
@@ -251,6 +257,11 @@ class DocInfoWriter:
         out += [_rec(R.TAG_BULLET, 1, self._bullet(b_)) for b_ in self.bullets]
         out += [_rec(R.TAG_PARA_SHAPE, 1, self._para_shape(pp)) for pp in self.para_prs]
         out += [_rec(R.TAG_STYLE, 1, self._style(st)) for st in self.styles]
+        out += [_rec(R.TAG_TRACK_CHANGE_AUTHOR, 1, TRACK.encode_author(_int(a.get("id")), a.get("name", ""),
+                                                                      _int(a.get("mark"), 1))) for a in self.authors]
+        out += [_rec(R.TAG_TRACK_CHANGE, 1, TRACK.encode_change(_int(c.get("id")), c.get("type", "Insert"),
+                                                                c.get("date", ""), _int(c.get("authorID")),
+                                                                _int(c.get("hide")))) for c in self.changes]
         compat = self.head.find(HH + "compatibleDocument")
         target = {"HWP201X": 0, "HWP200X": 1, "MS_WORD": 2}.get(
             compat.get("targetProgram", "HWP201X") if compat is not None else "HWP201X", 0)
@@ -535,6 +546,9 @@ SHAPE_GEOMETRY = {"line": 0, "rect": 1, "ellipse": 2, "arc": 3, "polygon": 4, "c
 class SectionWriter:
     def __init__(self, info: DocInfoWriter, bin_index: dict[str, int]) -> None:
         self.info = info
+        self.track = getattr(info, "track_changes", "keep")  #"keep", "final" (deletions dropped) or "original" (insertions dropped)
+        self.in_deletion = 0
+        self.in_insertion = 0
         self.bin_index = bin_index
         self.serials: dict[str, int] = {}
         self.fields: dict[str, tuple[bytes, int, int]] = {}  # field id → (control id, other byte, attribute)
@@ -609,12 +623,32 @@ class SectionWriter:
         else:
             raise R.HwpError(f"cannot write {el.tag.split('}')[-1]} to HWP 5.0 yet")
 
+    def hidden(self) -> bool:
+        """Text inside a range that the chosen view of the tracked changes leaves out."""
+        return (self.track == "final" and self.in_deletion > 0) or (self.track == "original" and self.in_insertion > 0)
+
+    def track_mark(self, para: _Para, c: ET.Element, name: str) -> None:
+        deletion, end = TRACK.MARKS[name]
+        step = -1 if end else 1
+        if deletion:
+            self.in_deletion = max(self.in_deletion + step, 0)
+        else:
+            self.in_insertion = max(self.in_insertion + step, 0)
+        if self.track == "keep":
+            para.control(TRACK.CODE_END if end else TRACK.CODE_BEGIN, b"",
+                         info=TRACK.encode_mark(name, _int(c.get("TcId")), _int(c.get("Id")),
+                                                c.get("paraend") == "1")[2:14])
+
     def text(self, para: _Para, t: ET.Element) -> None:
-        if t.text:
+        if t.text and not self.hidden():
             para.chars(t.text)
         for c in t:
             name = c.tag.split("}")[-1]
-            if name == "tab":
+            if name in TRACK.MARKS:
+                self.track_mark(para, c, name)
+            elif self.hidden():
+                pass
+            elif name == "tab":
                 para.control(9, b"", info=struct.pack("<IH", _int(c.get("width")), 0))
             elif name == "lineBreak":
                 para.code(10)
@@ -634,7 +668,7 @@ class SectionWriter:
                     para.ranges.append((start, para.pos, 2 << 24 | colour))
             else:
                 raise R.HwpError(f"cannot write hp:t/{name} to HWP 5.0 yet")
-            if c.tail:
+            if c.tail and not self.hidden():
                 para.chars(c.tail)
 
     def ctrl(self, para: _Para, c: ET.Element, level: int) -> None:
@@ -1338,17 +1372,26 @@ class SectionWriter:
 # ---------------------------------------------------------------------------
 
 
-def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = True) -> bytes:
-    """Translate an HWPX package (ours, or one with the same elements) to HWP 5.0 bytes."""
+def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = True,
+                track_changes: str = "keep") -> bytes:
+    """Translate an HWPX package (ours, or one with the same elements) to HWP 5.0 bytes.
+
+    ``track_changes`` says what happens to tracked changes (``hp:insertBegin`` ... ``hp:deleteEnd``): "keep"
+    writes the author/change records and the marks (layouts [추정], see hwp5/track.py), "final" writes the text as
+    if every change were accepted (deleted text left out), "original" as if every change were rejected.
+    """
+    if track_changes not in ("keep", "final", "original"):
+        raise ValueError("track_changes must be 'keep', 'final' or 'original'")
     pkg = HwpxPackage.open(source)
     head = pkg.xml(pkg.header_name()).root
     sections = [pkg.xml(name).root for name in pkg.section_names()]
     binaries = [m for m in pkg.manifest() if m.href.startswith("BinData/") and m.href in pkg]
     bin_items = [(m.id, m.href.rsplit(".", 1)[-1].lower()) for m in binaries]
-    info = DocInfoWriter(head, len(sections), bin_items)
+    info = DocInfoWriter(head, len(sections), bin_items, track_changes)
     writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
 
-    header = R.FileHeader(version=VERSION, flags=R.FLAG_COMPRESSED if compress else 0)
+    flags = (R.FLAG_COMPRESSED if compress else 0) | (R.FLAG_TRACK_CHANGES if info.changes else 0)
+    header = R.FileHeader(version=VERSION, flags=flags)
     cfb = CompoundFile()
 
     def stream(recs: list[R.Record]) -> bytes:

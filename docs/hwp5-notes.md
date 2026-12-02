@@ -163,5 +163,21 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 
 ### 아직 옮기지 않는 것
 
-OLE(`hp:ole`), 변경 추적(`insertBegin` 등), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
+OLE(`hp:ole`), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
 화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
+
+## 변경 추적 (trackChange)
+
+HWPX [관찰: reader_writer_ChangeTrack.hwpx]
+- `hp:t` 안의 빈 요소: `<hp:deleteBegin Id="2" TcId="2"/>` 글 `<hp:deleteEnd Id="2" TcId="2" paraend="0"/>`. `insertBegin/insertEnd`도 같음. 끝 표시에만 `paraend`가 있습니다.
+- `hh:refList` 안(`hh:styles` 뒤)에 `hh:trackChanges itemCnt`(`hh:trackChange type="Insert|Delete" date authorID hide id`)와
+  `hh:trackChangeAuthors`(`hh:trackChangeAuthor name mark id`). 헤더 끝에 `hh:trackchageConfig flags="56"`(철자 그대로).
+- 시험 파일에서 `authorID="1"`이 id 0인 작성자를 가리킵니다. 그래서 작성자 번호는 목록 위치 + 1로 다룹니다 [추정].
+
+HWP 5.0
+- [스펙] 이름만 있음: DocInfo `TRACK_CHANGE`(HWPTAG_BEGIN+80), `TRACK_CHANGE_AUTHOR`(+81), ID_MAPPINGS 16번(변경)·17번(작성자), FileHeader bit 14,
+  문단 머리의 "변경 추적 병합" 필드, 설정 레코드(tag 32, 1032바이트, 첫 DWORD 56). 레코드 배치와 본문 표시는 적혀 있지 않고, 이 저장소의 샘플에도 변경 추적을 쓴 .hwp가 없습니다.
+- [추정] 여기서 쓰는 배치(hwp5/track.py): 작성자 = u32 id, u32 mark, WORD 길이, UTF-16 이름. 변경 = u32 id, u32 종류(0 삽입, 1 삭제), SYSTEMTIME(WORD 8개), u32 작성자, u32 hide.
+  본문 표시는 확장 컨트롤(8 WCHAR): 코드 5 = 시작, 6 = 끝, 정보 12바이트 = u32 변경 id, u32 표시 id, u32 플래그(bit0 paraend, bit1 삭제).
+- 위 내용은 한글에서 열어 확인하지 못했습니다. 한글이 거절하면 `hwpx_to_hwp(track_changes="final"|"original")`로 변경 내용을 풀어 쓸 수 있습니다.
+- 읽기: `Paragraph.text`는 삭제된 글을 뺀 최종본 글이고 `text_with_deleted`는 포함합니다.

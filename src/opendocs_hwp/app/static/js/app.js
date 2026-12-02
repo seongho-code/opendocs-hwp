@@ -20,6 +20,7 @@ installBorders(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupEquationUi } from './equation.js';
 import { setupMarksUi } from './marks.js';
+import { setupTrackUi } from './track.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -631,6 +632,7 @@ setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), i
 setupObjectUi(editor, { toast });
 setupEquationUi(editor);
 setupMarksUi({ editor, toast, $ });
+setupTrackUi({ editor, toast, $ });
 
 // ------------------------------------------------------------------ start --
 
