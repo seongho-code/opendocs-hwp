@@ -6,6 +6,7 @@ import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
+import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -211,21 +212,30 @@ function renderLine(e, env, page, ctx) {
 const STROKE_DASH = { DASH: '6 3', DOT: '1 2', DASH_DOT: '6 2 1 2', DASH_DOT_DOT: '6 2 1 2 1 2', LONG_DASH: '10 4', CIRCLE: '1 2' };
 
 // A drawing object: geometry mapped into the object box by its matrices,
-// computed here so that zero-size lines still show.
+// computed here so that zero-size lines still show. A shape with a shadow is drawn twice (the shadow first).
 function renderShape(e, ctx) {
-  const { x, y } = e;
   const out = [];
-  const draw = (sh, parent) => {
+  const draw = (sh, parent, ov = null) => {
+    if (!ov && sh.shadow) draw(sh, parent, shadowOverride(sh.shadow));
+    const x = e.x + (ov?.dx || 0);
+    const y = e.y + (ov?.dy || 0);
+    const sink = ov ? [] : out;
     const m = matMul(parent, sh.m || [1, 0, 0, 0, 1, 0]);
-    const P = (px, py) => {
+    const T = (px, py) => {
       const [qx, qy] = matApply(m, px, py);
-      return `${r1(x + qx)},${r1(y + qy)}`;
+      return [x + qx, y + qy];
+    };
+    const P = (px, py) => {
+      const [qx, qy] = T(px, py);
+      return `${r1(qx)},${r1(qy)}`;
     };
     const line = sh.line;
+    const lineColor = ov ? ov.color : line?.color;
+    const sw = line ? Math.max(line.width || 0, 10) : 10;
     const stroke = line
-      ? `stroke="${line.color}" stroke-width="${r1(Math.max(line.width || 0, 10))}"${STROKE_DASH[line.style] ? ` stroke-dasharray="${STROKE_DASH[line.style].split(' ').map(v => r1(v * Math.max(line.width, 20))).join(' ')}"` : ''}`
+      ? `stroke="${lineColor}" stroke-width="${r1(sw)}"${STROKE_DASH[line.style] ? ` stroke-dasharray="${STROKE_DASH[line.style].split(' ').map(v => r1(v * Math.max(line.width, 20))).join(' ')}"` : ''}`
       : 'stroke="none"';
-    const fill = paint(sh.fill, ctx) || 'none';
+    const fill = ov ? (sh.fill ? ov.color : 'none') : (paint(sh.fill, ctx) || 'none');
     const axis = Math.abs(m[1]) < 1e-9 && Math.abs(m[3]) < 1e-9;
     const [w0, h0] = sh.orig || [e.w, e.h];
     switch (sh.type) {
@@ -235,50 +245,77 @@ function renderShape(e, ctx) {
           const [ax, ay] = matApply(m, b[0], b[1]);
           const [bx, by] = matApply(m, b[2], b[3]);
           const rx = Math.min(Math.abs(bx - ax), Math.abs(by - ay)) * (sh.radius || 0) / 200;
-          if (sh.fill?.image?.src) out.push(fillRect({ image: sh.fill.image }, x + Math.min(ax, bx), y + Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay), ctx));
-          out.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}"${rx ? ` rx="${r1(rx)}"` : ''} fill="${fill}" ${stroke}/>`);
+          if (!ov && sh.fill?.image?.src) sink.push(fillRect({ image: sh.fill.image }, x + Math.min(ax, bx), y + Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay), ctx));
+          sink.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}"${rx ? ` rx="${r1(rx)}"` : ''} fill="${fill}" ${stroke}/>`);
         } else {
-          out.push(`<polygon points="${[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([px, py]) => P(px, py)).join(' ')}" fill="${fill}" ${stroke}/>`);
+          sink.push(`<polygon points="${[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([px, py]) => P(px, py)).join(' ')}" fill="${fill}" ${stroke}/>`);
         }
         break;
       }
-      case 'ellipse': case 'arc': {
+      case 'arc': {
+        if (sh.arc) {
+          const { d } = arcPath(sh, T);
+          sink.push(`<path d="${d}" fill="${(sh.arcType || 'NORMAL') === 'NORMAL' ? 'none' : fill}" ${stroke}/>`);
+          break;
+        }
+      }
+      // falls through: an arc without its axis points is drawn as the whole ellipse
+      case 'ellipse': {
         const [cx, cy, rx, ry] = sh.ellipse || [w0 / 2, h0 / 2, w0 / 2, h0 / 2];
         if (axis) {
           const [qx, qy] = matApply(m, cx, cy);
-          out.push(`<ellipse cx="${r1(x + qx)}" cy="${r1(y + qy)}" rx="${r1(Math.abs(rx * m[0]))}" ry="${r1(Math.abs(ry * m[4]))}" fill="${fill}" ${stroke}/>`);
+          sink.push(`<ellipse cx="${r1(x + qx)}" cy="${r1(y + qy)}" rx="${r1(Math.abs(rx * m[0]))}" ry="${r1(Math.abs(ry * m[4]))}" fill="${fill}" ${stroke}/>`);
         } else {
           const pts = [];
           for (let k = 0; k < 48; k++) {
             const t = (k / 48) * 2 * Math.PI;
             pts.push(P(cx + rx * Math.cos(t), cy + ry * Math.sin(t)));
           }
-          out.push(`<polygon points="${pts.join(' ')}" fill="${fill}" ${stroke}/>`);
+          sink.push(`<polygon points="${pts.join(' ')}" fill="${fill}" ${stroke}/>`);
         }
         break;
       }
-      case 'line': case 'connectLine': case 'polygon': case 'curve': {
+      case 'curve': {
+        const pts = (sh.points || []).map(([px, py]) => T(px, py));
+        if (pts.length < 2) break;
+        sink.push(`<path d="${curvePath(pts, sh.segs)}" fill="none" ${stroke}/>`);
+        break;
+      }
+      case 'connectLine': {
+        const [p0, p1] = sh.points || [[0, 0], [w0, h0]];
+        sink.push(connectorSvg(sh, T(p0[0], p0[1]), T(p1[0], p1[1]), T, stroke, lineColor || '#000000', sw));
+        break;
+      }
+      case 'textart': {
+        const color = ov ? ov.color : (sh.fill?.color || '#000000');
+        sink.push(textArtSvg(sh, matMul([1, 0, x, 0, 1, y], m), ctx, `fill="${color}"`, stroke));
+        break;
+      }
+      case 'line': case 'polygon': {
         const pts = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => P(px, py)).join(' ');
-        if (sh.closed) out.push(`<polygon points="${pts}" fill="${fill}" ${stroke}/>`);
-        else out.push(`<polyline points="${pts}" fill="none" ${stroke}/>`);
+        if (sh.closed) sink.push(`<polygon points="${pts}" fill="${fill}" ${stroke}/>`);
+        else sink.push(`<polyline points="${pts}" fill="none" ${stroke}/>`);
         break;
       }
       case 'container':
-        for (const ch of sh.children || []) draw(ch, m);
+        for (const ch of sh.children || []) draw(ch, m, ov);
         break;
       case 'pic': {
-        if (!sh.src) break;
+        if (!sh.src || ov) break;
         const [ax, ay] = matApply(m, 0, 0);
         const [bx, by] = matApply(m, w0, h0);
-        out.push(`<image href="${esc(ctx.binUrl(sh.src))}" x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" preserveAspectRatio="none"/>`);
+        sink.push(`<image href="${esc(ctx.binUrl(sh.src))}" x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" preserveAspectRatio="none"/>`);
         break;
       }
       default: {
+        if (ov) break;
         const [ax, ay] = matApply(m, 0, 0);
         const [bx, by] = matApply(m, w0, h0);
-        out.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" fill="none" stroke="#9a9a9a" stroke-width="12" stroke-dasharray="60 40"/>`);
+        sink.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" fill="none" stroke="#9a9a9a" stroke-width="12" stroke-dasharray="60 40"/>`);
       }
     }
+    if (ov && sink.length && sh.type !== 'container') out.push(`<g opacity="${r1(ov.opacity * 100) / 100}">${sink.join('')}</g>`);
+    else if (ov) out.push(...sink);
   };
   if (e.item?.shape) draw(e.item.shape, [1, 0, 0, 0, 1, 0]);
   return out.join('');

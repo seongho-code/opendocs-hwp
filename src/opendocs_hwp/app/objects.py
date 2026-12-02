@@ -28,14 +28,18 @@ from ..hwp5 import records as R
 from ..hwpx import namespaces as ns
 from ..hwpx.section import WriteContext
 from ..hwpx.xmlwriter import Element
+from ..hwp5 import shape_ext as SX
+from . import shapes3 as S3
 from .common import BORDER_TYPES, EditError
 
 HP = "{%s}" % ns.HP
 HC = "{%s}" % ns.HC
 
-DRAW_TYPES = ("rect", "ellipse", "line", "polygon")
+DRAW_TYPES = ("rect", "ellipse", "line", "polygon", "arc", "curve", "connectLine", "textart", "container")
+#: drawing objects the editor knows (they carry an object id that connect lines refer to)
+DRAWN = ("rect", "ellipse", "line", "polygon", "arc", "curve", "connectLine", "textart", "container")
 #: types whose line and fill the editor may change on a known shape
-STYLE_TYPES = ("rect", "ellipse", "line", "arc", "polygon", "curve")
+STYLE_TYPES = ("rect", "ellipse", "line", "arc", "polygon", "curve", "connectLine", "textart")
 WRAPS = ("SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT")
 FLOWS = ("BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY")
 V_REL = ("PAPER", "PAGE", "PARA")
@@ -51,7 +55,8 @@ MAX_OFFSET = 1 << 28
 MAX_LINE_WIDTH = 20000
 DEFAULT_MARGIN = [283, 283, 283, 283]
 DESCRIPTIONS = {"rect": "사각형입니다.", "ellipse": "타원입니다.", "line": "선입니다.", "textbox": "글상자입니다.",
-                "polygon": "다각형입니다."}
+                "polygon": "다각형입니다.", "arc": "호입니다.", "curve": "곡선입니다.", "connectLine": "연결선입니다.",
+                "textart": "글맵시입니다.", "container": "묶음 개체입니다."}
 #: the shadow block 한글 stores after the fill of every drawing object (no shadow), copied as observed
 SHADOW = bytes.fromhex("00000000b2b2b200") + bytes(14)
 #: line attribute word 한글 writes for ordinary lines: solid, flat ends, medium arrow sizes [관찰]
@@ -106,6 +111,7 @@ def snapshot(it: dict) -> dict:
     sh = it.get("shape") if it.get("kind") == "shape" else None
     if isinstance(sh, dict) and sh.get("type") in STYLE_TYPES:
         snap["style"] = (sh.get("line"), sh.get("fill"))
+        snap["shadow"] = sh.get("shadow")
     snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
     snap["z"] = it.get("zOrder") or 0
     if it.get("kind") == "picture":
@@ -192,6 +198,8 @@ def changes(base: dict, it: dict) -> dict:
     if "style" in base and now.get("style", base["style"]) != base["style"]:
         (nl, nf), (bl, bf) = now["style"], base["style"]
         out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)
+    if "shadow" in base and now.get("shadow") != base["shadow"]:
+        out["shadow"] = {"value": S3.check_shadow(it["shape"].get("shadow"))}
     return out
 
 
@@ -272,11 +280,12 @@ def check_new_shape(it: dict) -> dict:
     """Validate a new shape item; the normalized spec used by the builders."""
     sh = it.get("shape")
     if not isinstance(sh, dict) or sh.get("type") not in DRAW_TYPES:
-        raise EditError("only lines, rectangles, ellipses and text boxes can be created")
+        raise EditError("this kind of shape cannot be created")
     typ = sh["type"]
-    check_size(it, min_value=0 if typ == "line" else 1)
+    flat = typ in ("line", "connectLine")
+    check_size(it, min_value=0 if flat else 1)
     width, height = unturned_size(it)
-    if typ == "line" and width == 0 and height == 0:
+    if flat and width == 0 and height == 0:
         raise EditError("bad object size")
     if not isinstance(it.get("inline"), bool):
         raise EditError("inline must be true or false")
@@ -291,24 +300,39 @@ def check_new_shape(it: dict) -> dict:
     style = check_style(sh)
     spec = {"type": typ, "width": width, "height": height, "inline": it["inline"], "pos": full,
             "outMargin": _check_margin(it.get("outMargin", [0, 0, 0, 0])), **style, "radius": 0, "points": None,
-            "text": None}
+            "text": None, "orig": (width, height), "m": [1, 0, 0, 0, 1, 0], "shadow": None, "id": None}
+    if it.get("oid") is not None:
+        if not (_is_int(it["oid"]) and 0 < it["oid"] <= 0x7FFFFFFF):
+            raise EditError("bad object id")
+        spec["id"] = it["oid"]
+    if typ in S3.NEW_TYPES or sh.get("honorMatrix"):
+        spec_matrix(sh, spec)
+    if typ in S3.NEW_TYPES:
+        S3.check_extra(typ, sh, spec["orig"][0], spec["orig"][1], spec, it)
+        if typ != "container" and any(not lst.get("caption") for lst in it.get("lists") or ()):
+            raise EditError("only a text box holds paragraph lists")
+        return spec
+    if sh.get("shadow") is not None:
+        spec["shadow"] = S3.check_shadow(sh["shadow"])
     if typ == "rect":
         radius = sh.get("radius", 0)
         if not (_is_int(radius) and 0 <= radius <= 50):
             raise EditError("the corner radius must be 0 to 50 percent")
         spec["radius"] = radius
     elif typ == "line":
-        pts = sh.get("points") or [[0, 0], [width, height]]
+        bw, bh = spec["orig"]
+        pts = sh.get("points") or [[0, 0], [bw, bh]]
         if not (isinstance(pts, list) and len(pts) == 2 and all(
                 isinstance(p, list) and len(p) == 2 and _is_int(p[0]) and _is_int(p[1])
-                and 0 <= p[0] <= width and 0 <= p[1] <= height for p in pts)):
+                and 0 <= p[0] <= bw and 0 <= p[1] <= bh for p in pts)):
             raise EditError("bad line end points")
         spec["points"] = [list(p) for p in pts]
     elif typ == "polygon":
+        bw, bh = spec["orig"]
         pts = sh.get("points")
         if not (isinstance(pts, list) and 3 <= len(pts) <= 1000 and all(
                 isinstance(p, list) and len(p) == 2 and _is_int(p[0]) and _is_int(p[1])
-                and 0 <= p[0] <= width and 0 <= p[1] <= height for p in pts)):
+                and 0 <= p[0] <= bw and 0 <= p[1] <= bh for p in pts)):
             raise EditError("a polygon needs 3 to 1000 points inside its box")
         spec["points"] = [list(p) for p in pts]
     text = sh.get("text")
@@ -327,6 +351,21 @@ def check_new_shape(it: dict) -> dict:
     elif any(not lst.get("caption") for lst in it.get("lists") or ()):
         raise EditError("only a text box holds paragraph lists")
     return spec
+
+
+def spec_matrix(sh: dict, spec: dict) -> None:
+    """The shape's own box (``orig``) and the matrix into the object box, when the editor sent them."""
+    orig, m = sh.get("orig"), sh.get("m")
+    if orig is not None:
+        if not (isinstance(orig, (list, tuple)) and len(orig) == 2 and all(_is_int(v) and 0 <= v <= MAX_SIZE for v in orig)
+                and (orig[0] or orig[1])):
+            raise EditError("bad shape original size")
+        spec["orig"] = (orig[0], orig[1])
+    if m is not None:
+        if not (isinstance(m, (list, tuple)) and len(m) == 6 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e9 for v in m)):
+            raise EditError("bad shape matrix")
+        spec["m"] = [float(v) for v in m]
 
 
 def model_shape(spec: dict) -> dict:
@@ -358,53 +397,85 @@ def _matrix(tag: str) -> Element:
     return Element(tag, {"e1": 1, "e2": 0, "e3": 0, "e4": 0, "e5": 1, "e6": 0})
 
 
-def hwpx_element(spec: dict, ctx: WriteContext) -> Element:
-    """The ``hp:rect`` / ``hp:ellipse`` / ``hp:line`` for a new shape (child order as 한글 writes it [관찰])."""
+def _is_axis(m: list[float]) -> bool:
+    return abs(m[1]) < 1e-9 and abs(m[3]) < 1e-9
+
+
+def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
+    """The ``hp:rect`` / ``hp:ellipse`` / ... for a new shape (child order as 한글 writes it [관찰]).
+
+    ``level`` > 0 builds a child of a group: no size, position or margins, ``groupLevel`` and the offset in the group."""
     w, h = spec["width"], spec["height"]
+    ow, oh = spec.get("orig") or (w, h)
+    m = spec.get("m") or [1, 0, 0, 0, 1, 0]
     typ = spec["type"]
-    oid = ctx.new_id()
-    attrs = {"id": oid, "zOrder": ctx.new_z(), "numberingType": "PICTURE", "textWrap": spec["pos"]["textWrap"],
-             "textFlow": spec["pos"]["textFlow"], "lock": 0, "dropcapstyle": "None", "href": "", "groupLevel": 0,
-             "instid": oid}
+    oid = spec.get("id") or ctx.new_id()
+    pos = spec.get("pos") or {}
+    attrs = {"id": oid, "zOrder": ctx.new_z(), "numberingType": "PICTURE" if not level else "NONE",
+             "textWrap": pos.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": pos.get("textFlow", "BOTH_SIDES"),
+             "lock": 0, "dropcapstyle": "None", "href": "", "groupLevel": level, "instid": oid}
     if typ == "rect":
         attrs["ratio"] = spec["radius"]
     elif typ == "ellipse":
         attrs.update({"intervalDirty": 0, "hasArcPr": 0, "arcType": "NORMAL"})
     elif typ == "line":
         attrs["isReverseHV"] = 0
+    elif typ == "connectLine":
+        attrs["type"] = spec["connType"]
+    elif typ == "textart":
+        attrs["text"] = spec["textart"]["text"]
     el = Element(f"hp:{typ}", attrs)
-    el.sub("hp:offset", {"x": 0, "y": 0})
-    el.sub("hp:orgSz", {"width": w, "height": h})
-    el.sub("hp:curSz", {"width": w, "height": h})
+    # the matrix into the object box: translation in transMatrix, the linear part (scale, flip, turn) in scaMatrix
+    cw, ch = (round(ow * abs(m[0])), round(oh * abs(m[4]))) if _is_axis(m) and (ow or oh) else (ow, oh)
+    el.sub("hp:offset", {"x": round(m[2]) if level else 0, "y": round(m[5]) if level else 0})
+    el.sub("hp:orgSz", {"width": ow, "height": oh})
+    el.sub("hp:curSz", {"width": cw, "height": ch})
     el.sub("hp:flip", {"horizontal": 0, "vertical": 0})
-    el.sub("hp:rotationInfo", {"angle": 0, "centerX": w // 2, "centerY": h // 2, "rotateimage": 1})
-    el.sub("hp:renderingInfo", children=[_matrix("hc:transMatrix"), _matrix("hc:scaMatrix"), _matrix("hc:rotMatrix")])
-    el.append(hwpx_line(spec["line"]))
-    if spec["fill"]:
-        el.append(hwpx_fill(spec["fill"]["color"]))
-    el.sub("hp:shadow", {"type": "NONE", "color": "#B2B2B2", "offsetX": 0, "offsetY": 0, "alpha": 0})
-    if spec["text"]:
-        m = spec["text"]["margin"]
+    el.sub("hp:rotationInfo", {"angle": 0, "centerX": cw // 2, "centerY": ch // 2, "rotateimage": 1})
+    el.sub("hp:renderingInfo", children=[
+        Element("hc:transMatrix", {"e1": 1, "e2": 0, "e3": _mnum(m[2]), "e4": 0, "e5": 1, "e6": _mnum(m[5])}),
+        Element("hc:scaMatrix", {"e1": _mnum(m[0]), "e2": _mnum(m[1]), "e3": 0, "e4": _mnum(m[3]), "e5": _mnum(m[4]),
+                                 "e6": 0}),
+        _matrix("hc:rotMatrix")])
+    if typ == "container":
+        for child in spec["children"]:
+            el.append(hwpx_element(child, ctx, level + 1))
+    else:
+        el.append(hwpx_line(spec["line"]))
+        if spec["fill"]:
+            el.append(hwpx_fill(spec["fill"]["color"]))
+        el.append(S3.shadow_element(spec.get("shadow")))
+    if spec.get("text"):
+        m_ = spec["text"]["margin"]
         draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
         draw.sub("hp:subList", {"id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK",
                                 "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
                                 "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
-        draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m)))
+        draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m_)))
     if typ == "rect":
-        for k, (x, y) in enumerate([(0, 0), (w, 0), (w, h), (0, h)]):
+        x0, y0, x1, y1 = spec.get("box") or (0, 0, ow, oh)
+        for k, (x, y) in enumerate([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]):
             el.sub(f"hc:pt{k}", {"x": x, "y": y})
     elif typ == "ellipse":
-        for tag, (x, y) in (("center", (w // 2, h // 2)), ("ax1", (w, h // 2)), ("ax2", (w // 2, 0)),
-                            ("start1", (0, 0)), ("end1", (0, 0)), ("start2", (0, 0)), ("end2", (0, 0))):
-            el.sub(f"hc:{tag}", {"x": x, "y": y})
+        if spec.get("ellipse"):
+            cx, cy, rx, ry = spec["ellipse"]
+            parts = ((cx, cy), (cx + rx, cy), (cx, cy - ry))
+        else:
+            parts = ((ow // 2, oh // 2), (ow, oh // 2), (ow // 2, 0))
+        for tag, (x, y) in zip(("center", "ax1", "ax2", "start1", "end1", "start2", "end2"), (*parts, *[(0, 0)] * 4)):
+            el.sub(f"hc:{tag}", {"x": round(x), "y": round(y)})
     elif typ == "polygon":
         # [추정] the outline is closed explicitly: the first point comes again at the end
         for x, y in [*spec["points"], spec["points"][0]]:
             el.sub("hc:pt", {"x": x, "y": y})
-    else:
+    elif typ == "line":
         (x1, y1), (x2, y2) = spec["points"]
         el.sub("hc:startPt", {"x": x1, "y": y1})
         el.sub("hc:endPt", {"x": x2, "y": y2})
+    elif typ != "container":
+        S3.hwpx_geometry(el, spec)
+    if level:
+        return el
     el.sub("hp:sz", {"width": w, "widthRelTo": "ABSOLUTE", "height": h, "heightRelTo": "ABSOLUTE", "protect": 0})
     p = spec["pos"]
     el.sub("hp:pos", {"treatAsChar": spec["inline"], "affectLSpacing": 0, "flowWithText": p["flowWithText"],
@@ -414,6 +485,12 @@ def hwpx_element(spec: dict, ctx: WriteContext) -> Element:
     el.sub("hp:outMargin", dict(zip(("left", "right", "top", "bottom"), spec["outMargin"])))
     el.sub("hp:shapeComment", children=[DESCRIPTIONS["textbox" if spec["text"] else typ]])
     return el
+
+
+def _mnum(v: float) -> str | int:
+    if abs(v - round(v)) < 1e-9:
+        return int(round(v))
+    return f"{v:.6f}".rstrip("0").rstrip(".")
 
 
 def hwpx_line(line: dict | None) -> Element:
@@ -453,6 +530,25 @@ def hwpx_apply(el: ET.Element, ch: dict) -> None:
     style = ch.get("style")
     if style is not None:
         _hwpx_style(el, style)
+    if "shadow" in ch:
+        _hwpx_shadow(el, ch["shadow"]["value"])
+
+
+def _hwpx_shadow(el: ET.Element, value: dict | None) -> None:
+    """Write a shape shadow (None = none) into the ``hp:shadow`` element of a known shape, creating it where 한글 has it."""
+    sh = el.find(HP + "shadow")
+    if sh is None:
+        at = next((i + 1 for i, c in reversed(list(enumerate(el))) if c.tag in (HC + "fillBrush", HP + "lineShape")), None)
+        if at is None:
+            at = next((i + 1 for i, c in enumerate(el) if c.tag == HP + "renderingInfo"), len(el))
+        sh = ET.Element(HP + "shadow")
+        el.insert(at, sh)
+    if value is None:
+        sh.set("type", "NONE")
+        sh.set("alpha", "0")
+        return
+    for k, v in value.items():
+        sh.set(k, str(v))
 
 
 def _hwpx_style(el: ET.Element, style: dict) -> None:
@@ -581,6 +677,16 @@ def hwp5_apply_style(data: bytes, style: dict) -> bytes:
     return data[:at] + line + fill + data[end:]
 
 
+def hwp5_apply_shadow(data: bytes, value: dict | None) -> bytes:
+    """SHAPE_COMPONENT data with the shape shadow block (22 bytes after the fill) rewritten."""
+    from .hwp5_model import parse_fill
+
+    at = _tail(data)
+    _fill, end = parse_fill(data, at + 13)
+    old = data[end:end + 22]
+    return data[:end] + SX.shadow_bytes(value, old if len(old) == 22 else None) + data[end + len(old):]
+
+
 def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
     """(tag, data) of the SHAPE_COMPONENT_RECTANGLE / ELLIPSE / LINE record of a new shape."""
     w, h = spec["width"], spec["height"]
@@ -605,7 +711,7 @@ def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) ->
 
 
 def hwp5_shape_tail(spec: dict) -> bytes:
-    return line_bytes(spec["line"]) + fill_bytes(spec["fill"]) + SHADOW
+    return line_bytes(spec["line"]) + fill_bytes(spec["fill"]) + SX.shadow_bytes(spec.get("shadow"))
 
 
 # ---------------------------------------------------------------------------

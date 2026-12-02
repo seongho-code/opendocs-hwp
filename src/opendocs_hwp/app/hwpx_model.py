@@ -25,6 +25,7 @@ from .common import (
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
 from . import tables2 as T2
+from ..hwp5 import shape_ext as SX
 from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
@@ -569,6 +570,8 @@ class HwpxAdapter:
                 item["lists"] = lists
             self.pic_base[key] = (item["width"], item["height"])
             self.obj_base[key] = OBJ.snapshot(item)
+            if item["shape"]["type"] in OBJ.DRAWN:
+                item["oid"] = _int(el.get("id"))  # connect lines refer to it
         cap = el.find(HP + "caption")
         sub = cap.find(HP + "subList") if cap is not None else None
         if sub is not None:
@@ -645,6 +648,9 @@ class HwpxAdapter:
         fill = _fill_brush(el.find(HC + "fillBrush"))
         if fill:
             shape["fill"] = fill
+        shadow = SX.shadow_from_element(el.find(HP + "shadow"))
+        if shadow:
+            shape["shadow"] = shadow
 
         def pt(tag: str) -> list[int]:
             e = el.find(HC + tag)
@@ -661,18 +667,30 @@ class HwpxAdapter:
             rx = ((a1[0] - c[0]) ** 2 + (a1[1] - c[1]) ** 2) ** 0.5
             ry = ((a2[0] - c[0]) ** 2 + (a2[1] - c[1]) ** 2) ** 0.5
             shape["ellipse"] = [c[0], c[1], rx or ow / 2, ry or oh / 2] if c != [0, 0] or rx else [ow / 2, oh / 2, ow / 2, oh / 2]
-        elif name in ("line", "connectLine"):
+            if name == "arc":
+                shape["arcType"] = el.get("type", "NORMAL")
+                shape["arc"] = [*c, *a1, *a2]
+        elif name == "line":
             shape["points"] = [pt("startPt"), pt("endPt")]
+        elif name == "connectLine":
+            shape.update(SX.connect_from_element(el))
+        elif name == "textart":
+            ta = SX.textart_from_element(el)
+            ta["pts"] = ta["pts"] or SX.textart_corners(ta["textShape"], ow, oh)
+            shape["textart"] = ta
         elif name == "polygon":
             shape["points"] = [[_int(e.get("x")), _int(e.get("y"))] for e in el.findall(HC + "pt")]
             shape["closed"] = True
         elif name == "curve":
             points: list[list[int]] = []
+            segs: list[int] = []
             for seg in el.findall(HP + "seg"):
                 if not points:
                     points.append([_int(seg.get("x1")), _int(seg.get("y1"))])
                 points.append([_int(seg.get("x2")), _int(seg.get("y2"))])
+                segs.append(0 if seg.get("type") == "LINE" else 1)
             shape["points"] = points
+            shape["segs"] = segs
         elif name == "container":
             shape["children"] = [self._shape(c, lists) for c in el if _local(c.tag) in SHAPE_TAGS]
         elif name == "pic":

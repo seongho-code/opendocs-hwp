@@ -31,7 +31,11 @@ const V_ALIGN = [['TOP', '위'], ['CENTER', '가운데'], ['BOTTOM', '아래']];
 const H_ALIGN = [['LEFT', '왼쪽'], ['CENTER', '가운데'], ['RIGHT', '오른쪽']];
 const LINE_STYLES = [['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점쇄선'],
   ['DASH_DOT_DOT', '이점쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선']];
-const STYLE_TYPES = new Set(['rect', 'ellipse', 'line', 'arc', 'polygon', 'curve']);
+const STYLE_TYPES = new Set(['rect', 'ellipse', 'line', 'arc', 'polygon', 'curve', 'connectLine', 'textart']);
+// Extra rows of the properties dialog: functions (editor, item, rows) => {read(q) -> patch} (see draw3.js)
+export const dialogHooks = [];
+// A new object id (what connect lines refer to)
+export const newOid = () => 1000000 + Math.floor(Math.random() * 2000000000);
 export const TOOLS = { line: '선', rect: '사각형', ellipse: '타원', textbox: '글상자' };
 
 const ROT_GAP = 22; // CSS px between the top edge of the frame and the rotate handle
@@ -81,7 +85,7 @@ export function turnMatrix(cur, orig, angle, flipH, flipV) {
 
 // The item with the editor's changes applied: {inline, pos, outMargin, width, height, line, fill, angle, flipH, flipV,
 // crop, zOrder}.
-function patchItem(old, patch) {
+export function patchItem(old, patch) {
   const item = { ...old };
   if ('inline' in patch) item.inline = patch.inline;
   if (patch.pos) item.pos = { ...(old.pos || {}), ...patch.pos };
@@ -109,6 +113,13 @@ function patchItem(old, patch) {
     else item.m = m;
   }
   if ('crop' in patch) item.crop = patch.crop;
+  if ('shadow' in patch) {
+    const sh = { ...item.shape };
+    if (patch.shadow) sh.shadow = patch.shadow;
+    else delete sh.shadow;
+    item.shape = sh;
+  }
+  if (patch.shapeSet) item.shape = { ...item.shape, ...patch.shapeSet }; // geometry replaced by the editor (draw3.js)
   if ('zOrder' in patch) {
     item.zOrder = patch.zOrder;
     item.zSet = true;
@@ -164,7 +175,7 @@ const methods = {
     if (e.k === 'picture') return inside ? 0 : null;
     const sh = e.item.shape;
     const slack = GRAB * u;
-    if (sh?.type === 'line' && sh.points) {
+    if ((sh?.type === 'line' || sh?.type === 'connectLine') && sh.points) {
       const m = sh.m || [1, 0, 0, 0, 1, 0];
       const [ax, ay] = matApply(m, sh.points[0][0], sh.points[0][1]);
       const [bx, by] = matApply(m, sh.points[1][0], sh.points[1][1]);
@@ -558,6 +569,7 @@ const methods = {
     const cs = this.typingShape(doc, at);
     const item = {
       tmp, c: `~${tmp}`, cs, kind: 'shape', inline: false, width: w, height: h, zOrder: this.nextZ(), outMargin: [0, 0, 0, 0],
+      oid: newOid(),
       pos: { ...place, vertAlign: 'TOP', horzAlign: 'LEFT', flowWithText: true, allowOverlap: false, textWrap: 'IN_FRONT_OF_TEXT',
         textFlow: 'BOTH_SIDES' },
       shape,
@@ -696,6 +708,7 @@ export function openObjectDialog(editor, item) {
         h('input', { id: 'od-fill-color', type: 'color', value: (fill?.color || '#ffffff').toLowerCase(), disabled: !solid })));
     }
   }
+  const extras = styled ? dialogHooks.map(hook => hook(editor, item, rows)).filter(Boolean) : [];
   const dlg = h('dialog', { id: 'object-dialog', class: 'fmt-dialog' });
   const form = h('form', { method: 'dialog' }, h('h2', { text: item.kind === 'picture' ? '그림 속성' : '개체 속성' }),
     h('div', { class: 'grid' }, ...rows),
@@ -768,6 +781,7 @@ export function openObjectDialog(editor, item) {
           if (!same3) patch.fill = nf;
         }
       }
+      for (const x of extras) Object.assign(patch, x.read(q));
       if (Object.keys(patch).length) editor.setObject(item.c, patch);
       const angle = Math.round(Number(q('od-angle').value) || 0);
       const turn = {};

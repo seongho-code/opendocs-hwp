@@ -186,6 +186,22 @@
     <button id="sb-ellipse" title="타원 (끌어서 그리기)"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7.5" ry="5.5" /></svg><span>타원</span></button>
     <button id="sb-textbox" title="글상자 (끌어서 그린 뒤 안에 글 입력)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M6 8h8 M6 11h5" /></svg><span>글상자</span></button>
   </div>
+  <!-- drawing round 3 (js/draw3.js) -->
+  <div class="group">
+    <button id="sb-arc" title="호 (끌어서 상자를 그린 뒤 호·부채꼴·활 고르기)"><svg viewBox="0 0 20 20"><path d="M3 16A13 13 0 0116 3" /></svg><span>호</span></button>
+    <button id="sb-polygon" title="다각형 (점을 누르고, 두 번 누르거나 Enter로 끝, Esc로 취소)"><svg viewBox="0 0 20 20"><path d="M10 3l7 5-3 9H6L3 8z" /></svg><span>다각형</span></button>
+    <button id="sb-curve" title="곡선 (점을 누르고, 두 번 누르거나 Enter로 끝. Shift+누르기는 직선 구간)"><svg viewBox="0 0 20 20"><path d="M3 14C6 3 9 3 10 10S15 17 17 6" /></svg><span>곡선</span></button>
+    <button id="sb-textart" title="글맵시 (끌어서 상자를 그린 뒤 글·글꼴·모양 고르기)"><svg viewBox="0 0 20 20"><path d="M3 15C5 4 15 4 17 15 M7 14l3-6 3 6 M8 12h4" /></svg><span>글맵시</span></button>
+  </div>
+  <div class="group">
+    <button id="sb-connect" title="연결선 (한 개체의 연결점에서 다른 개체의 연결점까지 끌기)"><svg viewBox="0 0 20 20"><path d="M3 5h4v4H3z M13 12h4v4h-4z M7 7h3v7h3" /></svg><span>연결선</span></button>
+    <select id="sb-conn-type" title="연결선 종류" aria-label="연결선 종류"></select>
+  </div>
+  <div class="group">
+    <button id="sb-select" title="개체 선택 (끌어서 상자 안의 개체를 모두 고르기. Shift+누르기로도 여러 개 선택)"><svg viewBox="0 0 20 20"><path d="M3 3h10v10H3z M9 9l8 3-3 1-1 3z" /></svg><span>개체 선택</span></button>
+    <button id="sb-group" title="개체 묶기 (G)"><svg viewBox="0 0 20 20"><path d="M3 3h6v6H3z M11 11h6v6h-6z M6 12v5h5" /></svg><span>묶기</span></button>
+    <button id="sb-ungroup" title="개체 풀기 (U)"><svg viewBox="0 0 20 20"><path d="M3 3h6v6H3z M11 11h6v6h-6z" /></svg><span>풀기</span></button>
+  </div>
   <div class="group">
     <button id="sb-props" title="개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)"><svg viewBox="0 0 20 20"><path d="M4 3h9l3 3v11H4z M7 9h6 M7 12h6" /></svg><span>개체 속성</span></button>
   </div>

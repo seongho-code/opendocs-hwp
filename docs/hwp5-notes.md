@@ -174,3 +174,12 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 복합 파일 안: `\x01CompObj`(클래스 이름·ProgID), `\x02OlePres000`(머리 `ffffffff, 클립 형식(3 METAFILEPICT·8 DIB·14 EMF), 장치 크기(4), 면, lindex, advf, 예약, 너비, 높이, 크기` 뒤에 데이터; 시험 파일은 WMF), PBrush는 `\x01Ole10Native`(4바이트 크기 + BMP 파일) [관찰].
 - 차트 저장소는 `Contents`(옛 한글 Neo "VtChart" 바이너리) 또는 `OOXMLChartContents`(OOXML `c:chartSpace`) 스트림을 가집니다 [스펙 4.3.9.6]. 한컴 차트 문서(revision 1.2)는 개체 속성만 싣고 바이너리 배치는 싣지 않아, `Contents`는 basic_차트.hwp 한 개로만 읽습니다 [추정]: 토큰 5=문자열(u16 길이 + ANSI), 7=int32, 6=클래스 소개이고, 앞쪽 문자열은 열 이름, 마지막 문자열이 첫 행 이름입니다(5행 x 4계열이 맞음). 읽기 전용이고 종류는 읽지 못해 세로 막대로 그립니다.
 - 쓰기: HWPX의 `hp:ole`은 그대로 STORAGE로, `hp:chart`는 `OOXMLChartContents`만 가진 새 저장소로 씁니다(CLSID와 CompObj 없음 [추정: 한글이 받아 줄지 뷰어 확인 필요]). `hp:switch`는 차트 가지를 쓰고 `hp:default`의 OLE에 같은 저장소가 있으면 그 나머지 스트림을 이어받되 옛 `Contents`는 버립니다.
+
+## 쓰기 3차: 호·곡선·묶음·연결선·그림자·글맵시
+
+- [관찰] 호 레코드 25바이트(종류 바이트 0 NORMAL/1 PIE/2 CHORD + 중심, 축 끝 둘), 곡선 레코드(점 수, 점, 구간 종류 바이트, 0 네 바이트)는 샘플에서 확인했고 작성기는 이미 썼다.
+- [추정] 연결선 `$col`: SHAPE_COMPONENT 아래 LINE 모양 레코드(종류 u32, 시작 x,y,ID,인덱스, 끝 x,y,ID,인덱스, 제어점 수, 각 x i32,y i32,type u16).
+  글맵시 `$tat`는 SHAPE_COMPONENT 컨트롤 ID `$tat`와 태그 BEGIN+74(0x5A) 레코드(글, 모서리 점 8×i32, 글꼴 이름, 스타일, 글꼴 종류·모양·줄 간격·자간·정렬, 그림자 블록).
+- [추정] 그림자: SHAPE_COMPONENT 끝의 22바이트 블록. 종류는 `SHADOW_TYPES` 순서, 알파는 뒤 6바이트의 첫 바이트. 이전의 "도형 그림자" HwpError와 변환기의 "그림자 종류 0 아님"
+  오류는 없앴다(`hwp5/shape_ext.py`, `writer.py`, `to_hwpx_objects.py`). 연결선·글맵시·그림자는 어떤 샘플에도 없어 뷰어 확인 전까지는 추정이다.
+- HWPX→HWP→HWPX 왕복은 호·곡선·다각형·묶음·연결선·그림자·글맵시를 같은 모델로 되돌린다(tests/test_editor_draw3.py).

@@ -11,14 +11,16 @@ import struct
 
 from ..hwpx.xmlwriter import Element
 from . import records as R
+from . import shape_ext as SX
 from .to_hwpx_head import Rd, colorhex, fill_brush, pick
 from .writer import ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, WIDTHS
 
 SHAPE_IDS = {"$rec": "rect", "$ell": "ellipse", "$lin": "line", "$pol": "polygon", "$arc": "arc", "$cur": "curve",
-             "$con": "container", "$pic": "pic", "$ole": "ole"}
+             "$con": "container", "$pic": "pic", "$ole": "ole", "$col": "connectLine", "$tat": "textart"}
 GEOMETRY_TAGS = {R.TAG_SHAPE_COMPONENT_LINE: "line", R.TAG_SHAPE_COMPONENT_RECTANGLE: "rect",
                  R.TAG_SHAPE_COMPONENT_ELLIPSE: "ellipse", R.TAG_SHAPE_COMPONENT_ARC: "arc",
-                 R.TAG_SHAPE_COMPONENT_POLYGON: "polygon", R.TAG_SHAPE_COMPONENT_CURVE: "curve"}
+                 R.TAG_SHAPE_COMPONENT_POLYGON: "polygon", R.TAG_SHAPE_COMPONENT_CURVE: "curve",
+                 R.TAG_SHAPE_COMPONENT_TEXTART: "textart"}
 NUMBERING_TYPES = ["NONE", "PICTURE", "TABLE", "EQUATION"]
 
 
@@ -225,11 +227,16 @@ class Comp:
             self.line = line_shape(color, width, attr, outline)
             self.fill = fill_brush(rd, bin_ref) if rd.left() >= 4 else None
             if rd.left() >= 16:
+                found = SX.parse_shadow(d, rd.p)
                 kind, scolor, sx, sy = rd.u32(), rd.u32(), rd.i32(), rd.i32()
-                if kind:
-                    raise R.HwpError("a shape shadow cannot be converted to HWPX yet (no sample file shows its kind values)")
-                self.shadow = Element("hp:shadow", {"type": "NONE", "color": colorhex(scolor, "#B2B2B2"),
-                                                    "offsetX": sx, "offsetY": sy, "alpha": 0})
+                if kind and found is None:
+                    raise R.HwpError(f"shape shadow kind {kind} is not known")
+                if found:
+                    self.shadow = Element("hp:shadow", {"type": found["type"], "color": found["color"],
+                                                        "offsetX": sx, "offsetY": sy, "alpha": found["alpha"]})
+                else:
+                    self.shadow = Element("hp:shadow", {"type": "NONE", "color": colorhex(scolor, "#B2B2B2"),
+                                                        "offsetX": sx, "offsetY": sy, "alpha": 0})
             else:
                 self.shadow = Element("hp:shadow", {"type": "NONE", "color": "#B2B2B2", "offsetX": 0, "offsetY": 0, "alpha": 0})
 
@@ -400,7 +407,8 @@ def effects(parent: Element, rd: Rd, flags: int) -> None:
 def geometry(self, el: Element, kind: str, node, geo: dict) -> None:
     wanted = {"line": R.TAG_SHAPE_COMPONENT_LINE, "rect": R.TAG_SHAPE_COMPONENT_RECTANGLE,
               "ellipse": R.TAG_SHAPE_COMPONENT_ELLIPSE, "arc": R.TAG_SHAPE_COMPONENT_ARC,
-              "polygon": R.TAG_SHAPE_COMPONENT_POLYGON, "curve": R.TAG_SHAPE_COMPONENT_CURVE}[kind]
+              "polygon": R.TAG_SHAPE_COMPONENT_POLYGON, "curve": R.TAG_SHAPE_COMPONENT_CURVE,
+              "connectLine": R.TAG_SHAPE_COMPONENT_LINE, "textart": R.TAG_SHAPE_COMPONENT_TEXTART}[kind]
     rec = geo.get(wanted)
     if rec is None:
         raise R.HwpError(f"a {kind} has no geometry record")
@@ -410,7 +418,29 @@ def geometry(self, el: Element, kind: str, node, geo: dict) -> None:
         return Element("hc:" + tag, {"x": rd.i32(), "y": rd.i32()})
 
     arc_types = ["NORMAL", "PIE", "CHORD"]
-    if kind == "line":
+    if kind == "connectLine":
+        conn = SX.parse_connect(rec.data)
+        if conn is None:
+            raise R.HwpError("a connect line record could not be read")
+        el.attrs["type"] = conn["connType"]
+        for tag, p, ref in (("startPt", conn["points"][0], conn["start"]), ("endPt", conn["points"][1], conn["end"])):
+            el.sub("hp:" + tag, {"x": p[0], "y": p[1], "subjectIDRef": ref["ref"] if ref else 0,
+                                 "subjectIdx": ref["idx"] if ref else 0})
+        if conn["ctrl"]:
+            cp = el.sub("hp:controlPoints")
+            for x, y, t in conn["ctrl"]:
+                cp.sub("hp:point", {"x": x, "y": y, "type": t})
+    elif kind == "textart":
+        ta = SX.parse_textart(rec.data)
+        if ta is None:
+            raise R.HwpError("a text art record could not be read")
+        el.attrs["text"] = ta["text"]
+        for k, (x, y) in enumerate(ta["pts"]):
+            el.sub(f"hc:pt{k}", {"x": x, "y": y})
+        el.sub("hp:textartPr", {"fontName": ta["fontName"], "fontStyle": ta["fontStyle"], "fontType": ta["fontType"],
+                                "textShape": ta["textShape"], "lineSpacing": ta["lineSpacing"],
+                                "charSpacing": ta["charSpacing"], "align": ta["align"]})
+    elif kind == "line":
         a, b = pt("startPt"), pt("endPt")
         el.attrs["isReverseHV"] = rd.u32() & 1 if rd.left() >= 4 else 0
         el.children.extend([a, b])

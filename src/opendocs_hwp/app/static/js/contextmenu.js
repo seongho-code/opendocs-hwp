@@ -99,6 +99,12 @@ export function menuItems(editor, { toast = () => {} } = {}) {
       if (editor.canCrop(object.item)) add('crop', editor.cropMode ? '그림 자르기 끝내기' : '그림 자르기', () => editor.setCropMode());
     }
   }
+  const group = editor.groupState?.(); // 개체 묶기 / 풀기 (js/draw3.js)
+  if (group) {
+    sep();
+    add('group', '개체 묶기', () => editor.groupSelected(), { enabled: group.canGroup, key: 'G' });
+    add('ungroup', '개체 풀기', () => editor.ungroupSelected(), { enabled: group.canUngroup, key: 'U' });
+  }
   if (editor.addCaption) {
     const target = editor.captionTarget();
     if (target) {
