@@ -101,7 +101,7 @@ function numberingPass(doc, env) {
     const cs = firstText ? firstText.cs : p.ecs;
     if (h.type === 'BULLET') {
       const b = doc.bullets[h.id];
-      if (b) env.prefixes.set(p, { text: b.char, cs, gap: 50 });
+      if (b) env.prefixes.set(p, { text: b.char, cs, gap: 50, autoIndent: true });
       return;
     }
     const id = h.type === 'OUTLINE' ? sec.outline : h.id;
@@ -121,7 +121,7 @@ function numberingPass(doc, env) {
     });
     if (!text) return;
     env.prefixes.set(p, { text, cs: head.charShape ?? cs, gap: head.textOffsetPercent === false ? null : head.textOffset ?? 50,
-      gapUnits: head.textOffsetPercent === false ? head.textOffset : null });
+      gapUnits: head.textOffsetPercent === false ? head.textOffset : null, autoIndent: head.autoIndent !== false });
   };
 
   const visit = (paragraphs, sec, ctr, note) => {
@@ -129,7 +129,13 @@ function numberingPass(doc, env) {
       prefixFor(p, sec, ctr);
       for (const it of p.items) {
         if ('t' in it) continue;
-        if (it.kind === 'footnote') { footnotes += 1; env.labels.set(it.c, String(footnotes)); }
+        if (it.kind === 'newNum') {
+          // 새 번호로 시작: the next number of that kind is `number`
+          const n = (it.number ?? 1) - 1;
+          if (it.numType === 'FOOTNOTE') footnotes = n;
+          else if (it.numType === 'ENDNOTE') endnotes = n;
+          else if (it.numType in objects) objects[it.numType] = n;
+        } else if (it.kind === 'footnote') { footnotes += 1; env.labels.set(it.c, String(footnotes)); }
         else if (it.kind === 'endnote') { endnotes += 1; env.labels.set(it.c, String(endnotes)); }
         else if (it.kind === 'autoNum') {
           let n = it.number || 1;
@@ -373,9 +379,11 @@ function layoutLines(p, width, env, prefix) {
   const ps = env.ps(p.ps);
   const sec = env.tabStop || 8000;
   const atoms = atomsOf(p, env, width);
-  const firstX = ps.left + Math.max(ps.indent, 0);
-  const restX = ps.left + Math.max(-ps.indent, 0);
   const pre = prefixBox(prefix, env);
+  const firstX = ps.left + Math.max(ps.indent, 0);
+  // 자동 내어쓰기 (autoIndent): wrapped lines of a numbered/bulleted paragraph start where the text after the
+  // number/bullet starts on the first line
+  const restX = pre && prefix.autoIndent !== false ? firstX + pre.w : ps.left + Math.max(-ps.indent, 0);
   const fixed = storedLines(p, width, env, ps, atoms, pre, firstX, restX);
   if (fixed) return { lines: fixed, atoms, ps, stored: true };
   const lines = [];
@@ -493,7 +501,7 @@ export function layoutParagraph(p, width, env) {
     if (env.labels.has(it.c)) labels += env.labels.get(it.c) + ',';
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}`;
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
@@ -852,7 +860,7 @@ export function layoutDocument(doc, env) {
     if (page) finishRegion();
     pageNo += 1;
     page = { index: pages.length, si, number: pageNo, width: g.width, height: g.height, g, items: [], notes: [],
-      notesH: 0, header: pickFurniture(headers, pageNo), footer: pickFurniture(footers, pageNo), pageNum };
+      notesH: 0, header: pickFurniture(headers, pageNo), footer: pickFurniture(footers, pageNo), pageNum, hide: null };
     pages.push(page);
     y = g.body.y;
     empty = true;
@@ -907,6 +915,26 @@ export function layoutDocument(doc, env) {
       pageNum = it;
       page.pageNum = it;
     }
+  };
+
+  // 새 번호로 시작 (page numbers restart on the page that holds the control) and 감추기 (what the page leaves out)
+  const pageControls = p => {
+    const ctl = [];
+    for (const it of p.items) if (!('t' in it) && (it.kind === 'newNum' || it.kind === 'pageHiding')) ctl.push(it);
+    return ctl.length ? () => {
+      for (const it of ctl) {
+        if (it.kind === 'newNum') {
+          if (it.numType !== 'PAGE') continue;
+          pageNo = it.number ?? 1;
+          page.number = pageNo;
+          page.header = pickFurniture(headers, pageNo);
+          page.footer = pickFurniture(footers, pageNo);
+        } else if (it.hide) {
+          page.hide = { ...(page.hide || {}) };
+          for (const [k, v] of Object.entries(it.hide)) if (v) page.hide[k] = true;
+        }
+      }
+    } : null;
   };
 
   const noteHeight = (line, L) => {
@@ -1013,6 +1041,7 @@ export function layoutDocument(doc, env) {
       if (!L.stored && !L.objectOnly) dirty = true;
       const paraTop = y;
       const paraPage = page;
+      const applyControls = pageControls(p);
       y += L.before;
       const top = { y, page, x: cx, w: cw, cs: serial };
       for (const b of L.blocks) {
@@ -1022,6 +1051,7 @@ export function layoutDocument(doc, env) {
         lastV = null;
       }
       if (L.objectOnly) {
+        applyControls?.();
         // the empty line stays at the objects' top, on the page where they start
         let at = top;
         if (top.page !== page || top.cs !== serial) {
@@ -1064,6 +1094,7 @@ export function layoutDocument(doc, env) {
           y = anchor + line.vpos;
           lastV = line.vpos;
         }
+        if (li === 0 && !L.objectOnly) applyControls?.();
         page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial });
         addNotes(line);
         y += line.height;
@@ -1125,7 +1156,8 @@ export function layoutDocument(doc, env) {
 export function flatten(page, env) {
   if (page.flat) return page.flat;
   const out = [];
-  const bg = pageBorder(page, env);
+  const hide = page.hide || {};
+  const bg = pageBorder(page, env, hide);
   if (bg) out.push(bg);
   const behind = page.items.filter(e => e.behind);
   const front = page.items.filter(e => !e.behind);
@@ -1134,7 +1166,7 @@ export function flatten(page, env) {
   curSerial = 0;
   const g = page.g;
   for (const [ctrl, box, zone] of [[page.header, g.headerBox, 'header'], [page.footer, g.footerBox, 'footer']]) {
-    if (!ctrl || !ctrl.lists?.[0]) continue;
+    if (!ctrl || !ctrl.lists?.[0] || hide[zone]) continue;
     const lst = ctrl.lists[0];
     const R = placeList(`${ctrl.c}:0`, lst.paragraphs, box.w, env);
     const free = box.h - R.height;
@@ -1155,7 +1187,7 @@ export function flatten(page, env) {
   }
   // page number
   const pn = page.pageNum;
-  if (pn && pn.pos && pn.pos !== 'NONE') {
+  if (pn && pn.pos && pn.pos !== 'NONE' && !hide.pageNum) {
     const side = pn.sideChar ? `${pn.sideChar} ` : '';
     const text = `${side}${pn.prefix || ''}${formatNumber(page.number, pn.format)}${pn.suffix || ''}${pn.sideChar ? ` ${pn.sideChar}` : ''}`;
     const cs = pageNumberShape(env);
@@ -1177,7 +1209,7 @@ export function flatten(page, env) {
 }
 
 // The page border/background that applies to `page` ({k:'pageBorder', fill, border, bf}).
-function pageBorder(page, env) {
+function pageBorder(page, env, hide = {}) {
   const sec = env.doc.sections[page.si];
   const pb = sec?.pageBorder;
   if (!pb) return null;
@@ -1207,6 +1239,10 @@ function pageBorder(page, env) {
     const bottom = entry.footerInside ? g.footerBox.y + g.footerBox.h : g.body.y + g.body.h;
     fill = { x: g.body.x, y: top, w: g.body.w, h: bottom - top };
   } else if (entry.fillArea === 'BORDER') fill = border;
+  // 감추기: no background (fill) and/or no border lines
+  if (hide.fill) bf = { ...bf, fill: null, gradient: null, image: null };
+  if (hide.border) bf = { ...bf, sides: {} };
+  if (hide.fill && hide.border) return null;
   return { k: 'pageBorder', bf, fill, border };
 }
 

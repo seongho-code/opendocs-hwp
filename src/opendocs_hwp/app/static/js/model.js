@@ -389,15 +389,25 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     if ('t' in it) return { t: it.t, cs: it.cs };
     if (dirtyFields && it.kind === 'fieldBegin' && it.dirty === false && dirtyFields.has(it.c)) it = { ...it, dirty: true };
     let out = it;
+    if (it.from && keyOfTmp.has(it.from)) out = { ...it, from: keyOfTmp.get(it.from) };
     if (it.tmp) {
-      out = { ...it };
+      out = { ...out };
       const key = keyOfTmp.get(it.tmp);
       if (key) { out.c = key; delete out.tmp; } else delete out.c;
     }
     if (!it.lists) return out;
     return { ...out, lists: it.lists.map(list) };
   };
-  return { ...doc, sections: doc.sections.map(s => ({ ...s, paragraphs: s.paragraphs.map(para) })) };
+  // A section made in the editor carries a tmp (and its section definition items a `from`); see app/sections.py.
+  const section = s => {
+    const out = { ...s, paragraphs: s.paragraphs.map(para) };
+    if (s.tmp) {
+      const key = s.key || keyOfTmp.get(s.tmp);
+      if (key) { out.key = key; delete out.tmp; } else delete out.key;
+    }
+    return out;
+  };
+  return { ...doc, sections: doc.sections.map(section) };
 }
 
 // -- click-here fields (items of kind "fieldBegin" with fieldType CLICK_HERE carry

@@ -299,3 +299,20 @@ dialog.form .choice label { display: flex; align-items: center; gap: 4px; }
 body { display: flex; flex-direction: column; }
 #workspace { flex: 1 1 auto; min-height: 0; }
 .titlebar, .toolbar, .statusbar { flex: 0 0 auto; }
+
+/* -- page setup, section break, context menu (js/pagesetup.js, js/contextmenu.js) -- */
+dialog.fmt-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 8px; font-size: 12px; }
+dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
+.ctxmenu {
+  position: fixed; z-index: 60; min-width: 210px; padding: 4px; display: flex; flex-direction: column;
+  background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  font-size: 13px;
+}
+.ctxmenu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px; text-align: left; font: inherit;
+  padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); cursor: pointer;
+}
+.ctxmenu button:hover:not(:disabled), .ctxmenu button:focus-visible { background: #e8effd; outline: none; }
+.ctxmenu button:disabled { color: #9aa3b2; cursor: default; }
+.ctxmenu kbd { font: inherit; font-size: 11px; color: var(--muted); }
+.ctxmenu .sep { height: 1px; margin: 4px 2px; background: var(--line); }
