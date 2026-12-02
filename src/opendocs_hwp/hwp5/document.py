@@ -909,6 +909,12 @@ class HwpFile:
     def text(self) -> str:
         return "\n".join(s.text for s in self.sections)
 
+    def to_hwpx(self) -> bytes:
+        """This document as HWPX bytes (see :mod:`.to_hwpx`); raises :class:`HwpError` for unsupported content."""
+        from .to_hwpx import convert
+
+        return convert(self)
+
     @property
     def fields(self) -> HwpFields:
         return HwpFields(self)

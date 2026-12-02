@@ -495,7 +495,6 @@ function openDialog(mode) {
     const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
     $('#fd-name').value = base;
     fmt.value = state.info?.saveFormat || 'hwpx';
-    fmt.querySelector('option[value="hwpx"]').disabled = state.info?.format === 'hwp';
   }
   const start = state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : dialogPath;
   browse(start);

@@ -340,7 +340,7 @@ def validate_hwpx(source: Source) -> list[Issue]:
                 idref = ref.get("idref")
                 if idref not in items:
                     report.error("Contents/content.hpf", f"spine itemref {idref} is not in the manifest")
-                elif idref != "header" and "xml" in media[idref]:
+                elif idref != "header" and not idref.startswith("masterpage") and "xml" in media[idref]:
                     # The spine can also list scripts (Scripts/headerScripts, JavaScript).
                     sections.append(items[idref])
             if not sections:

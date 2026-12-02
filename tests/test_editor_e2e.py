@@ -306,3 +306,28 @@ def test_formatting_toolbar_and_save(server, chrome, tmp_path, hwp):
     p1 = model["sections"][0]["paragraphs"][1]
     assert all(model["charShapes"][i["cs"]]["underline"] == "BOTTOM" for i in p1["items"] if "t" in i)
     assert page.errors() == []
+
+
+def test_save_an_hwp_document_as_hwpx(server, chrome, tmp_path):
+    path = sample(tmp_path / "from.hwp", hwp=True)
+    page = Page(chrome, server, path)
+    page.click(*page.line_point("s0", 0, end=True))
+    page.key("End")
+    chrome.type(" 고침")
+    chrome.js("document.querySelector('#btn-saveas').click(); 1")
+    chrome.wait("document.querySelector('#file-dialog').open && document.querySelector('#fd-list').children.length > 0")
+    # the HWPX choice is offered for an HWP document, too
+    assert chrome.js("!document.querySelector('#fd-format option[value=hwpx]').disabled")
+    chrome.js("""(() => {
+      document.querySelector('#fd-name').value = 'converted';
+      document.querySelector('#fd-format').value = 'hwpx';
+      document.querySelector('#fd-ok').click();
+      return 1;
+    })()""")
+    chrome.wait("!editor.dirty && !document.querySelector('.toast.error')")
+    out = tmp_path / "converted.hwpx"
+    assert out.is_file() and validate_hwpx(out.read_bytes()) == []
+    text = HwpxFile.open(out).text
+    assert "첫 문단 고침" in text and "둘째 문단" in text and "가" in text
+    assert HwpFile.open(path).text.startswith("첫 문단\n")
+    assert page.errors() == []

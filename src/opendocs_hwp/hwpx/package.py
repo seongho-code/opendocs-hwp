@@ -60,10 +60,22 @@ class BinaryItem:
     extension: str  # png | jpg | gif | bmp
     media_type: str
     data: bytes
+    embedded: bool = True  # isEmbeded: 한글 writes 0 for OLE objects
 
     @property
     def path(self) -> str:
         return f"BinData/{self.item_id}.{self.extension}"
+
+
+@dataclass(frozen=True)
+class ExtraPart:
+    """Another part listed in the manifest (a master page, a chart): ``spine`` also lists it in the reading order."""
+
+    item_id: str
+    href: str
+    media_type: str
+    data: bytes
+    spine: bool = False
 
 
 # Already-compressed formats are stored as-is.
@@ -80,6 +92,7 @@ class PackageParts:
     metadata: Metadata = field(default_factory=Metadata)
     app_version: str = "0.1.0"
     binaries: list[BinaryItem] = field(default_factory=list)
+    extra_parts: list[ExtraPart] = field(default_factory=list)
 
 
 def _iso_z(value: datetime) -> str:
@@ -187,6 +200,7 @@ def content_hpf(
     created: datetime,
     modified: datetime,
     binaries: list[BinaryItem] = (),  # type: ignore[assignment]
+    extra_parts: list[ExtraPart] = (),  # type: ignore[assignment]
 ) -> bytes:
     root = Element("opf:package", {**ns.root_namespace_attrs(), "version": "", "unique-identifier": "", "id": ""})
 
@@ -216,11 +230,17 @@ def content_hpf(
     for item in binaries:
         # sic: "isEmbeded" is how 한글 spells it.
         manifest.sub(
-            "opf:item", {"id": item.item_id, "href": item.path, "media-type": item.media_type, "isEmbeded": 1}
+            "opf:item", {"id": item.item_id, "href": item.path, "media-type": item.media_type,
+                         "isEmbeded": 1 if item.embedded else 0}
         )
+    for part in extra_parts:
+        manifest.sub("opf:item", {"id": part.item_id, "href": part.href, "media-type": part.media_type})
 
     spine = root.sub("opf:spine")
     spine.sub("opf:itemref", {"idref": "header", "linear": "yes"})
+    for part in extra_parts:
+        if part.spine:
+            spine.sub("opf:itemref", {"idref": part.item_id, "linear": "yes"})
     for i in range(section_count):
         spine.sub("opf:itemref", {"idref": f"section{i}", "linear": "yes"})
     return to_xml_bytes(root)
@@ -254,9 +274,11 @@ def build_package(parts: PackageParts) -> bytes:
         ("Preview/PrvText.txt", preview_text(parts.preview_lines), zipfile.ZIP_DEFLATED),
         ("settings.xml", settings_xml(), zipfile.ZIP_DEFLATED),
         ("META-INF/container.rdf", container_rdf(n), zipfile.ZIP_DEFLATED),
-        ("Contents/content.hpf", content_hpf(n, meta, created, modified, parts.binaries), zipfile.ZIP_DEFLATED),
+        ("Contents/content.hpf", content_hpf(n, meta, created, modified, parts.binaries, parts.extra_parts),
+         zipfile.ZIP_DEFLATED),
         ("META-INF/container.xml", container_xml(), zipfile.ZIP_DEFLATED),
         ("META-INF/manifest.xml", manifest_xml(), zipfile.ZIP_DEFLATED),
+        *((part.href, part.data, zipfile.ZIP_DEFLATED) for part in parts.extra_parts),
         *(
             (
                 item.path,
