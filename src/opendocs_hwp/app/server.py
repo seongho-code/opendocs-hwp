@@ -10,7 +10,8 @@ API (JSON):
     POST /api/new         {}                          → document
     GET  /api/doc/<id>                                → document
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
-    GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes
+    POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
+    GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes (also uploaded ones, by their id)
     POST /api/fs          {"path"?}                   → directory listing (folders, .hwp, .hwpx)
 
 A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
@@ -40,6 +41,7 @@ from ..hwpx.validate import validate_hwpx
 from .common import EditError
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
+from .pictures import MAX_IMAGE_BYTES
 
 STATIC = Path(__file__).with_name("static")
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -284,7 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0:
             self._refuse(HTTPStatus.BAD_REQUEST, "bad Content-Length")
             return
-        if length > MAX_BODY:
+        is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/bin")
+        if length > (MAX_IMAGE_BYTES if is_upload else MAX_BODY):
             self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
             return
         self._raw = self.rfile.read(length) if length else b""
@@ -342,6 +345,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("model is required")
                 path = body.get("path")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+            elif method == "POST" and rest == ["bin"]:
+                with doc.lock:
+                    try:
+                        up = doc.adapter.uploads.add(self._raw)
+                    except EditError as exc:
+                        raise ApiError(str(exc)) from None
+                self._json({"id": up.id, "format": up.format, "width": up.width_px, "height": up.height_px})
             elif method == "GET" and len(rest) == 2 and rest[0] == "bin":
                 with doc.lock:
                     try:

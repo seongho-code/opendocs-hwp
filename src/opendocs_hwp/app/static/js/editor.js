@@ -5,6 +5,7 @@ import * as M from './model.js';
 import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
+import { installPictures } from './pictures.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -254,7 +255,7 @@ export class Editor {
       byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect${r.cell ? ' class="cell"' : ''} x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
     }
     this.pageEls.forEach((el, i) => {
-      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + (byPage.get(i) || '');
+      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + (byPage.get(i) || '') + this.pictureHandles(i);
       const overlay = el.lastElementChild;
       if (overlay.dataset.html !== html) {
         overlay.innerHTML = html;
@@ -961,6 +962,11 @@ export class Editor {
 
   onPaste(e) {
     e.preventDefault();
+    const image = [...(e.clipboardData.files || [])].find(f => f.type.startsWith('image/'));
+    if (image && !e.clipboardData.getData(MIME) && !e.clipboardData.getData('text/plain') && this.onPasteImage) {
+      this.onPasteImage(image);
+      return;
+    }
     const raw = e.clipboardData.getData(MIME);
     if (raw) {
       try {
@@ -1016,6 +1022,7 @@ export class Editor {
     const pos = this.hit(e.clientX, e.clientY);
     e.preventDefault();
     this.focus();
+    if (this.pictureMouseDown(e)) return;
     if (!pos) return;
     if (e.detail === 2) {
       this.selectWord(pos);
@@ -1201,3 +1208,4 @@ export class Editor {
 }
 
 installTableEditing(Editor);
+installPictures(Editor);

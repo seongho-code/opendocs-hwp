@@ -1,0 +1,92 @@
+"""Pictures in the editor: uploaded image data, checks for new picture items,
+and the size change of a known picture (shared by the HWPX and HWP 5.0 adapters).
+
+Upload protocol (see server.py): ``POST /api/doc/<id>/bin`` with the raw image
+bytes returns ``{"id": "u1", "format": "png", "width": px, "height": px}``. The
+adapter keeps the bytes until the session ends and serves them under the same
+bin route, so a picture item ``{"src": "u1", ...}`` can be drawn before saving.
+A new picture item (new-control protocol, see common.py)::
+
+    {"tmp", "cs", "kind": "picture", "src": "<upload id>", "inline": true,
+     "width", "height" (HWPUNIT), "zOrder": 0, "pos": {...}, "outMargin": [0, 0, 0, 0]}
+
+Only pictures treated as a character (``inline``) can be made. The original
+image size (``imgDim``) comes from the upload (pixels at 96 dpi, 75 HWPUNIT each).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..hwpx.picture import HWPUNIT_PER_PIXEL_96DPI, MEDIA_TYPES, image_info
+from .common import EditError
+
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_UPLOADS_BYTES = 256 * 1024 * 1024  # all uploads of one document together
+MAX_PIC_SIZE = 0xFFFFFF  # HWPUNIT (about 6 m)
+
+
+@dataclass(frozen=True)
+class Upload:
+    id: str
+    data: bytes
+    format: str  # png | jpg | gif | bmp
+    width_px: int
+    height_px: int
+
+    @property
+    def media_type(self) -> str:
+        return MEDIA_TYPES[self.format]
+
+    @property
+    def native(self) -> tuple[int, int]:
+        return (max(1, self.width_px * HWPUNIT_PER_PIXEL_96DPI), max(1, self.height_px * HWPUNIT_PER_PIXEL_96DPI))
+
+
+class UploadStore:
+    def __init__(self) -> None:
+        self.items: dict[str, Upload] = {}
+        self.total = 0
+
+    def add(self, data: bytes) -> Upload:
+        if not data:
+            raise EditError("the image is empty")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise EditError("the image is larger than 20 MB")
+        if self.total + len(data) > MAX_UPLOADS_BYTES:
+            raise EditError("too many images uploaded in this session")
+        try:
+            info = image_info(data)
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        if not (0 < info.width_px <= 65535 and 0 < info.height_px <= 65535):
+            raise EditError("the image size is out of range")
+        up = Upload(f"u{len(self.items) + 1}", bytes(data), info.format, info.width_px, info.height_px)
+        self.items[up.id] = up
+        self.total += len(data)
+        return up
+
+    def get(self, key: str) -> Upload | None:
+        return self.items.get(key)
+
+
+def _size_ok(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_PIC_SIZE
+
+
+def check_new_picture(it: dict, uploads: UploadStore) -> tuple[Upload, int, int]:
+    """The upload behind a new picture item and its size, or EditError."""
+    up = uploads.get(it.get("src")) if isinstance(it.get("src"), str) else None
+    if up is None:
+        raise EditError(f"the picture refers to an image that was not uploaded: {it.get('src')!r}")
+    if it.get("inline") is not True:
+        raise EditError("only pictures treated as a character can be created")
+    if not (_size_ok(it.get("width")) and _size_ok(it.get("height"))):
+        raise EditError("bad picture size")
+    return up, it["width"], it["height"]
+
+
+def check_resize(it: dict) -> tuple[int, int]:
+    if not (_size_ok(it.get("width")) and _size_ok(it.get("height"))):
+        raise EditError("bad picture size")
+    return it["width"], it["height"]

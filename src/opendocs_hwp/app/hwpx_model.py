@@ -16,10 +16,12 @@ import secrets
 from ..hwpx import namespaces as ns
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
+from ..hwpx.picture import PictureNode
 from .common import (
     BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_table, check_unique_keys, line_list,
     merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells, table_struct,
 )
+from .pictures import UploadStore, check_new_picture, check_resize
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -181,6 +183,9 @@ class HwpxAdapter:
         self.markers: set[str] = set()
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
+        self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
+        self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
 
     # -- header --
 
@@ -324,6 +329,7 @@ class HwpxAdapter:
     def export(self) -> dict:
         self.baseline = {}
         self.table_base = {}
+        self.pic_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
@@ -476,6 +482,7 @@ class HwpxAdapter:
         elif kind == "picture":
             img = el.find(HC + "img")
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
+            self.pic_base[key] = (item["width"], item["height"])
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
@@ -619,6 +626,9 @@ class HwpxAdapter:
     # -- binaries --
 
     def binary(self, key: str) -> tuple[bytes, str]:
+        up = self.uploads.get(key)
+        if up is not None:
+            return up.data, up.media_type
         for item in self.file.package.manifest():
             if item.id == key and item.href in self.file.package:
                 return self.file.package.read(item.href), item.media_type or "application/octet-stream"
@@ -887,6 +897,8 @@ class HwpxAdapter:
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(it)
                 changed = True
+            if it.get("kind") == "picture" and it["c"] in self.pic_base:
+                changed |= self._resize_picture(it)
             for lst in it.get("lists", ()):
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
@@ -993,6 +1005,8 @@ class HwpxAdapter:
         """The element for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it)
+        if it.get("kind") == "picture":
+            return self._build_picture(it)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     def _build_table(self, it: dict) -> ET.Element:
@@ -1011,6 +1025,51 @@ class HwpxAdapter:
         self._fill_table(tbl, it, cells)
         self.created[str(it["tmp"])] = self.reg.key(tbl)
         return tbl
+
+    # -- pictures --
+
+    def _build_picture(self, it: dict) -> ET.Element:
+        up, width, height = check_new_picture(it, self.uploads)
+        item_id = self.upload_items.get(up.id)
+        if item_id is None:
+            item_id = self.upload_items[up.id] = self.file._add_binary(up.data, up.format, up.media_type)
+        native_w, native_h = up.native
+        pic = _to_et(PictureNode(item_id, width, height, native_w, native_h).to_element(self.file._context()))
+        key = self.reg.key(pic)
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (width, height)
+        return pic
+
+    def _resize_picture(self, it: dict) -> bool:
+        """A known picture whose size changed: size fields only (sz, curSz, rotation centre, scale matrix)."""
+        width, height = check_resize(it)
+        old_w, old_h = self.pic_base[it["c"]]
+        if (width, height) == (old_w, old_h):
+            return False
+        pic = self.reg.get(it["c"])
+        if not isinstance(pic, ET.Element) or pic.tag != HP + "pic":
+            raise EditError(f"{it['c']} is not a picture")
+        kw, kh = (width / old_w, height / old_h) if old_w and old_h else (1.0, 1.0)
+        sz = pic.find(HP + "sz")
+        if sz is not None:
+            sz.set("width", str(width))
+            sz.set("height", str(height))
+        cur = pic.find(HP + "curSz")  # the size before rotation: scaled by the same factors as the object
+        cw, ch = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
+        if cur is not None:
+            cw, ch = (round(cw * kw), round(ch * kh)) if cw and ch else (width, height)
+            cur.set("width", str(cw))
+            cur.set("height", str(ch))
+        rot = pic.find(HP + "rotationInfo")
+        if rot is not None:
+            rot.set("centerX", str(cw // 2))
+            rot.set("centerY", str(ch // 2))
+        scale = pic.find(f"{HP}renderingInfo/{HC}scaMatrix")
+        if scale is not None:
+            for key, k in (("e1", kw), ("e5", kh)):
+                scale.set(key, f"{float(scale.get(key, 1)) * k:.6f}")
+        self.pic_base[it["c"]] = (width, height)
+        return True
 
     def _rebuild(self, p: ET.Element, pj: dict) -> None:
         for name, ids in (("ps", self.para_ids), ("st", self.style_ids)):
