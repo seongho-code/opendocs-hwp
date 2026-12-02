@@ -130,6 +130,26 @@
     <button id="tb-border-off" title="셀 테두리 없애기"><svg viewBox="0 0 20 20"><path d="M4 4h12v12H4z" stroke-dasharray="1.5 2.5" /></svg><span>테두리 없음</span></button>
   </div>
 </nav>
+<nav class="toolbar tablebar" aria-label="표 도구 모음 2">
+  <div class="group" aria-label="표 속성과 크기">
+    <button id="tb-props" title="표/셀 속성 (셀 블록에서 P)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M8 8v8 M11 11h4 M11 13.5h3" /></svg><span>표/셀 속성</span></button>
+    <button id="tb-equal-w" title="셀 너비를 같게 (셀 블록에서 W)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z M7.5 5v10 M12.5 5v10 M5 10h.01 M10 10h.01 M15 10h.01" /></svg><span>너비 같게</span></button>
+    <button id="tb-equal-h" title="셀 높이를 같게 (셀 블록에서 H)"><svg viewBox="0 0 20 20"><path d="M5 3h10v14H5z M5 7.5h10 M5 12.5h10" /></svg><span>높이 같게</span></button>
+    <button id="tb-grid" title="줄/칸 개수 정하기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M3 12h14 M8 4v12 M12 4v12 M17 2v4" /></svg><span>줄/칸 수</span></button>
+  </div>
+  <div class="group" aria-label="표 나누기와 계산">
+    <button id="tb-split-table" title="표 나누기 (Ctrl+N, A)"><svg viewBox="0 0 20 20"><path d="M3 3h14v5H3z M3 12h14v5H3z M1 10h18" /></svg><span>표 나누기</span></button>
+    <button id="tb-join-table" title="표 붙이기 (Ctrl+N, Z)"><svg viewBox="0 0 20 20"><path d="M3 3h14v5H3z M3 9h14v8H3z M10 6v6" /></svg><span>표 붙이기</span></button>
+    <button id="tb-sum" title="블록 합계 (셀 블록에서 Ctrl+Shift+S)"><svg viewBox="0 0 20 20"><path d="M15 4H6l5 6-5 6h9" /></svg><span>합계</span></button>
+    <button id="tb-avg" title="블록 평균 (셀 블록에서 Ctrl+Shift+A)"><svg viewBox="0 0 20 20"><path d="M4 14l3-8 3 8 M5 11.5h4 M13 8h4 M13 12h4" /></svg><span>평균</span></button>
+    <button id="tb-prod" title="블록 곱 (셀 블록에서 Ctrl+Shift+P)"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg><span>곱</span></button>
+    <button id="tb-sort" title="블록 정렬"><svg viewBox="0 0 20 20"><path d="M6 3v14 M3 14l3 3 3-3 M14 17V3 M11 6l3-3 3 3" /></svg><span>정렬</span></button>
+  </div>
+  <div class="group" aria-label="표와 글 바꾸기">
+    <button id="tb-to-table" title="문자열을 표로 (글을 블록으로 지정한 뒤)"><svg viewBox="0 0 20 20"><path d="M2 5h6 M2 10h6 M2 15h6 M11 4h7v12h-7z M11 10h7 M14.5 4v12" /></svg><span>글→표</span></button>
+    <button id="tb-to-text" title="표를 문자열로"><svg viewBox="0 0 20 20"><path d="M2 4h7v12H2z M2 10h7 M5.5 4v12 M12 5h6 M12 10h6 M12 15h6" /></svg><span>표→글</span></button>
+  </div>
+</nav>
 <nav class="toolbar furniturebar" aria-label="쪽 도구 모음">
   <div class="group">
     <label class="inline-label" title="머리말/꼬리말이 적용될 쪽">쪽 종류

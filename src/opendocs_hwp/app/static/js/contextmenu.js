@@ -64,6 +64,23 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('merge', '셀 합치기', () => editor.mergeCells(), { enabled: ts.canMerge });
     add('split', '셀 나누기…', () => editor.onDialog('split'), { enabled: ts.canSplit });
     add('table-del', '표 지우기', () => editor.removeTable());
+    sep();
+    const told = r => { if (r !== true && r) toast(r, 'error'); };
+    add('table-props', '표/셀 속성…', () => editor.openTableProps(), { key: 'P' });
+    add('equal-w', '셀 너비를 같게', () => editor.equalizeWidths(), { enabled: ts.block, key: 'W' });
+    add('equal-h', '셀 높이를 같게', () => editor.equalizeHeights(), { enabled: ts.block, key: 'H' });
+    add('table-grid', '줄/칸 개수 정하기…', () => editor.openGridDialog());
+    add('table-split', '표 나누기', () => told(editor.splitTable()), { key: 'Ctrl+N, A' });
+    add('table-join', '표 붙이기', () => told(editor.joinTable()), { key: 'Ctrl+N, Z' });
+    add('calc-sum', '블록 합계', () => told(editor.calcBlock('sum')), { enabled: ts.block, key: `${MOD}Shift+S` });
+    add('calc-avg', '블록 평균', () => told(editor.calcBlock('avg')), { enabled: ts.block, key: `${MOD}Shift+A` });
+    add('calc-prod', '블록 곱', () => told(editor.calcBlock('prod')), { enabled: ts.block, key: `${MOD}Shift+P` });
+    add('table-sort', '정렬…', () => editor.openSortDialog(), { enabled: ts.block });
+    add('table-to-text', '표를 문자열로…', () => editor.openConvertDialog(false));
+  }
+  if (!ts.inTable && sel) {
+    sep();
+    add('text-to-table', '문자열을 표로…', () => editor.openConvertDialog(true));
   }
 
   const object = editor.selectedPicture?.() || editor.selectedObject?.();

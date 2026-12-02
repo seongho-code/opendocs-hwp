@@ -99,6 +99,8 @@ function renderCell(e, ctx) {
   s += border(sd.bottom, e.x, e.y + e.h, e.x + e.w, e.y + e.h);
   s += border(sd.left, e.x, e.y, e.x, e.y + e.h);
   s += border(sd.right, e.x + e.w, e.y, e.x + e.w, e.y + e.h);
+  if (bf.diag?.slash) s += border(sd.diagonal, e.x, e.y + e.h, e.x + e.w, e.y); // 대각선 /
+  if (bf.diag?.backSlash) s += border(sd.diagonal, e.x, e.y, e.x + e.w, e.y + e.h); // 대각선 \
   const none = ['top', 'bottom', 'left', 'right'].every(k => !sd[k] || sd[k].type === 'NONE');
   if (none) s += `<rect class="guide" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#d0d0d0" stroke-width="8" stroke-dasharray="30 30"/>`;
   return s;
