@@ -298,7 +298,7 @@ Ctrl+N N/E)입니다.
   는 새 컨트롤 규약으로 만들고 지웁니다. HWPX는 `hp:newNum`/`hp:pageHiding`, HWP5는 `nwno`/`pghd` CTRL_HEADER(감추기 비트 0x01~0x20) [스펙, 시험 파일 `basic_새번호지정.hwp`,
   `basic_페이지숨김.hwp`의 구조와 같음]. 조판은 컨트롤이 있는 문단의 첫 줄에서 적용합니다: PAGE이면 그 쪽부터 쪽 번호를 다시 세고(머리말/꼬리말 짝/홀 선택도 다시),
   감추기는 그 쪽만 머리말·꼬리말·쪽 번호·테두리/배경을 그리지 않습니다. 각주/미주/그림/표/수식 번호도 `numberingPass`가 따릅니다.
-  한계: HWPX→.hwp 변환의 `newNum`/`pageHiding`은 `hwp5/writer.py` 쪽 작업에 달려 있어 해당 시험은 xfail입니다.
+  HWPX→.hwp 변환에서는 `hwp5/writer.py`가 `newNum`/`pageHiding`을 씁니다.
 - 내어쓰기: 번호/글머리표가 있는 문단의 둘째 줄부터는 `autoIndent`가 켜져 있으면 첫 줄 번호 뒤 글자 위치에 맞춰(`firstX + 번호 폭`) 시작하고, 꺼져 있으면
   `left + max(-indent, 0)`. [추정] 한글의 정확한 규칙은 확인하지 못했습니다: 시험 파일에 줄이 넘어가는 번호 문단이 없습니다.
 - 오른쪽 단추 메뉴(`contextmenu.js`): 잘라내기/복사하기/붙이기(시스템 클립보드 + `editor.localClip`에 리치 조각 보관), 글자/문단 모양, 표 안이면 줄·칸 추가/삭제·셀 합치기/나누기·표 지우기,
