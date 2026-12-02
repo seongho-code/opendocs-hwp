@@ -15,11 +15,11 @@ import secrets
 
 from ..hwpx import namespaces as ns
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
-from ..hwpx.header import Bullet, Font, Numbering, ParaHead
+from ..hwpx.header import Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
-    field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
+    field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
     table_struct,
 )
 from .pictures import UploadStore, check_new_picture, check_resize
@@ -30,6 +30,7 @@ from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import marks
+from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
 from .. import ole as OLE
@@ -362,26 +363,37 @@ class HwpxAdapter:
             out[_int(bf.get("id"))] = entry
         return out
 
+    @staticmethod
+    def _head_fields(head: ET.Element | None) -> dict:
+        """The fields every paragraph head (number level or bullet) has: see app/numbering.py."""
+        g = head.get if head is not None else (lambda k, d=None: d)
+        return {"align": g("align", "LEFT") if g("align", "LEFT") in ("LEFT", "CENTER", "RIGHT") else "LEFT",
+                "textOffset": _int(g("textOffset"), 50), "textOffsetPercent": g("textOffsetType", "PERCENT") == "PERCENT",
+                "autoIndent": g("autoIndent", "1") != "0", "widthAdjust": _int(g("widthAdjust")),
+                "useInstWidth": g("useInstWidth", "1") != "0",
+                "charShape": None if g("charPrIDRef") in (None, "4294967295") else _int(g("charPrIDRef"))}
+
     def numberings(self) -> dict[int, dict]:
         out = {}
         for num in self._ref("numberings"):
             levels = []
             for head in num.findall(HH + "paraHead"):
                 levels.append({"level": _int(head.get("level"), len(levels) + 1), "start": _int(head.get("start"), 1),
-                               "align": head.get("align", "LEFT"), "numFormat": head.get("numFormat", "DIGIT"),
-                               "format": head.text or "", "textOffset": _int(head.get("textOffset"), 50),
-                               "textOffsetPercent": head.get("textOffsetType", "PERCENT") == "PERCENT",
-                               "autoIndent": head.get("autoIndent", "1") != "0",
-                               "widthAdjust": _int(head.get("widthAdjust")),
-                               "charShape": None if head.get("charPrIDRef") in (None, "4294967295")
-                               else _int(head.get("charPrIDRef"))})
+                               "numFormat": head.get("numFormat", "DIGIT"), "format": head.text or "",
+                               **self._head_fields(head)})
             levels.sort(key=lambda h: h["level"])
             out[_int(num.get("id"))] = {"id": _int(num.get("id")), "start": _int(num.get("start"), 1),
                                          "levels": levels}
         return out
 
     def bullets(self) -> dict[int, dict]:
-        return {_int(b.get("id")): {"id": _int(b.get("id")), "char": b.get("char", "●")} for b in self._ref("bullets")}
+        out = {}
+        for b in self._ref("bullets"):
+            img = b.find(HC + "img")
+            src = img.get("binaryItemIDRef") if img is not None and b.get("useImage") == "1" else None
+            out[_int(b.get("id"))] = {"id": _int(b.get("id")), "char": b.get("char", "●"), "checkedChar": b.get("checkedChar", ""),
+                                      "src": src, **self._head_fields(b.find(HH + "paraHead"))}
+        return out
 
     def styles(self) -> list[dict]:
         out = []
@@ -998,15 +1010,95 @@ class HwpxAdapter:
 
     # -- new bullets and numberings --
 
+    @staticmethod
+    def _set_head(el: ET.Element, h: dict) -> None:
+        """Write the head fields of ``h`` (app/numbering.py) onto a ``hh:paraHead``."""
+        el.set("align", h["align"])
+        el.set("useInstWidth", "1" if h["useInstWidth"] else "0")
+        el.set("autoIndent", "1" if h["autoIndent"] else "0")
+        el.set("widthAdjust", str(h["widthAdjust"]))
+        el.set("textOffsetType", "PERCENT" if h["textOffsetPercent"] else "HWPUNIT")
+        el.set("textOffset", str(h["textOffset"]))
+        el.set("charPrIDRef", "4294967295" if h["charShape"] is None else str(h["charShape"]))
+
+    def _stored_sources(self, entries: Any) -> Any:
+        """The bullets with the pictures stored by an earlier save named as the package names them (the client keeps
+        the upload id it was given)."""
+        if not isinstance(entries, dict):
+            return entries
+        return {k: ({**e, "src": self.upload_items[e["src"]]} if isinstance(e, dict) and e.get("src") in self.upload_items else e)
+                for k, e in entries.items()}
+
+    def _bullet_image(self, src: str) -> str:
+        """The manifest id of the image of a picture bullet: an upload is stored, anything else must be an image the
+        package already has."""
+        up = self.uploads.get(src)
+        if up is not None:
+            item = self.upload_items.get(up.id)
+            if item is None:
+                item = self.upload_items[up.id] = self.file._add_binary(up.data, up.format, up.media_type)
+            return item
+        for item in self.file.package.manifest():
+            if item.id == src and item.href in self.file.package and (item.media_type or "").startswith("image/"):
+                return src
+        raise EditError(f"the picture bullet refers to an image the document does not have: {src!r}")
+
+    def _write_bullet(self, el: ET.Element, d: dict) -> None:
+        el.set("char", d["char"])
+        if d["checkedChar"]:
+            el.set("checkedChar", d["checkedChar"])
+        elif "checkedChar" in el.attrib:
+            del el.attrib["checkedChar"]
+        img = el.find(HC + "img")
+        if d["src"]:
+            el.set("useImage", "1")
+            ref = self._bullet_image(d["src"])
+            if img is None:
+                img = ET.Element(HC + "img", {"binaryItemIDRef": ref, "bright": "0", "contrast": "0", "effect": "REAL_PIC", "alpha": "0"})
+                el.insert(0, img)
+            else:
+                img.set("binaryItemIDRef", ref)
+        else:
+            el.set("useImage", "0")
+            if img is not None:
+                el.remove(img)
+        head = el.find(HH + "paraHead")
+        if head is None:
+            head = ET.SubElement(el, HH + "paraHead", {"level": "0", "numFormat": "DIGIT", "checkable": "0"})
+        self._set_head(head, d)
+
+    def _edit_numbering(self, el: ET.Element, d: dict) -> None:
+        el.set("start", str(d["start"]))
+        heads = {_int(h.get("level"), k + 1): h for k, h in enumerate(el.findall(HH + "paraHead"))}
+        for h in d["levels"]:
+            head = heads[h["level"]]
+            head.set("start", str(h["start"]))
+            head.set("numFormat", h["numFormat"])
+            head.text = h["format"] or None
+            self._set_head(head, h)
+
     def _add_definitions(self, model: dict) -> None:
         header = self.file._header()
         ref = header.ref_list
         ids = {}
+        # character shapes the saved document will have (a number or bullet may point at a new one)
+        box = ref.find(HH + "charProperties")
+        chars = max(len(box.findall(HH + "charPr")) if box is not None else 0, len(model.get("charShapes") or []))
+        current = {"numbering": self.numberings(), "bullet": self.bullets()}
         for kind, tag, child in (("numbering", "numberings", "numbering"), ("bullet", "bullets", "bullet")):
             container = ref.find(HH + tag)
             items = container.findall(HH + child) if container is not None else []
             have = {_int(el.get("id")) for el in items}
-            added = new_definitions(model.get(tag), max(have, default=0), kind)
+            edited, added = NUM.plan(self._stored_sources(model.get(tag)), current[kind], kind, chars)
+            for el in items:
+                d = edited.get(_int(el.get("id")))
+                if d is None:
+                    continue
+                if kind == "bullet":
+                    self._write_bullet(el, d)
+                else:
+                    self._edit_numbering(el, d)
+                header._dirty()
             if added and container is None:
                 container = ET.Element(HH + tag, {"itemCnt": "0"})
                 # refList order: ... tabProperties, numberings, bullets, paraProperties ...
@@ -1015,14 +1107,16 @@ class HwpxAdapter:
                 ref.insert(index, container)
             for d in added:
                 if kind == "bullet":
-                    el = Bullet(char=d["char"]).to_element(d["id"])
+                    el = ET.Element(HH + "bullet", {"id": str(d["id"]), "char": d["char"], "useImage": "0"})
+                    ET.SubElement(el, HH + "paraHead", {"level": "0", "numFormat": "DIGIT", "checkable": "0"})
+                    self._write_bullet(el, d)
                 else:
                     heads = tuple(ParaHead(h["level"], h["numFormat"], h["format"] or None, start=h["start"],
-                                           align=h["align"], text_offset_type="PERCENT" if h["textOffsetPercent"] else "HWPUNIT",
-                                           text_offset=h["textOffset"], checkable=h["numFormat"].startswith("CIRCLED"))
-                                  for h in d["levels"])
-                    el = Numbering(start=d["start"], heads=heads).to_element(d["id"])
-                container.append(_to_et(el))
+                                           checkable=h["numFormat"].startswith("CIRCLED")) for h in d["levels"])
+                    el = _to_et(Numbering(start=d["start"], heads=heads).to_element(d["id"]))
+                    for head, h in zip(el.findall(HH + "paraHead"), d["levels"]):
+                        self._set_head(head, h)
+                container.append(el)
                 have.add(d["id"])
             if added:
                 container.set("itemCnt", str(len(container.findall(HH + child))))

@@ -427,7 +427,18 @@ class DocInfoWriter:
         data = self._para_head(bullet.find(HH + "paraHead"))
         char = bullet.get("char", "●")[:1] or "●"
         check = bullet.get("checkedChar", "")[:1]
-        data += struct.pack("<H", ord(char) & 0xFFFF) + struct.pack("<i", 0) + b"\x00" * 5
+        image = bullet.find(HC + "img") if bullet.get("useImage") == "1" else None
+        index = 0
+        if image is not None:  # 그림 글머리표: BinItem number (1-based, the order of BIN_DATA)
+            ids = {bid: k + 1 for k, (bid, _) in enumerate(self.bin_items)}
+            ref = image.get("binaryItemIDRef")
+            if ref not in ids:
+                raise R.HwpError(f"picture bullet refers to {ref!r}, which the package does not list")
+            index = ids[ref]
+        data += struct.pack("<H", ord(char) & 0xFFFF) + struct.pack("<i", index)
+        # image info: contrast, brightness, effect, BinItem id [스펙 표 42: 대비, 밝기, 효과, ID]
+        data += struct.pack("<bbBH", _int(image.get("contrast")) if image is not None else 0,
+                            _int(image.get("bright")) if image is not None else 0, 0, index)
         return data + struct.pack("<H", ord(check) & 0xFFFF if check else 0)
 
     def _para_shape(self, pp: ET.Element) -> bytes:

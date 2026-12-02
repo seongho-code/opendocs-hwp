@@ -6,6 +6,7 @@
 // MENUS and in a ribbon group (cmd-layout.js). Nothing else needs the HTML.
 
 import * as Lists from './lists.js';
+import { defineNumberingCommands } from './numdlg.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { openTabDialog } from './tabdlg.js';
 import { printDocument } from './print.js';
@@ -135,7 +136,7 @@ export function defineBuiltins(registry, app) {
     { id: 'format.leveldown', el: 'fmt-level-down', label: '한 수준 감소', menuLabel: '수준 감소', shortcut: 'Mod+NumPad−', run: ({ editor }) => Lists.shiftLevel(editor, -1),
       enabled: ctx => heading(ctx).type !== 'NONE' && heading(ctx).level > 0 },
     { id: 'format.levelup', el: 'fmt-level-up', label: '한 수준 증가', menuLabel: '수준 증가', shortcut: 'Mod+NumPad＋', run: ({ editor }) => Lists.shiftLevel(editor, 1),
-      enabled: ctx => heading(ctx).type !== 'NONE' && heading(ctx).level < Lists.MAX_LEVEL },
+      enabled: ctx => heading(ctx).type !== 'NONE' && heading(ctx).level < Lists.maxLevel(ctx.editor.doc, heading(ctx), ctx.editor.sel.focus.list) },
     { id: 'format.object', el: 'sb-props', label: '개체 속성', menuLabel: '개체 속성…', tip: '개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)', shortcut: 'Alt+Enter' },
     { id: 'format.select', el: 'sb-select', label: '개체 선택', tip: '개체 선택 (끌어서 상자 안의 개체를 모두 고르기. Shift+누르기로도 여러 개 선택)' },
     { id: 'format.group', el: 'sb-group', label: '묶기', menuLabel: '개체 묶기', shortcut: 'G' },
@@ -209,6 +210,8 @@ export function defineBuiltins(registry, app) {
     { id: 'security.password', noRibbon: true, label: '문서 암호 설정', menuLabel: '문서 암호 설정…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
     { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
   ]);
+
+  defineNumberingCommands(registry, app);
 
   // buttons whose module keeps aria-pressed itself
   for (const id of ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon', 'insert.curve',

@@ -147,7 +147,14 @@ function renderLine(e, env, page, ctx) {
   let s = '';
   if (line.prefix) {
     const shape = env.cs(line.prefix.cs);
-    s += `<text x="${r1(ox + line.x0)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(line.prefix.text)}</text>`;
+    const px = ox + line.x0 + (line.prefix.dx || 0);
+    if (line.prefix.image) {
+      // a picture bullet: the image as high as the character, resting on the baseline
+      const size = line.prefix.tw;
+      s += `<image href="${esc(ctx.binUrl(line.prefix.image))}" x="${r1(px)}" y="${r1(baseline - size * 0.85)}" width="${r1(size)}" height="${r1(size)}" preserveAspectRatio="xMidYMid meet" class="bullet-img"/>`;
+    } else {
+      s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(line.prefix.text)}</text>`;
+    }
   }
   const boxes = line.boxes;
   s += renderCharBorders(boxes, ox, baseline, env, ctx);
