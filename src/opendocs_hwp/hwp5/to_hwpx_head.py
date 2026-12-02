@@ -387,7 +387,7 @@ class Head:
         fmt_name = NUM_FORMATS[fmt] if fmt < len(NUM_FORMATS) else "DIGIT"
         attrs = {"start": start, "level": level, "align": ["LEFT", "CENTER", "RIGHT"][min(attr & 3, 2)],
                  "useInstWidth": attr >> 2 & 1, "autoIndent": attr >> 3 & 1, "widthAdjust": width_adjust,
-                 "textOffsetType": "VALUE" if attr >> 4 & 1 else "PERCENT", "textOffset": text_offset,
+                 "textOffsetType": "HWPUNIT" if attr >> 4 & 1 else "PERCENT", "textOffset": text_offset,
                  "numFormat": fmt_name, "charPrIDRef": char_pr,
                  "checkable": 1 if fmt_name.startswith("CIRCLED") else 0}  # [추정] no attribute bit for it was found
         return Element("hh:paraHead", attrs), fmt_name
@@ -420,11 +420,14 @@ class Head:
         head.attrs["start"] = None
         ch = rd.u16()
         image = rd.i32() if rd.left() >= 4 else 0
-        if image:
-            raise R.HwpError("picture bullets cannot be converted yet")
         check = struct.unpack_from("<H", data, len(data) - 2)[0] if len(data) >= 24 else 0
-        attrs = {"id": k, "char": chr(ch) if ch else "", "checkedChar": char_of(check) or None, "useImage": 0}
-        return Element("hh:bullet", attrs, [head])
+        attrs = {"id": k, "char": chr(ch) if ch else "", "checkedChar": char_of(check) or None, "useImage": 1 if image else 0}
+        children = [head]
+        if image:  # 그림 글머리표: image info is contrast, brightness, effect, BinItem id
+            contrast, bright, _effect, bin_id = struct.unpack_from("<bbBH", data, 18) if len(data) >= 23 else (0, 0, 0, image)
+            children.insert(0, Element("hc:img", {"binaryItemIDRef": self.bin_ref(bin_id or image), "bright": bright,
+                                                  "contrast": contrast, "effect": "REAL_PIC", "alpha": 0}))
+        return Element("hh:bullet", attrs, children)
 
     def _para_pr(self, k: int, data: bytes) -> Element:
         d = data

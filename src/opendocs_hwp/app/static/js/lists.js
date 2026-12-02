@@ -31,20 +31,37 @@ const NONE = { type: 'NONE', id: 0, level: 0 };
 const headingOf = shape => shape.heading || NONE;
 const isList = h => h.type === 'NUMBER' || h.type === 'BULLET';
 
-function levelsOf(preset) {
+export function levelsOf(preset) {
   return [preset.first, ...CASCADE].map(([numFormat, format], k) => ({
     level: k + 1, start: 1, align: 'LEFT', numFormat, format, textOffset: 50, textOffsetPercent: true, charShape: null,
+    autoIndent: true, widthAdjust: 0, useInstWidth: true,
   }));
+}
+
+// A new numbering made of `levels` (see app/numbering.py); its id.
+export function addNumbering(doc, levels, start = 1) {
+  if (!doc.numberings) doc.numberings = {};
+  const id = nextId(doc.numberings);
+  doc.numberings[id] = { id, start, levels };
+  return id;
 }
 
 const nextId = table => Object.keys(table || {}).reduce((m, k) => Math.max(m, Number(k)), 0) + 1;
 
-// The id of a bullet showing `char`; adds the definition when the document has none.
-export function bulletId(doc, char) {
+// Fields of a bullet definition (see app/numbering.py) and their defaults.
+export const BULLET_DEFAULTS = { checkedChar: '', src: null, align: 'LEFT', textOffset: 50, textOffsetPercent: true, autoIndent: true,
+  widthAdjust: 0, useInstWidth: false, charShape: null };
+const BULLET_FIELDS = ['char', ...Object.keys(BULLET_DEFAULTS)];
+const sameBullet = (a, b) => BULLET_FIELDS.every(k => (a[k] ?? BULLET_DEFAULTS[k]) === (b[k] ?? BULLET_DEFAULTS[k]));
+
+// The id of a bullet equal to `def` ({char, ...fields}, or just the character); adds the definition when the
+// document has none. A plain character matches a bullet that only shows that character.
+export function bulletId(doc, def) {
   if (!doc.bullets) doc.bullets = {};
-  for (const [id, b] of Object.entries(doc.bullets)) if (b.char === char) return Number(id);
+  const want = typeof def === 'string' ? { char: def } : def;
+  for (const [id, b] of Object.entries(doc.bullets)) if (sameBullet(b, want)) return Number(id);
   const id = nextId(doc.bullets);
-  doc.bullets[id] = { id, char };
+  doc.bullets[id] = { ...BULLET_DEFAULTS, ...want, id };
   return id;
 }
 
@@ -88,7 +105,7 @@ export function stateOf(editor) {
 
 const last = { char: '●', preset: NUMBER_PRESETS[0] };
 
-function applyList(editor, type, id) {
+export function applyList(editor, type, id) {
   editor.formatParas(shape => {
     const old = headingOf(shape);
     const level = isList(old) || old.type === 'OUTLINE' ? Math.min(old.level, MAX_LEVEL) : 0;
@@ -122,13 +139,84 @@ export function toggleNumber(editor, preset = null) {
   applyList(editor, 'NUMBER', numberingId(doc, last.preset, above.type === 'NUMBER' ? above.id : 0));
 }
 
+// ------------------------------------------------------------------ 개요 --
+//
+// 개요 N paragraphs: the paragraph shape of the 개요 N style carries heading {OUTLINE, id 0, level N-1}; the numbers come
+// from the numbering the section names (`sections[k].outline`, edited by the 개요 번호 모양 dialog, numdlg.js).
+// Applying a level applies the 개요 N style (paragraph and character shape, as 한글 does) when the document has it,
+// else only the heading is set. 한 수준 증가/감소 of an outline paragraph moves to the next style the same way.
+
+const OUTLINE_NAME = /^(?:개요|Outline)\s*(\d+)$/i;
+export const MAX_OUTLINE = 9;
+
+// The 개요 `n` (1..10) style of the document whose shape really is an outline of that level, or null.
+export function outlineStyle(doc, n) {
+  for (const st of doc.styles || []) {
+    if (st.deleted || st.type !== 'PARA') continue;
+    const m = OUTLINE_NAME.exec(st.name || '') || OUTLINE_NAME.exec(st.engName || '');
+    const h = m && Number(m[1]) === n ? doc.paraShapes[st.paraShape]?.heading : null;
+    if (h && h.type === 'OUTLINE' && h.level === n - 1) return st;
+  }
+  return null;
+}
+
+// The deepest level (0-based) a paragraph of heading `h` in list `list` can have.
+export function maxLevel(doc, h, list) {
+  if (!h || h.type !== 'OUTLINE') return MAX_LEVEL;
+  const sec = M.indexOf(doc).lists.get(list)?.sec ?? 0;
+  const num = doc.numberings?.[doc.sections[sec]?.outline];
+  return Math.max(MAX_LEVEL, Math.min(MAX_OUTLINE, (num?.levels.length ?? 7) - 1));
+}
+
+// `p` with style `st` applied the way Editor.applyStyle does for one paragraph.
+function styled(doc, p, st) {
+  const csOk = doc.charShapes[st.charShape] && !doc.charShapes[st.charShape].gap;
+  const items = csOk ? p.items.map(it => (M.zeroWidth(it) ? it : { ...it, cs: st.charShape })) : p.items;
+  return { ...p, st: st.id, ps: doc.paraShapes[st.paraShape] ? st.paraShape : p.ps, items: M.mergeItems(items), ecs: csOk ? st.charShape : p.ecs };
+}
+
+// Change every selected paragraph with fn(paragraph, doc) → paragraph, as one edit.
+function mapSelected(editor, fn) {
+  let doc = editor.doc;
+  for (const { s, e } of editor.formatTargets()) {
+    const paras = M.paragraphsOf(doc, s.list).slice();
+    let changed = false;
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const next = fn(paras[pi], doc, s.list);
+      if (next !== paras[pi]) { paras[pi] = next; changed = true; }
+    }
+    if (changed) doc = M.withList(doc, s.list, paras);
+  }
+  if (doc !== editor.doc) editor.commitKeepBlock(doc);
+}
+
+function outlinePara(editor, p, doc, n) {
+  const st = outlineStyle(doc, n);
+  if (st) return styled(doc, p, st);
+  const shape = editor.env.ps(p.ps);
+  return { ...p, ps: editor.derive(doc.paraShapes, p.ps, headingChanges(shape, { type: 'OUTLINE', id: 0, level: n - 1 })) };
+}
+
+// Make the selected paragraphs 개요 `n` (1..10); n = 0 takes the outline off (the first style, 바탕글).
+export function applyOutline(editor, n) {
+  mapSelected(editor, (p, doc) => {
+    if (n > 0) return outlinePara(editor, p, doc, n);
+    const shape = editor.env.ps(p.ps);
+    if (headingOf(shape).type !== 'OUTLINE') return p;
+    const base = (doc.styles || []).find(st => st.id === 0 && !st.deleted);
+    return base ? styled(doc, p, base) : { ...p, ps: editor.derive(doc.paraShapes, p.ps, headingChanges(shape, NONE)) };
+  });
+}
+
 // 한 수준 증가/감소 for the bullet, number and outline paragraphs among the selected.
 export function shiftLevel(editor, delta) {
-  editor.formatParas(shape => {
+  mapSelected(editor, (p, doc, list) => {
+    const shape = editor.env.ps(p.ps);
     const old = headingOf(shape);
-    if (old.type === 'NONE') return null;
-    const level = Math.max(0, Math.min(MAX_LEVEL, old.level + delta));
-    if (level === old.level) return null;
-    return headingChanges(shape, { ...old, level });
+    if (old.type === 'NONE') return p;
+    const level = Math.max(0, Math.min(maxLevel(doc, old, list), old.level + delta));
+    if (level === old.level) return p;
+    if (old.type === 'OUTLINE') return outlinePara(editor, p, doc, level + 1);
+    return { ...p, ps: editor.derive(doc.paraShapes, p.ps, headingChanges(shape, { ...old, level })) };
   });
 }

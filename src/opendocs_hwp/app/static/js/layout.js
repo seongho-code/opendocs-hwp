@@ -106,6 +106,18 @@ function idOf(o) {
   return objectIds.get(o);
 }
 
+// The prefix (number or bullet shown before a paragraph's text) of a definition's head: {text, cs, gap, gapUnits,
+// autoIndent, align, widthAdjust, image}. A picture bullet (`src`) draws the image as wide as the character is high;
+// a checkable bullet (`checkedChar`) shows `text` as given (the editor swaps the definition to check it, see
+// numdlg.js). `sig` makes layouts of equal prefixes share a cache entry.
+function headBox(head, text, cs) {
+  const percent = head.textOffsetPercent !== false;
+  const out = { text, cs: head.charShape ?? cs, gap: percent ? head.textOffset ?? 50 : null, gapUnits: percent ? null : head.textOffset,
+    autoIndent: head.autoIndent !== false, align: head.align || 'LEFT', widthAdjust: head.widthAdjust || 0, image: head.src || null };
+  out.sig = `${out.image || out.text}/${out.cs}/${out.autoIndent ? 'h' : ''}/${out.gap}/${out.gapUnits}/${out.align}/${out.widthAdjust}`;
+  return out;
+}
+
 function numberingPass(doc, env) {
   const counters = new Map();
   let footnotes = 0;
@@ -120,7 +132,7 @@ function numberingPass(doc, env) {
     const cs = firstText ? firstText.cs : p.ecs;
     if (h.type === 'BULLET') {
       const b = doc.bullets[h.id];
-      if (b) env.prefixes.set(p, { text: b.char, cs, gap: 50, autoIndent: true });
+      if (b) env.prefixes.set(p, headBox(b, b.char, cs));
       return;
     }
     const id = h.type === 'OUTLINE' ? sec.outline : h.id;
@@ -139,8 +151,7 @@ function numberingPass(doc, env) {
       return formatNumber(c[lv] ?? lh.start ?? 1, lh.numFormat);
     });
     if (!text) return;
-    env.prefixes.set(p, { text, cs: head.charShape ?? cs, gap: head.textOffsetPercent === false ? null : head.textOffset ?? 50,
-      gapUnits: head.textOffsetPercent === false ? head.textOffset : null, autoIndent: head.autoIndent !== false });
+    env.prefixes.set(p, headBox(head, text, cs));
   };
 
   const visit = (paragraphs, sec, ctr, note) => {
@@ -346,12 +357,16 @@ function lineMetrics(boxes, p, env, ps) {
   return { ascent, descent, text, height: Math.max(height, 1) };
 }
 
+// [추정] The number area is as wide as the number plus 너비 조정 (widthAdjust); the number is aligned inside it
+// (정렬) and the text starts a gap (본문과의 간격) after the area.
 function prefixBox(prefix, env) {
   if (!prefix) return null;
   const shape = env.cs(prefix.cs);
-  const w = textWidth(prefix.text, shape);
+  const w = prefix.image ? drawSize(shape, 0) : textWidth(prefix.text, shape);
   const gap = prefix.gapUnits ?? shape.size * (prefix.gap ?? 50) / 100;
-  return { text: prefix.text, cs: prefix.cs, w: w + gap, tw: w, size: shape.size };
+  const area = Math.max(0, w + (prefix.widthAdjust || 0));
+  const dx = prefix.align === 'RIGHT' ? area - w : prefix.align === 'CENTER' ? (area - w) / 2 : 0;
+  return { text: prefix.text, cs: prefix.cs, w: area + gap, tw: w, size: shape.size, dx: Math.max(dx, 0), image: prefix.image };
 }
 
 // Lines from the stored line segments of an unedited paragraph, or null when they do not
@@ -659,7 +674,7 @@ export function layoutParagraph(p, width, env, obs = null) {
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
   const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${obsKey}`;
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${obsKey}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
@@ -1027,7 +1042,7 @@ const sameShell = (a, b) => {
 const samePrefixes = (a, b) => {
   for (const [p, v] of b) {
     const o = a.get(p);
-    if (o !== undefined && (o.text !== v.text || o.cs !== v.cs || o.gap !== v.gap || o.gapUnits !== v.gapUnits || o.autoIndent !== v.autoIndent)) return false;
+    if (o !== undefined && (o.sig !== v.sig || o.text !== v.text)) return false;
   }
   return true;
 };

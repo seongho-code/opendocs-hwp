@@ -23,6 +23,9 @@ export const MENUS = [
     'format.bigger', 'format.smaller', '-',
     { label: '정렬', items: ['format.justify', 'format.left', 'format.center', 'format.right', 'format.distribute'] },
     'format.bullet', 'format.number', 'format.leveldown', 'format.levelup', '-',
+    'format.numdlg', 'format.outlinedlg', 'format.bulletdlg', 'format.check',
+    { label: '개요 수준', items: ['format.outline.1', 'format.outline.2', 'format.outline.3', 'format.outline.4', 'format.outline.5',
+      'format.outline.6', 'format.outline.7', '-', 'format.outline.0'] }, '-',
     'format.noshade', '-',
     { label: '개체', items: ['format.object', 'format.select', 'format.group', 'format.ungroup', '-',
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
@@ -74,6 +77,7 @@ export const RIBBON_TABS = [
   { id: 'format', label: '서식', groups: [
     { label: '모양', items: ['format.char', 'format.para', 'format.tabs', 'format.style'] },
     { label: '쪽 꾸미기', items: ['page.border'] },
+    { label: '번호·글머리표', items: ['format.numdlg', 'format.outlinedlg', 'format.bulletdlg'] },
   ] },
   { id: 'page', label: '쪽', groups: [
     { label: '쪽 모양', items: ['page.setup', 'page.border', 'page.hide'] },

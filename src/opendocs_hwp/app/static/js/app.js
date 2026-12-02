@@ -17,6 +17,7 @@ import { setupRuler } from './ruler.js';
 
 import { registry } from './commands.js';
 import { defineBuiltins } from './cmd-defs.js';
+import { setupNumberingUi } from './numdlg.js';
 import { buildRibbon } from './ribbon.js';
 import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
@@ -78,7 +79,7 @@ window.printApi = { preparePrint: () => preparePrint(editor), cleanupPrint };
 // for their buttons by id (js/commands.js, cmd-defs.js, cmd-layout.js, ribbon.js, menubar.js).
 registry.init({
   editor, finder, toast: m => toast(m),
-  ruler: () => ruler, autosave: () => autosaveUi,
+  ruler: () => ruler, autosave: () => autosaveUi, numbering: () => numberingUi,
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
 defineBuiltins(registry, registry.app);
@@ -205,6 +206,16 @@ function popup(anchor, build) {
 }
 document.addEventListener('mousedown', e => { if (menu && !menu.contains(e.target) && !e.target.closest('.narrow')) closeMenu(); });
 
+// the last entries of the bullet/number menus: the dialogs (js/numdlg.js)
+function customEntry(label, act, run) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.dataset.act = act;
+  b.className = 'menu-custom';
+  b.addEventListener('click', () => { closeMenu(); run(); });
+  return b;
+}
+
 $('#fmt-bullet-menu').addEventListener('click', e => popup(e.currentTarget, m => {
   const grid = document.createElement('div');
   grid.className = 'chars';
@@ -220,6 +231,7 @@ $('#fmt-bullet-menu').addEventListener('click', e => popup(e.currentTarget, m =>
     grid.append(b);
   }
   m.append(grid);
+  m.append(customEntry('글머리표 모양…', 'bulletdlg', () => numberingUi.openBullet()));
 }));
 $('#fmt-number-menu').addEventListener('click', e => popup(e.currentTarget, m => {
   const list = document.createElement('div');
@@ -235,6 +247,8 @@ $('#fmt-number-menu').addEventListener('click', e => popup(e.currentTarget, m =>
     list.append(b);
   });
   m.append(list);
+  m.append(customEntry('문단 번호 모양…', 'numdlg', () => numberingUi.openNumbering({ outline: false })));
+  m.append(customEntry('개요 번호 모양…', 'outlinedlg', () => numberingUi.openNumbering({ outline: true })));
 }));
 const ruler = setupRuler(editor, $('#ruler'));
 window.ruler = ruler;
@@ -609,6 +623,7 @@ async function uploadImage(blob) {
 }
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
+const numberingUi = setupNumberingUi({ editor, upload: uploadImage, toast });
 setupObjectUi(editor, { toast });
 setupDraw3Ui(editor, { toast });
 setupEquationUi(editor);

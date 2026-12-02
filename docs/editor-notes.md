@@ -878,3 +878,37 @@ Alt를 혼자 눌렀다 떼거나 F10(Shift/Ctrl 없이)이면 메뉴 막대로 
 - 줄이 늘어나 뒤 쪽이 전부 밀리는 편집(Enter 등)은 끝까지 다시 조판하고 쪽 기록을 다시 만든다. 열기는 모든 쪽을 한 번 `flatten`한다(1000쪽 0.5 s).
 - 서버 HWP 내보내기/검증은 문단마다 `_Tok` 객체를 만든다(1000쪽 0.9 s + 1.3 s).
 - 저장 때 모델 전체를 JSON으로 보낸다(1000쪽 6 MB).
+
+## 문단 번호·개요 번호·글머리표 모양 (사용자 정의, 그림·확인용 글머리표, 개요 수준)
+
+`app/numbering.py`(검사·비교), 각 어댑터의 `_add_definitions`, `js/numdlg.js`(대화상자·명령·클릭), `js/lists.js`(개요 적용·수준 이동). [스펙] = 공개 스펙, [관찰] = 샘플, [추정] = 확인하지 못한 가정.
+
+### 모델
+* `numberings[id] = {id, start, levels: [{level, start, align, numFormat, format, textOffset, textOffsetPercent, autoIndent, widthAdjust, useInstWidth, charShape}]}` (1~10수준),
+  `bullets[id] = {id, char, checkedChar, src, align, textOffset, textOffsetPercent, autoIndent, widthAdjust, useInstWidth, charShape}`. 빠진 칸은 새 정의면 기본값, 고치는 정의면 현재 값.
+* 새 id는 문서의 다음 번호부터 이어서(append-only). **이미 있는 id는 고칠 수 있다**: 저장할 때 문서에서 지금 값을 다시 읽어 비교하고 달라진 정의만 제자리에서 다시 쓴다(안 바뀐 파일은 바이트가 그대로).
+  한글처럼 정의는 그것을 가리키는 모든 문단이 공유하므로 **고치면 쓰는 문단이 모두 따라간다**(대화상자는 "이 번호 모양 고치기 (쓰는 문단 N개 모두 바뀜)"와 "새 번호 모양으로 만들어 적용"을 고르게 한다). 수준 수는 늘릴 수 없다.
+* HWPX: `hh:paraHead`의 `align/useInstWidth/autoIndent/widthAdjust/textOffsetType(PERCENT|HWPUNIT [추정])/textOffset/charPrIDRef`. HWP5: 문단 머리 12바이트(표 39·40: 비트0-1 정렬, 2 번호 너비, 3 자동 내어쓰기, 4 간격 종류, 5-8 번호 형식)를 제자리에서 고친다. HWP5 번호 형식은 4비트라 `DECAGON_CIRCLE_HANJA`는 거절한다.
+* 거절: 정렬/형식 이름, 범위 밖 값(간격 0~32767, 너비 조정 ±32767, 시작 0~65535), 서식 40자 초과, 없는 글자 모양, 한 글자가 아닌 글머리표, 없는 그림, 수준 수 증가.
+
+### 그림 글머리표 [스펙 표 42 + 관찰]
+BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는 BinItem 번호), 그림 정보 5(대비, 밝기, 효과, BinItem id u16), 체크 문자 2. HWPX는 `hh:bullet useImage="1"` 안에 `hc:img binaryItemIDRef` [추정: paraHead 앞]. 올린 그림(`u1`)은 그림 넣기와 같은 길로 BinData에 저장되고, 저장 뒤에도 클라이언트가 `u1`을 들고 있어도 다시 저장하면 아무것도 바뀌지 않는다. 두 형식 변환(HWPX↔HWP)에서 그림·확인용 글머리표를 보존한다(예전의 "picture bullets cannot be converted"는 없어졌다).
+
+### 확인용 글머리표 [추정]
+`checkedChar`가 있는 글머리표. 문단별 "체크됨" 비트는 HWP5에서 찾지 못해서, 글머리표(☐)를 누르면 `char`와 `checkedChar`를 맞바꾼 쌍둥이 정의(☑)로 바꾼다. `char`가 체크 글리프(☑☒✔✓✅■…)이면 체크된 것으로 본다. 한글이 저장한 HWPX의 `paraPr checked`는 읽지 않는다.
+
+### 개요
+구역 `outline` 번호 정의가 개요 번호다. 개요 번호 모양 대화상자는 그것을 고친다(개요 문단이 모두 따라감). 개요 N 적용은 `개요 N` 스타일(문단·글자 모양)을 적용하고, 스타일이 없으면 heading만 정한다. 한 수준 증가/감소도 다음 개요 스타일로 옮긴다(개요 8~10은 번호 정의에 수준이 있을 때까지, HWP5 5.1 이전 레코드는 7수준).
+단축키 [추정, 한글 기본 스타일 단축키]: Ctrl+1 바탕글, Ctrl+2 본문, Ctrl+3~9 개요 1~7. 메뉴 서식 > 개요 수준. 명령 `format.numdlg/outlinedlg/bulletdlg/check/outline.N`.
+
+### 조판
+번호 영역 너비 = 번호 너비 + 너비 조정, 번호는 영역 안에서 정렬(왼쪽/가운데/오른쪽), 본문은 영역 + 간격 뒤에 시작 [추정]. 번호/기호 글자 모양(크기·색·굵게)을 따르고, 그림 글머리표는 글자 크기의 정사각형으로 기준선 위에 그린다.
+
+### 한계
+* 문단의 NUMBER/BULLET 수준은 1~7(OUTLINE만 더 깊이). 확인 상태는 쌍둥이 정의 방식이라 문단별 상태가 따로 저장되지 않는다.
+* 번호 형식 `^N`(마침표 붙는 경로)은 다루지 않는다(`^n`만). 그림 글머리표의 밝기·대비·효과는 편집하지 않는다.
+* 구역에 개요 번호 정의가 없으면 개요 번호 모양 대화상자는 열리지 않는다.
+* 한글 뷰어에서의 모양(번호 영역 폭, 그림 크기, 확인용 글머리표)은 확인하지 못했다.
+
+### 시험
+`tests/test_editor_numbering.py`(서버, 두 형식: 새/고친 정의, 바이트 동일, 그림·확인용 글머리표, 거절 값, HWP5 레코드, 변환), `tests/test_editor_numbering_e2e.py`(대화상자, 미리 보기, 적용, 고치면 문단이 따라감과 되돌리기, 개요 단축키·수준, 클릭으로 체크, 그림 올리기).

@@ -12,7 +12,7 @@ import copy
 import difflib
 import secrets
 import struct
-from typing import Iterable
+from typing import Any, Iterable
 
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
@@ -24,6 +24,7 @@ from . import sections as secs
 from . import columns as COLS
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from . import marks
+from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
 from .. import ole as OLE
@@ -43,7 +44,7 @@ from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
     EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
-    color_hex, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
+    color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
     shallow, table_cells, table_struct,
 )
 
@@ -133,6 +134,59 @@ def _wstr(data: bytes, pos: int) -> tuple[str, int]:
     (n,) = struct.unpack_from("<H", data, pos)
     pos += 2
     return data[pos: pos + 2 * n].decode("utf-16-le", "replace"), pos + 2 * n
+
+
+def parse_numbering(d: bytes) -> dict:
+    """A NUMBERING record split into its parts (spec 표 38): ``heads`` (per level the raw 12-byte head, the format
+    string and the start number), the numbering's ``start``, whether the per-level start numbers are there
+    (``has_starts``, 5.0.2.5+; ``ext_starts`` for levels 8-10, 5.1.0.0+) and the bytes after what is known (``tail``).
+    A truncated record gives the levels that could be read."""
+    heads: list[dict] = []
+    out = {"heads": heads, "start": 1, "has_starts": False, "ext_starts": False, "tail": b""}
+    pos = 0
+    try:
+        for _ in range(7):
+            raw = d[pos: pos + 12]
+            if len(raw) < 12:
+                raise struct.error("short head")
+            text, nxt = _wstr(d, pos + 12)
+            heads.append({"raw": raw, "format": text, "start": 1})
+            pos = nxt
+        (out["start"],) = struct.unpack_from("<H", d, pos)
+        pos += 2
+        if pos + 28 <= len(d):
+            for lv in range(7):
+                heads[lv]["start"] = struct.unpack_from("<I", d, pos + 4 * lv)[0]
+            pos += 28
+            out["has_starts"] = True
+        for _ in range(7, 10):
+            if pos + 14 > len(d):
+                break
+            raw = d[pos: pos + 12]
+            text, nxt = _wstr(d, pos + 12)
+            heads.append({"raw": raw, "format": text, "start": 1})
+            pos = nxt
+        if len(heads) > 7 and pos + 4 * (len(heads) - 7) <= len(d):
+            for lv in range(7, len(heads)):
+                heads[lv]["start"] = struct.unpack_from("<I", d, pos)[0]
+                pos += 4
+            out["ext_starts"] = True
+    except struct.error:
+        pass
+    out["tail"] = d[pos:]
+    return out
+
+
+def _utf16(text: str) -> bytes:
+    data = text.encode("utf-16-le")
+    return struct.pack("<H", len(data) // 2) + data
+
+
+def _head_raw(h: dict, numbering: bool, old: bytes | None = None) -> bytes:
+    """The 12-byte paragraph head (표 39) of the head fields ``h``; bits ``h`` does not own are kept from ``old``."""
+    attr = struct.unpack_from("<I", old)[0] if old else 0
+    return struct.pack("<IhhI", NUM.head_attr(h, numbering, attr), h["widthAdjust"], h["textOffset"],
+                       0xFFFFFFFF if h["charShape"] is None else h["charShape"])
 
 
 FIELD_DIRTY = 1 << 15  # field attribute bit 15: the field's content was modified
@@ -323,49 +377,35 @@ class DocInfo:
         return {"align": ["LEFT", "CENTER", "RIGHT"][min(attr & 3, 2)],
                 "numFormat": NUM_FORMATS[fmt] if fmt < len(NUM_FORMATS) else "DIGIT",
                 "textOffset": text_offset, "textOffsetPercent": not attr >> 4 & 1,
-                "autoIndent": bool(attr >> 3 & 1), "widthAdjust": width_adjust,
+                "autoIndent": bool(attr >> 3 & 1), "widthAdjust": width_adjust, "useInstWidth": bool(attr >> 2 & 1),
                 "charShape": None if char_shape == 0xFFFFFFFF else char_shape}, pos + 12
 
     def numberings(self) -> dict[int, dict]:
         out = {}
         for k, r in enumerate(self.by_tag.get(R.TAG_NUMBERING, []), start=1):
-            d = r.data
+            parsed = parse_numbering(r.data)
             levels = []
-            pos = 0
-            try:
-                for lv in range(7):
-                    head, pos = self._para_head(d, pos)
-                    head["format"], pos = _wstr(d, pos)
-                    head["level"], head["start"] = lv + 1, 1
-                    levels.append(head)
-                (start,) = struct.unpack_from("<H", d, pos)
-                pos += 2
-                if pos + 28 <= len(d):
-                    for lv in range(7):
-                        levels[lv]["start"] = struct.unpack_from("<I", d, pos + 4 * lv)[0]
-                    pos += 28
-                for lv in range(7, 10):
-                    if pos + 14 > len(d):
-                        break
-                    head, pos = self._para_head(d, pos)
-                    head["format"], pos = _wstr(d, pos)
-                    head["level"], head["start"] = lv + 1, 1
-                    levels.append(head)
-                for lv in range(7, len(levels)):
-                    if pos + 4 <= len(d):
-                        levels[lv]["start"] = struct.unpack_from("<I", d, pos)[0]
-                        pos += 4
-            except struct.error:
-                start = 1
-            out[k] = {"id": k, "start": start, "levels": levels}
+            for lv, h in enumerate(parsed["heads"]):
+                head, _ = self._para_head(h["raw"], 0)
+                levels.append({**head, "format": h["format"], "level": lv + 1, "start": h["start"]})
+            out[k] = {"id": k, "start": parsed["start"], "levels": levels}
         return out
 
     def bullets(self) -> dict[int, dict]:
         out = {}
         for k, r in enumerate(self.by_tag.get(R.TAG_BULLET, []), start=1):
             d = r.data
+            head, _ = self._para_head(d, 0) if len(d) >= 12 else ({"align": "LEFT", "numFormat": "DIGIT", "textOffset": 50,
+                                                                    "textOffsetPercent": True, "autoIndent": True,
+                                                                    "widthAdjust": 0, "useInstWidth": False, "charShape": None}, 12)
+            head.pop("numFormat", None)
             char = chr(struct.unpack_from("<H", d, 12)[0]) if len(d) >= 14 else "●"
-            out[k] = {"id": k, "char": char}
+            image = struct.unpack_from("<i", d, 14)[0] if len(d) >= 18 else 0
+            src = None
+            if image:  # picture bullet: the image info (brightness, contrast, effect, BinItem id) follows
+                src = str(struct.unpack_from("<H", d, 21)[0] if len(d) >= 23 else image)
+            check = chr(struct.unpack_from("<H", d, len(d) - 2)[0]) if len(d) >= 24 and struct.unpack_from("<H", d, len(d) - 2)[0] else ""
+            out[k] = {"id": k, "char": char, "checkedChar": check, "src": src, **head}
         return out
 
     def styles(self) -> list[dict]:
@@ -1296,50 +1336,103 @@ class Hwp5Adapter:
         self._bump_mapping(1 + lang)
         return len(names)
 
-    # -- new bullets and numberings --
+    # -- new and edited bullets and numberings (app/numbering.py) --
 
     @staticmethod
-    def _head_bytes(h: dict | None, bullet: bool = False) -> bytes:
-        if h is None:
-            return struct.pack("<IhhI", 0x0C, 0, 50, 0xFFFFFFFF)
-        attr = ALIGN3.index(h["align"]) | (0 if bullet else 4) | 8
-        attr |= (0 if h["textOffsetPercent"] else 1) << 4
-        attr |= NUM_FORMATS.index(h["numFormat"]) << 5
-        return struct.pack("<IhhI", attr, 0, h["textOffset"], 0xFFFFFFFF)
-
-    @staticmethod
-    def _utf16(text: str) -> bytes:
-        data = text.encode("utf-16-le")
-        return struct.pack("<H", len(data) // 2) + data
-
-    def _numbering_bytes(self, d: dict) -> bytes:
+    def _numbering_bytes(d: dict) -> bytes:
         heads = {h["level"]: h for h in d["levels"]}
-        data = b""
-        for lv in range(1, 8):
+        plain = struct.pack("<IhhI", 0x0C, 0, 50, 0xFFFFFFFF)  # a level the definition does not have
+
+        def head(lv: int) -> bytes:
             h = heads.get(lv)
-            data += self._head_bytes(h) + self._utf16(h["format"] if h else "")
+            return (_head_raw(h, True) + _utf16(h["format"])) if h else plain + _utf16("")
+
+        data = b"".join(head(lv) for lv in range(1, 8))
         data += struct.pack("<H", d["start"])
         data += b"".join(struct.pack("<I", heads[lv]["start"] if lv in heads else 1) for lv in range(1, 8))
-        for lv in range(8, 11):  # 5.1.0.0 and later
-            h = heads.get(lv)
-            data += self._head_bytes(h) + self._utf16(h["format"] if h else "")
+        data += b"".join(head(lv) for lv in range(8, 11))  # 5.1.0.0 and later
         return data + b"".join(struct.pack("<I", heads[lv]["start"] if lv in heads else 1) for lv in range(8, 11))
 
-    def _bullet_bytes(self, d: dict) -> bytes:
-        head = {"align": "LEFT", "textOffsetPercent": True, "numFormat": "DIGIT", "textOffset": 50}
-        return (self._head_bytes(head, bullet=True) + struct.pack("<H", ord(d["char"])) + struct.pack("<i", 0)
-                + b"\x00" * 5 + struct.pack("<H", 0))
+    @staticmethod
+    def _edit_numbering(data: bytes, d: dict) -> bytes:
+        """The NUMBERING record ``data`` with the levels and the start number of ``d``; the layout stays."""
+        parsed = parse_numbering(data)
+        heads = parsed["heads"]
+        if len(heads) != len(d["levels"]):
+            raise EditError("this numbering record does not have the levels the model has")
+        for h, lv in zip(heads, d["levels"]):
+            h["raw"] = _head_raw(lv, True, h["raw"])
+            h["format"] = lv["format"]
+            h["start"] = lv["start"]
+        out = b"".join(h["raw"] + _utf16(h["format"]) for h in heads[:7])
+        out += struct.pack("<H", d["start"])
+        if parsed["has_starts"]:
+            out += b"".join(struct.pack("<I", h["start"]) for h in heads[:7])
+        out += b"".join(h["raw"] + _utf16(h["format"]) for h in heads[7:])
+        if parsed["ext_starts"]:
+            out += b"".join(struct.pack("<I", h["start"]) for h in heads[7:])
+        return out + parsed["tail"]
+
+    def _bullet_bytes(self, d: dict, old: bytes | None = None) -> bytes:
+        """A BULLET record (표 42, as 한글 writes it: 25 bytes): head, character, picture flag, image info
+        (contrast, brightness, effect, BinItem id) and the checked character. ``old``: the record to edit."""
+        data = bytearray(old if old is not None else b"\x00" * 25)
+        if len(data) < 25:
+            data += b"\x00" * (25 - len(data))
+        data[0:12] = _head_raw(d, False, bytes(data[0:12]) if old is not None else None)
+        struct.pack_into("<H", data, 12, ord(d["char"]))
+        if d["src"]:
+            index = self._bullet_image(d["src"])
+            struct.pack_into("<i", data, 14, index)
+            struct.pack_into("<bbBH", data, 18, 0, 0, 0, index)
+        else:
+            struct.pack_into("<i", data, 14, 0)
+            data[18:23] = b"\x00" * 5
+        struct.pack_into("<H", data, len(data) - 2, ord(d["checkedChar"]) if d["checkedChar"] else 0)
+        return bytes(data)
+
+    def _stored_sources(self, entries: Any) -> Any:
+        """The bullets with the pictures stored by an earlier save named by their BinItem id (the client keeps the
+        upload id it was given)."""
+        if not isinstance(entries, dict):
+            return entries
+        return {k: ({**e, "src": str(self.upload_bins[e["src"]])} if isinstance(e, dict) and e.get("src") in self.upload_bins else e)
+                for k, e in entries.items()}
+
+    def _bullet_image(self, src: str) -> int:
+        """The BinItem id written into a picture bullet: an upload is stored in the file, anything else must be an
+        image the file already has (its id as the pictures of this model show it)."""
+        up = self.uploads.get(src)
+        if up is not None:
+            return self._add_binary(up)
+        try:
+            self.binary(src)
+            return int(src)
+        except (KeyError, ValueError):
+            raise EditError(f"the picture bullet refers to an image the document does not have: {src!r}") from None
 
     def _add_definitions(self, model: dict) -> None:
         recs = self.file.docinfo
         before = {R.TAG_NUMBERING: (R.TAG_TAB_DEF, R.TAG_CHAR_SHAPE, R.TAG_BORDER_FILL),
                   R.TAG_BULLET: (R.TAG_NUMBERING, R.TAG_TAB_DEF, R.TAG_CHAR_SHAPE, R.TAG_BORDER_FILL)}
         counts = {}
+        info = DocInfo(recs)
+        current = {"numbering": info.numberings(), "bullet": info.bullets()}
+        chars = max(sum(1 for r in recs if r.tag == R.TAG_CHAR_SHAPE), len(model.get("charShapes") or []))
         for kind, key, tag, slot in (("numbering", "numberings", R.TAG_NUMBERING, 11),
                                      ("bullet", "bullets", R.TAG_BULLET, 12)):
             count = sum(1 for r in recs if r.tag == tag)
-            added = new_definitions(model.get(key), count, kind)
+            edited, added = NUM.plan(self._stored_sources(model.get(key)), current[kind], kind, chars, hwp_formats=True)
+            for i, d in edited.items():
+                rec = [r for r in recs if r.tag == tag][i - 1]
+                data = self._edit_numbering(rec.data, d) if kind == "numbering" else self._bullet_bytes(d, rec.data)
+                # (a picture bullet may have added a BIN_DATA record: find the position only now)
+                where = [k for k, r in enumerate(recs) if r.tag == tag][i - 1]
+                recs[where] = R.Record(tag, rec.level, data)
+                self.file.mark_dirty("DocInfo")
             for d in added:
+                # (a picture bullet adds a BIN_DATA record: make the bytes first, then find the place)
+                data = self._numbering_bytes(d) if kind == "numbering" else self._bullet_bytes(d)
                 level = next((r.level for r in recs if r.tag == tag), 1)
                 last = max((i for i, r in enumerate(recs) if r.tag == tag), default=None)
                 for earlier in before[tag]:
@@ -1348,7 +1441,6 @@ class Hwp5Adapter:
                     last = max((i for i, r in enumerate(recs) if r.tag == earlier), default=None)
                 if last is None:
                     raise EditError("this document's DocInfo has no place for a new numbering or bullet")
-                data = self._numbering_bytes(d) if kind == "numbering" else self._bullet_bytes(d)
                 recs.insert(last + 1, R.Record(tag, level, data))
                 self._bump_mapping(slot)
                 self.file.mark_dirty("DocInfo")
