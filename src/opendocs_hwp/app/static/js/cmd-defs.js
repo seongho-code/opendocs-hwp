@@ -45,7 +45,7 @@ export function defineBuiltins(registry, app) {
     { id: 'file.open', el: 'btn-open', label: '열기', menuLabel: '열기…', shortcut: 'Mod+O', run: () => app.openDialog('open'), keepFocus: true },
     { id: 'file.save', el: 'btn-save', label: '저장', menuLabel: '저장하기', shortcut: 'Mod+S', run: () => app.save(), keepFocus: true },
     { id: 'file.saveas', el: 'btn-saveas', label: '다른 이름으로', menuLabel: '다른 이름으로 저장하기…', tip: '다른 이름으로 저장', shortcut: 'Mod+Shift+S', run: () => app.saveAs(), keepFocus: true },
-    { id: 'file.print', el: 'btn-print', label: '인쇄', menuLabel: '인쇄…', shortcut: 'Mod+P', run: ({ editor }) => printDocument(editor) },
+    { id: 'file.print', el: 'btn-print', label: '인쇄', menuLabel: '인쇄…', shortcut: 'Mod+P', run: ({ editor }) => (editor.noPrint ? toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error') : printDocument(editor)) },
     { id: 'file.docinfo', el: 'vw-docinfo', label: '문서 정보', menuLabel: '문서 정보…', tip: '문서 정보: 제목, 지은이 등과 글자 수 같은 통계' },
     { id: 'file.recover', label: '자동 저장본 불러오기', menuLabel: '자동 저장본 불러오기…', icon: '<path d="M3 10a7 7 0 112 5 M3 16v-4h4 M10 6v4l3 2"/>', noRibbon: true,
       run: async () => { if (!(await app.autosave().check())) toast('복구할 자동 저장본이 없습니다.'); }, keepFocus: true },

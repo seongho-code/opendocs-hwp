@@ -410,8 +410,19 @@ $('#pg-border').addEventListener('mousedown', e => e.preventDefault());
 $('#pg-border').addEventListener('click', () => openPageBorderDialog(editor));
 window.contextMenu = setupContextMenu({ editor, toast });
 
+function showBanner(text) {
+  const el = $('#doc-banner');
+  el.hidden = !text;
+  el.textContent = text || '';
+}
+
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
+  const lock = payload.distribution || null;  // 배포용 문서: read-only, with the restrictions the file declares
+  editor.readOnly = !!lock;
+  editor.noCopy = !!lock && !lock.copyAllowed;
+  editor.noPrint = !!lock && !lock.printAllowed;
+  showBanner(payload.notice || (lock && lock.notice) || '');
   editor.docId = payload.id;
   editor.fileFormat = payload.saveFormat;
   editor.load(payload.model);
@@ -448,13 +459,17 @@ async function openPath(path) {
 let saving = false;
 async function save(path = null) {
   if (!state.info) return;
-  if (!path && !state.info.path) return saveAs();
+  if (!path && (!state.info.path || editor.readOnly)) return saveAs();  // a 배포용 문서 is never saved over
   if (saving) return;
   saving = true;
   const doc = editor.doc;
   try {
     const res = await call('POST', `/api/doc/${state.info.id}/save`, { model: editor.serialize(), path });
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
+    if (editor.readOnly && !res.distribution) {  // the copy is an ordinary document
+      editor.readOnly = editor.noCopy = editor.noPrint = false;
+      showBanner('');
+    }
     editor.markSaved(doc, res.created);
     // styles were deleted: the ids above them moved, so the document is read again
     if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
@@ -580,7 +595,7 @@ window.addEventListener('keydown', e => {
   if (!mod) return;
   if (!e.shiftKey && !e.altKey && ['KeyF', 'KeyH', 'KeyP'].includes(e.code)) {
     e.preventDefault();
-    if (e.code === 'KeyP') printDocument(editor);
+    if (e.code === 'KeyP') { if (editor.noPrint) { toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error'); return; } printDocument(editor); }
     else finder.open({ replace: e.code === 'KeyH' });
     return;
   }

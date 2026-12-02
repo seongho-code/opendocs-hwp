@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from ..hwp5.document import HwpFile
 from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
+from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from ..hwp5.to_hwpx import convert as hwp_to_hwpx
 from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
@@ -63,6 +64,15 @@ class ApiError(Exception):
         self.status = status
 
 
+def distribution_notice(info) -> str:
+    """The banner shown for a 배포용 문서 (policy: docs/hwp5-notes.md)."""
+    if info.convert_allowed:
+        return ("배포용 문서입니다. 읽기 전용으로 열었습니다. 원본에는 저장할 수 없고, "
+                "'다른 이름으로 저장'으로 일반 문서 사본을 만들 수 있습니다.")
+    return ("배포용 문서입니다. 복사·인쇄 제한이 설정되어 있어 읽기 전용으로 열었고, "
+            "복사, 인쇄, 저장과 다른 형식으로 변환할 수 없습니다.")
+
+
 class OpenDocument:
     def __init__(self, doc_id: str, adapter, path: Path | None, name: str, save_format: str) -> None:
         self.id = doc_id
@@ -71,12 +81,21 @@ class OpenDocument:
         self.name = name
         self.save_format = save_format  # format written to ``path``
         self.lock = threading.Lock()
+        self.notice = ""  # shown in the banner (e.g. a converted HWP 3.0 file)
         self.saves = 0  # successful saves in this session (an autosave copy is only recoverable after a restart if 0)
+        self.distribution = getattr(getattr(adapter, "file", None), "distribution", None)  # 배포용 문서: read-only
         self.stale = False  # the adapter's baseline still has to be re-read after a save (see Session.save)
 
     def info(self) -> dict:
-        return {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
-                "format": self.adapter.format, "saveFormat": self.save_format}
+        out = {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
+               "format": self.adapter.format, "saveFormat": self.save_format}
+        if self.distribution is not None:
+            d = self.distribution
+            out["distribution"] = {"copyAllowed": d.copy_allowed, "printAllowed": d.print_allowed,
+                                   "saveAllowed": d.convert_allowed, "notice": distribution_notice(d)}
+        if self.notice:
+            out["notice"] = self.notice
+        return out
 
 
 def load(data: bytes):
@@ -85,6 +104,8 @@ def load(data: bytes):
         return HwpxAdapter(HwpxFile.open(data))
     if data[:8] == CFB_MAGIC:
         return Hwp5Adapter(HwpFile.open(data))
+    if is_hwp3(data):
+        return HwpxAdapter(HwpxFile.open(hwp3_convert_ex(data)[0]))
     raise ApiError("not an HWP or HWPX document")
 
 
@@ -126,12 +147,27 @@ class Session:
         for doc in self.docs.values():
             if doc.path and doc.path.resolve() == target.resolve():
                 return doc
+        raw = target.read_bytes()
+        if is_hwp3(raw):
+            return self._open_hwp3(target, raw)
         try:
-            adapter = load(target.read_bytes())
+            adapter = load(raw)
         except (HwpError, ValueError, KeyError) as exc:
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         self._remember(target)
         return self._add(adapter, target.resolve(), target.name, adapter.format)
+
+    def _open_hwp3(self, target: Path, raw: bytes) -> OpenDocument:
+        """An HWP 3.0 file is converted and opened as a new, unsaved HWPX document (the original is never touched)."""
+        try:
+            data, warnings = hwp3_convert_ex(raw)
+            adapter = HwpxAdapter(HwpxFile.open(data))
+        except (HwpError, ValueError, KeyError) as exc:
+            raise ApiError(f"cannot open {target.name}: {exc}") from None
+        doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx")
+        doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
+                      + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
+        return doc
 
     def _remember(self, target: Path) -> None:
         try:
@@ -160,6 +196,12 @@ class Session:
             save_format = _format_for(target)
             if not target.parent.is_dir():
                 raise ApiError(f"no such folder: {target.parent}")
+            if doc.distribution is not None:
+                if not doc.distribution.convert_allowed:
+                    raise ApiError("이 배포용 문서는 복사·인쇄 제한이 있어 저장하거나 다른 형식으로 변환할 수 없습니다.")
+                if doc.path is not None and target.resolve() == doc.path:
+                    raise ApiError("배포용 문서 원본에는 저장할 수 없습니다. 다른 이름으로 저장하세요.")
+                doc.adapter.file.allow_restricted_save()
             doc.adapter.created = {}
             if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
                 doc.adapter.export()
@@ -190,6 +232,7 @@ class Session:
                 doc.adapter.export()
             old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
+            doc.distribution = None  # what was written is an ordinary document
             doc.saves += 1
             self.store.clear(old_key)
             self.store.clear(self.autosave_key(doc))

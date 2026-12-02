@@ -147,6 +147,10 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
         if str(fill.get("image", {}).get("src", "")).startswith("missing:") and "image" not in b["borderFills"].get(k, {}):
             fill.pop("image")
     # - the converter stamps created/modified dates when the HWP file has no summary information
+    # - XML turns CRLF in the summary text into LF
+    for k, v in a.get("meta", {}).items():
+        if isinstance(v, str):
+            a["meta"][k] = v.replace("\r\n", "\n")
     for k in ("created", "modified", "lastAuthor"):
         if not a.get("meta", {}).get(k) and "meta" in b:
             b["meta"][k] = ""
@@ -158,7 +162,10 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
 def export_pair(hwp_bytes: bytes):
     hwp = HwpFile.open(hwp_bytes)
     original = Hwp5Adapter(hwp)
-    data = convert(HwpFile.open(hwp_bytes))
+    converting = HwpFile.open(hwp_bytes)
+    if converting.distribution is not None and converting.distribution.restricted:
+        pytest.skip("a restricted 배포용 문서 is read-only")
+    data = convert(converting)
     assert validate_hwpx(data) == []
     converted = HwpxAdapter(HwpxFile.open(data))
     return original.export(), original, converted.export(), converted, data
@@ -171,7 +178,7 @@ def test_sample_converts_and_matches_the_original(path):
     try:
         HwpFile.open(raw)
     except HwpError:
-        pytest.skip("not readable (distribution document)")
+        pytest.skip("not readable (password protected or DRM)")
     a, ao, b, bo, _ = export_pair(raw)
     assert compare(a, ao, b, bo) == []
 

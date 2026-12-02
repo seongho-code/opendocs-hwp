@@ -1,0 +1,271 @@
+"""HWP 3.0 reader and converter, tested with files built from the spec (tests/hwp3_build.py)."""
+
+from __future__ import annotations
+
+import struct
+import threading
+import zlib
+
+import pytest
+
+import hwp3_build as B
+from opendocs_hwp.__main__ import main
+from opendocs_hwp.app.server import EditorServer
+from opendocs_hwp.hwp3 import charset, convert_ex, is_hwp3
+from opendocs_hwp.hwp3 import reader as R
+from opendocs_hwp.hwp3.convert import to_document
+from opendocs_hwp.hwp5.document import HwpFile
+from opendocs_hwp.hwp5.validate import validate_hwp
+from opendocs_hwp.hwpx.editor import HwpxFile
+from opendocs_hwp.hwpx.validate import validate_hwpx
+
+
+def png(width: int = 4, height: int = 2) -> bytes:
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def hwpx_of(data: bytes) -> HwpxFile:
+    out, _ = convert_ex(data)
+    assert validate_hwpx(out) == []
+    return HwpxFile.open(out)
+
+
+# -- character set -------------------------------------------------------------------------------------------------------
+
+
+def test_hangul_codes_match_the_johab_codec_for_every_syllable():
+    checked = 0
+    for hi in range(0x84, 0xD4):
+        for lo in list(range(0x41, 0x5B)) + list(range(0x61, 0x7B)) + list(range(0x81, 0xFF)):
+            try:
+                ref = bytes([hi, lo]).decode("johab")
+            except UnicodeDecodeError:
+                continue
+            if "가" <= ref <= "힣":
+                assert charset.hchar(hi << 8 | lo) == ref
+                checked += 1
+    assert checked == 10773  # initial x medial x final combinations 한글 can compose
+
+
+def test_charset_spot_checks():
+    assert charset.hchar(0x41) == "A" and charset.hchar(0x20) == " "
+    assert charset.hchar(0xD065) == "한" and charset.hchar(0x8861) == "가"  # 한 = ㅎ(20) ㅏ(3) ㄴ(5); 가 = ㄱ(2) ㅏ(3) none(1)
+    assert charset.hchar(0x4000) == "伽" and charset.hchar(0x5317) == "詰"  # first and last KS C 5601 hanja
+    assert charset.hchar(0xA9) == "©" and charset.hchar(0x3590) == "Ⅰ" and charset.hchar(0x36E7) == "①"
+    assert charset.hchar(0x1234) == charset.UNKNOWN
+    assert charset.hchar(0x5318) == charset.UNKNOWN  # past the hanja table
+    # a lone vowel / consonant / incomplete syllable become compatibility jamo
+    assert charset.hchar(0x8000 | (1 << 10) | (3 << 5) | 1) == "ㅏ"
+    assert charset.hchar(0x8000 | (2 << 10) | (2 << 5) | 1) == "ㄱ"
+    assert charset.kchars("한글 3.0".encode("johab") + b"\x00garbage") == "한글 3.0"
+
+
+def test_hchar_roundtrip_for_all_syllables_and_hanja():
+    for code in range(0xAC00, 0xD7A4):
+        assert charset.hchar(charset.encode_hchar(chr(code))) == chr(code)
+    for ch in "漢字大韓民國":
+        assert charset.hchar(charset.encode_hchar(ch)) == ch
+
+
+# -- reading ----------------------------------------------------------------------------------------------------------
+
+
+def test_signature_and_detection():
+    data = B.build([B.Para(["가"])])
+    assert is_hwp3(data) and not is_hwp3(b"PK\x03\x04") and not is_hwp3(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+    assert data[:30] == b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05"
+
+
+def test_page_setup_summary_fonts_and_styles():
+    data = B.build([B.Para(["가"])], summary={"title": "제목입니다", "author": "홍길동"}, fonts=("바탕", "굴림"),
+                   page={"length": 21024, "width": 14880, "top": 2400, "bottom": 1800, "left": 3000, "right": 3000,
+                         "header": 1800, "footer": 1800}, styles=2)
+    doc = R.read(data)
+    assert doc.page["width"] == 14880 and doc.page["length"] == 21024 and doc.page["top"] == 2400
+    assert doc.summary["title"] == "제목입니다" and doc.summary["author"] == "홍길동"
+    assert doc.fonts[0] == ["바탕", "굴림"] and doc.fonts[1] == []
+    assert [s.name for s in doc.styles] == ["바탕글", "스타일1"]
+    out, _ = convert_ex(data)
+    import io, zipfile
+
+    with zipfile.ZipFile(io.BytesIO(out)) as z:
+        section = z.read("Contents/section0.xml").decode()
+        content = z.read("Contents/content.hpf").decode()
+    assert 'width="59520"' in section and 'height="84096"' in section  # 14880 / 21024 hunit x 4
+    assert 'left="12000"' in section  # 3000 hunit x 4
+    assert "제목입니다" in content
+
+
+@pytest.mark.parametrize("compress", [False, True])
+@pytest.mark.parametrize("end", ["char", "short", "full"])
+def test_paragraphs_text_and_formatting(compress, end):
+    big = B.char_shape(size=500, bold=True, italic=True, underline=True, color=4)
+    paras = [
+        B.Para(["안녕하세요 ", ("굵은 글씨", big), " 漢字 ABC"], pshape=B.para_shape(align=3, left=500, indent=-200, line=130)),
+        B.Para(["앞", (B.tab(), b""), "뒤"], page_break=True),
+    ]
+    data = B.build(paras, compress=compress, end=end)
+    src = R.read(data)
+    assert len(src.paragraphs) == 2
+    first = src.paragraphs[0]
+    assert [type(i).__name__ for i in first.items] == ["Text", "Text", "Text"]
+    assert first.items[1].shape.bold and first.items[1].shape.italic and first.items[1].shape.underline
+    assert first.items[1].shape.size == 500 and first.items[1].shape.color == 4
+    assert first.shape.align == 3 and first.shape.indent == -200 and first.shape.line_spacing == 130
+    assert src.paragraphs[1].page_break
+    assert [type(i).__name__ for i in src.paragraphs[1].items] == ["Text", "Tab", "Text"]
+    hx = hwpx_of(data)
+    assert hx.text.splitlines() == ["안녕하세요 굵은 글씨 漢字 ABC", "앞\t뒤"]
+
+
+def test_converted_character_and_paragraph_properties():
+    big = B.char_shape(size=500, bold=True, color=4)
+    data = B.build([B.Para(["일반 ", ("진하게", big)], pshape=B.para_shape(align=3, left=500))])
+    doc, warnings = to_document(data)
+    runs = doc.paragraphs[0].runs
+    assert [r.text for r in runs] == ["일반 ", "진하게"]
+    header = doc.header
+    plain, bold = (header.char_prs[r.char_pr_id] for r in runs)
+    assert bold.bold and bold.height == 2000 and bold.text_color == "#FF0000"
+    assert not plain.bold and plain.height == 1000
+
+
+def test_tables_with_merged_cells():
+    cells = [(0, 0, 3000, 500, [B.Para(["가"])]), (3000, 0, 3000, 500, [B.Para(["나"])]),
+             (0, 500, 6000, 500, [B.Para(["합친 칸"])])]
+    data = B.build([B.Para(["표 앞"]), B.Para([B.table(cells)]), B.Para(["표 뒤"])])
+    src = R.read(data)
+    table = src.paragraphs[1].items[0]
+    assert isinstance(table, R.Table) and len(table.cells) == 3 and table.cells[2].w == 6000
+    doc, _ = to_document(data)
+    hx = hwpx_of(data)
+    assert hx.text.splitlines() == ["표 앞", "", "가", "나", "합친 칸", "표 뒤"]
+    tbl = doc.sections[0].paragraphs[1].runs[0].content[0]
+    assert (tbl.row_count, tbl.col_count) == (2, 2)
+    assert tbl.cells[(1, 0)].col_span == 2
+
+
+def test_picture_embedded_image_block():
+    image = png(6, 3)
+    data = B.build([B.Para(["그림 ", B.picture("BIN0001.PNG", 3600, 1800)])], images={"BIN0001.PNG": ("PNG", image)})
+    src = R.read(data)
+    assert src.images["BIN0001.PNG"] == ("PNG", image)
+    out, warnings = convert_ex(data)
+    assert warnings == []
+    import io, zipfile
+
+    with zipfile.ZipFile(io.BytesIO(out)) as z:
+        assert any(n.startswith("BinData/") and z.read(n) == image for n in z.namelist())
+        assert 'width="14400"' in z.read("Contents/section0.xml").decode()  # 3600 hunit x 4
+
+
+def test_picture_without_data_warns_instead_of_failing():
+    data = B.build([B.Para(["x", B.picture("MISSING.BMP", 100, 100, kind=0)])])
+    out, warnings = convert_ex(data)
+    assert validate_hwpx(out) == [] and any("MISSING.BMP" in w for w in warnings)
+
+
+def test_header_footer_and_footnote():
+    paras = [
+        B.Para([B.header_footer([B.Para(["머리말 글"])])]),
+        B.Para([B.header_footer([B.Para(["꼬리말 글"])], footer=True)]),
+        B.Para(["본문입니다", B.footnote([B.Para(["각주 내용"])])]),
+    ]
+    data = B.build(paras)
+    src = R.read(data)
+    kinds = [type(i).__name__ for p in src.paragraphs for i in p.items]
+    assert kinds == ["HeaderFooter", "HeaderFooter", "Text", "Note"]
+    text = hwpx_of(data).text
+    for needle in ("머리말 글", "꼬리말 글", "본문입니다", "각주 내용"):
+        assert needle in text
+
+
+def test_nested_table_in_a_cell_is_flattened_with_a_warning():
+    inner = B.table([(0, 0, 1000, 500, [B.Para(["안"])]), (1000, 0, 1000, 500, [B.Para(["쪽"])])])
+    outer = B.table([(0, 0, 4000, 800, [B.Para(["바깥 ", inner])])])
+    out, warnings = convert_ex(B.build([B.Para([outer])]))
+    assert validate_hwpx(out) == []
+    assert any("표" in w for w in warnings)
+    assert "안\t쪽" in HwpxFile.open(out).text
+
+
+def test_unknown_special_characters_are_skipped_by_their_length():
+    reserved = struct.pack("<HIH", 3, 6, 3) + b"abcdef"  # code 3, n=6 bytes of payload (3 hchars)
+    data = B.build([B.Para(["앞", (reserved, b""), "뒤"])])
+    assert hwpx_of(data).text == "앞뒤"
+
+
+def test_corrupt_and_unsupported_files():
+    good = B.build([B.Para(["가"])])
+    with pytest.raises(R.Hwp3Error):
+        R.read(b"not hwp")
+    with pytest.raises(R.Hwp3Error):
+        R.read(good[:600])
+    with pytest.raises(R.Hwp3Error):
+        R.read(B.build([B.Para(["가"])], hwp3_encrypted=True))
+    with pytest.raises(R.Hwp3Error):
+        R.read(good[: len(good) - 40])
+
+
+# -- converting to HWP 5.0 and the command line -------------------------------------------------------------------------------
+
+
+def test_hwp3_to_hwp5_through_the_writer(tmp_path):
+    cells = [(0, 0, 3000, 500, [B.Para(["가"])]), (3000, 0, 3000, 500, [B.Para(["나"])])]
+    data = B.build([B.Para(["첫 줄"]), B.Para([B.table(cells)]), B.Para(["끝"])], compress=True)
+    src = tmp_path / "old.hwp"
+    src.write_bytes(data)
+    out = tmp_path / "new.hwp"
+    assert main(["convert", str(src), str(out)]) == 0
+    assert validate_hwp(out.read_bytes()) == []
+    text = HwpFile.open(out.read_bytes()).text
+    assert "첫 줄" in text and "가" in text and "끝" in text
+
+
+def test_cli_converts_by_signature_not_by_extension(tmp_path, capsys):
+    src = tmp_path / "old.hwp"
+    src.write_bytes(B.build([B.Para(["옛 문서"])]))
+    out = tmp_path / "new.hwpx"
+    assert main(["convert", str(src), str(out)]) == 0
+    assert validate_hwpx(out.read_bytes()) == []
+    assert HwpxFile.open(out.read_bytes()).text == "옛 문서"
+    assert main(["convert", str(src), str(tmp_path / "bad.txt")]) == 1
+    assert main(["text", str(src)]) == 0
+    assert "옛 문서" in capsys.readouterr().out
+
+
+# -- the editor --------------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def server():
+    srv = EditorServer(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_editor_opens_hwp3_as_a_new_unsaved_hwpx_document(server, tmp_path):
+    path = tmp_path / "옛글.hwp"
+    original = B.build([B.Para(["옛 문서 본문"]), B.Para(["둘째"])])
+    path.write_bytes(original)
+    doc = server.session.open(str(path))
+    payload = server.session.payload(doc)
+    assert payload["format"] == "hwpx" and payload["saveFormat"] == "hwpx"
+    assert payload["path"] is None and payload["name"] == "옛글.hwpx"
+    assert "HWP 3.0" in payload["notice"]
+    assert "distribution" not in payload
+    assert payload["model"]["sections"]
+    with pytest.raises(Exception):
+        server.session.save(doc, payload["model"], None)  # no path yet: Save As is required
+    res = server.session.save(doc, payload["model"], str(tmp_path / "옛글-변환.hwpx"))
+    assert res["saveFormat"] == "hwpx"
+    assert "옛 문서 본문" in HwpxFile.open((tmp_path / "옛글-변환.hwpx").read_bytes()).text
+    assert path.read_bytes() == original  # the original is never touched
