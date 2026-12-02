@@ -27,6 +27,7 @@ from . import objects as OBJ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import sections as secs
+from . import columns as COLS
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -192,6 +193,7 @@ class HwpxAdapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
 
@@ -342,6 +344,7 @@ class HwpxAdapter:
         self.pic_base = {}
         self.page_base = {}
         self.obj_base = {}
+        self.cols_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
@@ -469,6 +472,7 @@ class HwpxAdapter:
                 return item
             if kind == "cold":
                 item["cols"] = self._column_def(inner)
+                self.cols_base[key] = copy.deepcopy(item["cols"])
             elif kind in ("header", "footer"):
                 item["apply"] = inner.get("applyPageType", "BOTH")
                 item["lists"] = self._lists(inner)
@@ -693,6 +697,7 @@ class HwpxAdapter:
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
         plan = secs.plan_sections(keys, model["sections"])
+        reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_shapes(model)
         self._add_border_fills(model)
@@ -716,10 +721,15 @@ class HwpxAdapter:
                 else:
                     final.append(sections[index])
                     new_keys.append(keys[index])
-            for section, sec in zip(final, model["sections"]):
+            for si, (section, sec) in enumerate(zip(final, model["sections"])):
                 if self._apply_container(section.root, sec["paragraphs"]):
                     self.file.package.mark_dirty(section.name)
                     self.file._sections_changed = True
+                if si in reflow:  # a column definition changed: 한글 lays the paragraphs from there out again
+                    for p in section.root.findall(HP + "p")[reflow[si]:]:
+                        for cache in p.findall(HP + "linesegarray"):
+                            p.remove(cache)
+                    self.file.package.mark_dirty(section.name)
                 if "page" in sec and secs.hwpx_write_page(section.root, sec["page"]):
                     self.file.package.mark_dirty(section.name)
         except Exception:
@@ -977,6 +987,13 @@ class HwpxAdapter:
                 changed = True
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
                 changed |= self._apply_object(it)
+            if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
+                colpr = COLS.hwpx_colpr(self.reg.get(it["c"]))
+                if colpr is None:
+                    raise EditError(f"{it['c']} is not a column definition")
+                COLS.hwpx_fill(colpr, it["cols"])
+                self.cols_base[it["c"]] = copy.deepcopy(it["cols"])
+                changed = True
             for lst in it.get("lists", ()):
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":

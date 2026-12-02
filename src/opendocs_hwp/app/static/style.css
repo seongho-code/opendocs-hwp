@@ -325,3 +325,7 @@ dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .pages.drawing-tool, .pages.drawing-tool .page { cursor: crosshair; }
 .page svg.overlay .draw-preview { fill: rgba(47, 111, 237, 0.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
 dialog.fmt-dialog input.num.small { width: 52px; }
+
+dialog.fmt-dialog .row[hidden], dialog.fmt-dialog .percol[hidden] { display: none; }
+dialog.fmt-dialog .percol { display: grid; gap: 8px; }
+dialog.fmt-dialog .note { color: var(--muted); font-size: 12px; margin-top: 6px; }

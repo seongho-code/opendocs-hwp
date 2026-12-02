@@ -6,6 +6,7 @@
 import * as M from './model.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { openPageSetupDialog } from './pagesetup.js';
+import { openColumnsDialog } from './columns.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
@@ -79,6 +80,10 @@ export function menuItems(editor, { toast = () => {} } = {}) {
 
   sep();
   add('page', '편집 용지…', () => openPageSetupDialog(editor), { key: 'F7' });
+  add('columns', '다단 설정…', () => openColumnsDialog(editor));
+  add('colbreak', '단 나누기', () => {
+    if (!editor.breakColumn()) toast('단 나누기는 본문에서만 할 수 있습니다.', 'error');
+  }, { enabled: editor.canPlacePageControl(), key: `${MOD}Shift+Enter` });
   add('section', '구역 나누기', () => {
     if (!editor.breakSection()) toast('구역 나누기는 본문에서만 할 수 있습니다.', 'error');
   }, { enabled: editor.canPlacePageControl(), key: 'Alt+Shift+Enter' });

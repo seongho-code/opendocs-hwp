@@ -8,6 +8,7 @@ subtrees, and every other record is written back as it was.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import secrets
 import struct
@@ -20,6 +21,7 @@ from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
 from . import sections as secs
+from . import columns as COLS
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
@@ -453,6 +455,7 @@ class Hwp5Adapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
@@ -470,6 +473,7 @@ class Hwp5Adapter:
         self.pic_base = {}
         self.page_base = {}
         self.obj_base = {}
+        self.cols_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -621,6 +625,7 @@ class Hwp5Adapter:
             item.update(object_common(data))
         elif kind == "cold":
             item["cols"] = _column_def(data)
+            self.cols_base[key] = copy.deepcopy(item["cols"])
         if item["kind"] in ("table", "picture", "shape", "equation", "ole"):
             self._caption(node, item)
         elif kind in ("header", "footer"):
@@ -842,6 +847,7 @@ class Hwp5Adapter:
                         lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
         keys = secs.assign_keys(self, len(self.trees))
         plan = secs.plan_sections(keys, model["sections"])
+        reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_shapes(model)
         self._add_border_fills(model)
@@ -853,7 +859,7 @@ class Hwp5Adapter:
         new_keys: list[str] = []
         saved = [list(r) for r in self.trees]
         try:
-            for index, sec in zip(plan, model["sections"]):
+            for si, (index, sec) in enumerate(zip(plan, model["sections"])):
                 self._changed = False
                 if index is None:
                     prev = final[-1][1] if final else self.trees[0]
@@ -870,6 +876,10 @@ class Hwp5Adapter:
                     if [id(n) for n in new_roots] != [id(n) for n in roots]:
                         self._changed = True
                     roots[:] = new_roots
+                if si in reflow:  # a column definition changed: 한글 lays the paragraphs from there out again
+                    for node in roots[reflow[si]:]:
+                        self._reset_lines(node)
+                    self._changed = True
                 if "page" in sec and secs.hwp5_write_page(roots, sec["page"]):
                     self._changed = True
                 final.append((index, roots, self._changed))
@@ -1173,6 +1183,12 @@ class Hwp5Adapter:
                 continue
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
                 self._reset_lines(para)
+            if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
+                if ctrl.rec.tag != R.TAG_CTRL_HEADER or ctrl.rec.data[:4] != _cid("cold"):
+                    raise EditError(f"{it['c']} is not a column definition")
+                ctrl.rec.data = COLS.hwp5_data(it["cols"], ctrl.rec.data)
+                self.cols_base[it["c"]] = copy.deepcopy(it["cols"])
+                self._changed = True
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             for lst in it.get("lists", ()):

@@ -1319,7 +1319,9 @@ class SectionWriter:
         attr = kind | (count << 2) | (layout << 10) | ((1 if same else 0) << 12)
         widths = b""
         if not same:
-            widths = b"".join(struct.pack("<H", _int(c.get("width"))) for c in cp.findall(HP + "colSz"))
+            # (width, gap) per column; unequal widths are relative sizes (see app/columns.py)
+            widths = b"".join(struct.pack("<HH", _int(c.get("width")), _int(c.get("gap")))
+                              for c in cp.findall(HP + "colSz"))
         line = cp.find(HP + "colLine")
         line_type = line.get("type", "NONE") if line is not None else "NONE"
         data = _cid("cold") + struct.pack("<HH", attr & 0xFFFF, _int(cp.get("sameGap"))) + widths
