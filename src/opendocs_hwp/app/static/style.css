@@ -285,3 +285,8 @@ dialog.form label.field { display: flex; align-items: center; justify-content: s
 dialog.form input[type="number"], dialog.form select { font: inherit; padding: 5px 8px; width: 120px; border: 1px solid var(--line); border-radius: 6px; }
 dialog.form .choice { display: flex; gap: 14px; }
 dialog.form .choice label { display: flex; align-items: center; gap: 4px; }
+
+/* -- furniture: headers, footers, page numbers, notes -- */
+.furniturebar { padding: 3px 8px; }
+.furniturebar .group { align-items: center; }
+.furniturebar button { padding: 3px 7px; }

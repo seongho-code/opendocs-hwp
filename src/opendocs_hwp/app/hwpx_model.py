@@ -21,6 +21,8 @@ from .common import (
     merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells, table_struct,
 )
 
+from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
+
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
 HC = "{%s}" % ns.HC
@@ -628,6 +630,7 @@ class HwpxAdapter:
 
     def apply(self, model: dict) -> None:
         check_unique_keys(model)
+        check_furniture(model)
         sections = self.file.sections
         if len(model["sections"]) != len(sections):
             raise EditError("sections cannot be added or removed yet")
@@ -993,6 +996,8 @@ class HwpxAdapter:
         """The element for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it)
+        if it.get("kind") in FURNITURE_KINDS:
+            return build_hwpx(self, it)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     def _build_table(self, it: dict) -> ET.Element:

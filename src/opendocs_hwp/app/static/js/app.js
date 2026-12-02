@@ -4,6 +4,7 @@ import { Editor } from './editor.js';
 import * as Lists from './lists.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { Finder } from './find.js';
+import { setupFurnitureUi } from './furniture.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
 
 const params = new URLSearchParams(location.search);
@@ -66,6 +67,7 @@ function refreshStatus() {
   $('#btn-redo').disabled = !editor.redoStack.length;
   refreshFormat(st);
   refreshTableBar();
+  furnitureUi.refresh();
 }
 
 // ---------------------------------------------------------- format bar --
@@ -371,6 +373,8 @@ function refreshTableBar() {
   $('#tb-split').disabled = !ts.canSplit;
   $('#tb-cellblock').setAttribute('aria-pressed', ts.block ? 'true' : 'false');
 }
+
+const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
 
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };

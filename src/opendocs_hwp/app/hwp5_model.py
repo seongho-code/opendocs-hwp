@@ -15,6 +15,7 @@ from typing import Iterable
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
 from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars
+from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from .hwpx_model import mat_mul, table_shell
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -790,6 +791,7 @@ class Hwp5Adapter:
 
     def apply(self, model: dict) -> None:
         check_unique_keys(model)
+        check_furniture(model)
         if len(model["sections"]) != len(self.trees):
             raise EditError("sections cannot be added or removed yet")
         self._add_definitions(model)
@@ -1197,6 +1199,8 @@ class Hwp5Adapter:
         """The 8 WCHARs and the record tree (at ``level``) for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it, level)
+        if it.get("kind") in FURNITURE_KINDS:
+            return build_hwp5(self, it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     def _build_table(self, it: dict, level: int) -> tuple[bytes, Node]:
