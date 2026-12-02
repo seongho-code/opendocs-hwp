@@ -290,3 +290,7 @@ dialog.form .choice label { display: flex; align-items: center; gap: 4px; }
 .furniturebar { padding: 3px 8px; }
 .furniturebar .group { align-items: center; }
 .furniturebar button { padding: 3px 7px; }
+/* more toolbars than grid rows: stack the page as a column so the workspace takes the rest of the height */
+body { display: flex; flex-direction: column; }
+#workspace { flex: 1 1 auto; min-height: 0; }
+.titlebar, .toolbar, .statusbar { flex: 0 0 auto; }

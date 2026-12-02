@@ -75,8 +75,14 @@ class Page:
         p = self.c.js(f"""(async () => {{
           const L = await import('/js/layout.js');
           const r = L.indexLines(editor.layout).byPara.get('{list_id}#{para}')[0];
-          const el = editor.pageEls[r.pageIndex].getBoundingClientRect();
           const s = editor.scale();
+          let el = editor.pageEls[r.pageIndex].getBoundingClientRect();
+          const box = editor.scroller.getBoundingClientRect();
+          const y = el.top + (r.y + 300) * s;
+          if (y < box.top + 20 || y > box.bottom - 20) {{  // scroll the line into view first
+            editor.scroller.scrollTop += y - (box.top + box.bottom) / 2;
+            el = editor.pageEls[r.pageIndex].getBoundingClientRect();
+          }}
           return [el.left + (r.x + {3000 if end else 100}) * s, el.top + (r.y + 300) * s];
         }})()""")
         return p[0], p[1]
