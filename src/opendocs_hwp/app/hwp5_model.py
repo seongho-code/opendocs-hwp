@@ -453,6 +453,7 @@ class Hwp5Adapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
@@ -470,6 +471,7 @@ class Hwp5Adapter:
         self.pic_base = {}
         self.page_base = {}
         self.obj_base = {}
+        self.cap_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -603,6 +605,11 @@ class Hwp5Adapter:
             if pic is not None and len(pic.rec.data) >= 73:
                 item["kind"] = "picture"
                 item["src"] = str(struct.unpack_from("<H", pic.rec.data, 71)[0])
+                item.update(self._transform(comp))
+                dim = struct.unpack_from("<2I", pic.rec.data, len(pic.rec.data) - 8)
+                if dim[0] and dim[1]:
+                    item["imgDim"] = list(dim)
+                    item["crop"] = list(struct.unpack_from("<4i", pic.rec.data, 44))
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
             else:
@@ -615,6 +622,14 @@ class Hwp5Adapter:
                         lists = []
                 if lists:
                     item["lists"] = lists
+                if comp is not None:
+                    try:
+                        xf = self._transform(comp)
+                    except (struct.error, ValueError, IndexError):
+                        xf = {}
+                    xf.pop("m", None)
+                    xf.pop("orig", None)
+                    item.update(xf)
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "equation":
@@ -623,6 +638,7 @@ class Hwp5Adapter:
             item["cols"] = _column_def(data)
         if item["kind"] in ("table", "picture", "shape", "equation", "ole"):
             self._caption(node, item)
+            self.cap_base[key] = OBJ.caption_sig(item)
         elif kind in ("header", "footer"):
             (attr,) = struct.unpack_from("<I", data, 4)
             item["apply"] = ["BOTH", "EVEN", "ODD", "BOTH"][attr & 3]
@@ -650,6 +666,25 @@ class Hwp5Adapter:
                          "sideChar": chr(side) if side else "", "prefix": chr(prefix) if prefix else "",
                          "suffix": chr(suffix) if suffix else ""})
         return item
+
+    @staticmethod
+    def _transform(comp: Node) -> dict:
+        """angle, flips, the size before rotation (``cur``) and the matrix into the box of a picture or shape."""
+        d = comp.rec.data
+        base = 8 if d[:4] == d[4:8] else 4
+        ow, oh, cw, ch, attr = struct.unpack_from("<4II", d, base + 12)
+        (angle,) = struct.unpack_from("<h", d, base + 32)
+        (cnt,) = struct.unpack_from("<H", d, base + 42)
+        at = base + 44
+        m = list(struct.unpack_from("<6d", d, at))
+        at += 48
+        for _ in range(cnt):
+            sca = list(struct.unpack_from("<6d", d, at))
+            rot = list(struct.unpack_from("<6d", d, at + 48))
+            at += 96
+            m = mat_mul(mat_mul(m, sca), rot)
+        return {"angle": angle % 360, "flipH": bool(attr & 1), "flipV": bool(attr & 2),
+                "cur": [cw or ow, ch or oh], "orig": [ow or cw, oh or ch], "m": m}
 
     def _caption(self, node: Node, item: dict) -> None:
         """A caption is the paragraph list placed before the object's own records."""
@@ -1171,11 +1206,15 @@ class Hwp5Adapter:
             ctrl = self.reg.get(it["c"])
             if not isinstance(ctrl, Node):
                 continue
+            if it["c"] in self.cap_base and self._apply_caption(ctrl, it) and para:
+                self._reset_lines(para)
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
                 self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             for lst in it.get("lists", ()):
+                if lst.pop("_built", False):
+                    continue  # a caption made just now, its paragraphs are done
                 lh = self.reg.get(lst["key"])
                 owner = _parent_of(ctrl, lh)  # the control, or a drawing object inside it
                 group = next((g for g in self._list_groups(owner) if g[0] is lh), None) if owner else None
@@ -1188,6 +1227,54 @@ class Hwp5Adapter:
                     owner.children[start: start + len(old)] = new
                     lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
                     self._changed = True
+
+    def _apply_caption(self, ctrl: Node, it: dict) -> bool:
+        """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
+        now = OBJ.check_caption(it)
+        base = self.cap_base[it["c"]]
+        own = next((i for i, c in enumerate(ctrl.children)
+                    if c.rec.tag in (R.TAG_TABLE, R.TAG_SHAPE_COMPONENT, R.TAG_EQEDIT)), len(ctrl.children))
+        old = next(((lh, ps) for lh, ps in self._list_groups(ctrl) if ctrl.children.index(lh) < own), None)
+        if now is None:
+            if old is None:
+                return False
+            lh, ps = old
+            at = ctrl.children.index(lh)
+            del ctrl.children[at: at + 1 + len(ps)]
+            self.cap_base[it["c"]] = None
+            self._changed = True
+            return True
+        lst = now["list"]
+        sig = OBJ.caption_sig(it)
+        if old is None or not lst.get("key"):
+            if old is not None:
+                at = ctrl.children.index(old[0])
+                del ctrl.children[at: at + 1 + len(old[1])]
+                own -= 1 + len(old[1])
+            lh = Node(R.Record(R.TAG_LIST_HEADER, ctrl.rec.level + 1,
+                               OBJ.hwp5_caption_header(1, now, it.get("width") or 0)))
+            paras = self._apply_list(lst["paragraphs"], lh.rec.level, lh)
+            lh.rec.data = struct.pack("<H", len(paras)) + lh.rec.data[2:]
+            ctrl.children[own:own] = [lh] + paras
+            lst["key"] = self.reg.key(lh)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            lst["_built"] = True
+            self.cap_base[it["c"]] = sig
+            self._changed = True
+            return True
+        if sig == base:
+            return False
+        lh = old[0]
+        d = bytearray(lh.rec.data)
+        (attr,) = struct.unpack_from("<I", d, 8)
+        struct.pack_into("<IIH", d, 8, (attr & ~3) | OBJ.CAPTION_SIDES.index(now["side"]), now["width"], now["gap"])
+        if now["side"] in ("LEFT", "RIGHT"):
+            struct.pack_into("<I", d, 18, now["width"])
+        lh.rec.data = bytes(d)
+        self.cap_base[it["c"]] = sig
+        self._changed = True
+        return True
 
     # -- tables --
 
@@ -1339,6 +1426,9 @@ class Hwp5Adapter:
 
     def _build_picture(self, it: dict, level: int) -> tuple[bytes, Node]:
         up, width, height = check_new_picture(it, self.uploads)
+        turned = OBJ.is_turned(it)
+        if turned:
+            width, height = OBJ.unturned_size(it)
         index = self._add_binary(up)
         native_w, native_h = up.native
         # The same element 한글 gets from HWPX; the writer turns it into the gso records (see hwp5/writer.py).
@@ -1352,10 +1442,19 @@ class Hwp5Adapter:
         key = self.reg.key(ctrl)
         self.raw[key] = raw
         self.created[str(it["tmp"])] = key
-        self.pic_base[key] = (width, height)
+        self.pic_base[key] = (it["width"], it["height"])
         self.obj_base[key] = OBJ.new_base(it)
+        if turned:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            ctrl.rec.data, comp.rec.data = OBJ.hwp5_rot_apply(ctrl.rec.data, comp.rec.data, OBJ.check_rot(it))
         if not it["inline"]:
             self._apply_object(ctrl, {**it, "c": key})
+        if OBJ.new_crop(it):
+            pic = ctrl.child(R.TAG_SHAPE_COMPONENT).child(R.TAG_SHAPE_COMPONENT_PICTURE)
+            pic.rec.data = OBJ.hwp5_crop_apply(pic.rec.data, OBJ.new_crop(it))
+        if OBJ.new_z(it) is not None:
+            ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, OBJ.new_z(it))
+        self._new_caption(ctrl, it, key)
         return raw, ctrl
 
     def _build_shape(self, it: dict, level: int) -> tuple[bytes, Node]:
@@ -1368,7 +1467,7 @@ class Hwp5Adapter:
         el = _to_et(OBJ.hwpx_element(spec, ctx))
         writer = SectionWriter(None, {})
         ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
-        comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin"}[spec["type"]])
+        comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin", "polygon": "$pol"}[spec["type"]])
         comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1,
                              writer.shape_component(el, comp_id) + OBJ.hwp5_shape_tail(spec)))
         ctrl.children.append(comp)
@@ -1388,8 +1487,13 @@ class Hwp5Adapter:
         key = self.reg.key(ctrl)
         self.raw[key] = raw
         self.created[str(it["tmp"])] = key
-        self.pic_base[key] = (spec["width"], spec["height"])
+        if OBJ.is_turned(it):
+            ctrl.rec.data, comp.rec.data = OBJ.hwp5_rot_apply(ctrl.rec.data, comp.rec.data, OBJ.check_rot(it))
+        if OBJ.new_z(it) is not None:
+            ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, OBJ.new_z(it))
+        self.pic_base[key] = (it["width"], it["height"])
         self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(ctrl, it, key)
         return raw, ctrl
 
     def _apply_object(self, ctrl: Node, it: dict) -> bool:
@@ -1408,6 +1512,20 @@ class Hwp5Adapter:
             if comp is None:
                 raise EditError(f"{it['c']} has no shape component")
             comp.rec.data = OBJ.hwp5_apply_style(comp.rec.data, ch["style"])
+        if "rot" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            if comp is None:
+                raise EditError(f"{it['c']} has no shape component")
+            ctrl.rec.data, comp.rec.data = OBJ.hwp5_rot_apply(ctrl.rec.data, comp.rec.data, ch["rot"])
+            self.pic_base[it["c"]] = (it["width"], it["height"])
+        if "crop" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            pic = comp.child(R.TAG_SHAPE_COMPONENT_PICTURE) if comp is not None else None
+            if pic is None:
+                raise EditError(f"{it['c']} is not a picture")
+            pic.rec.data = OBJ.hwp5_crop_apply(pic.rec.data, ch["crop"])
+        if "z" in ch:
+            ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, ch["z"])
         self.obj_base[it["c"]] = OBJ.snapshot(it)
         self._changed = True
         return True
@@ -1464,7 +1582,14 @@ class Hwp5Adapter:
         key = self.reg.key(ctrl)
         self.raw[key] = raw
         self.created[str(it["tmp"])] = key
+        self._new_caption(ctrl, it, key)
         return raw, ctrl
+
+    def _new_caption(self, ctrl: Node, it: dict, key: str) -> None:
+        """The caption of an object made in the editor (it comes with its paragraph list)."""
+        self.cap_base[key] = None
+        if it.get("caption"):
+            self._apply_caption(ctrl, {**it, "c": key})
 
     def _rebuild(self, node: Node, pj: dict, level: int, template: Node) -> None:
         self._changed = True

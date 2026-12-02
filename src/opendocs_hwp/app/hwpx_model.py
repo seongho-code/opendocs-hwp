@@ -192,6 +192,7 @@ class HwpxAdapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
 
@@ -342,6 +343,7 @@ class HwpxAdapter:
         self.pic_base = {}
         self.page_base = {}
         self.obj_base = {}
+        self.cap_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
@@ -502,11 +504,19 @@ class HwpxAdapter:
         elif kind == "picture":
             img = el.find(HC + "img")
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
+            item.update(self._transform(el))
+            clip, dim = el.find(HP + "imgClip"), el.find(HP + "imgDim")
+            if clip is not None and dim is not None and _int(dim.get("dimwidth")) and _int(dim.get("dimheight")):
+                item["imgDim"] = [_int(dim.get("dimwidth")), _int(dim.get("dimheight"))]
+                item["crop"] = [_int(clip.get(k)) for k in ("left", "top", "right", "bottom")]
             self.pic_base[key] = (item["width"], item["height"])
             self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
+            xf = self._transform(el)
+            del xf["m"], xf["orig"]  # a shape carries its matrix in ``shape.m``
+            item.update(xf)
             if lists:
                 item["lists"] = lists
             self.pic_base[key] = (item["width"], item["height"])
@@ -519,7 +529,29 @@ class HwpxAdapter:
                                "gap": _int(cap.get("gap"), 850), "list": len(lists)}
             lists.append({"key": self.reg.key(sub), "caption": True, "vAlign": sub.get("vertAlign", "TOP"),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
+        if kind in ("picture", "shape", "table", "equation", "ole"):
+            self.cap_base[key] = OBJ.caption_sig(item)
         return item
+
+    @staticmethod
+    def _transform(el: ET.Element) -> dict:
+        """angle, flips, the size before rotation (``cur``) and the matrix into the box of a picture or shape."""
+        rot, flip, cur, org = (el.find(HP + k) for k in ("rotationInfo", "flip", "curSz", "orgSz"))
+        sz = el.find(HP + "sz")
+        cw, ch = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
+        if not (cw and ch):
+            cw, ch = (_int(sz.get("width")), _int(sz.get("height"))) if sz is not None else (0, 0)
+        ow, oh = (_int(org.get("width")), _int(org.get("height"))) if org is not None else (0, 0)
+        m = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        info = el.find(HP + "renderingInfo")
+        if info is not None and len(info):
+            m = _matrix(info[0])
+            for mat in list(info)[1:]:
+                m = mat_mul(m, _matrix(mat))
+        return {"angle": _int(rot.get("angle")) % 360 if rot is not None else 0,
+                "flipH": flip is not None and flip.get("horizontal") == "1",
+                "flipV": flip is not None and flip.get("vertical") == "1",
+                "cur": [cw, ch], "orig": [ow or cw, oh or ch], "m": m}
 
     @staticmethod
     def _command(field: ET.Element) -> str:
@@ -975,14 +1007,69 @@ class HwpxAdapter:
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(it)
                 changed = True
+            if it["c"] in self.cap_base:
+                changed |= self._apply_caption(it)
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
                 changed |= self._apply_object(it)
             for lst in it.get("lists", ()):
+                if lst.pop("_built", False):
+                    continue  # a caption made just now, its paragraphs are done
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
                     raise EditError(f"{lst['key']} is not a paragraph list")
                 changed |= self._apply_container(sub, lst["paragraphs"])
         return changed
+
+    def _new_caption(self, it: dict, key: str) -> None:
+        """The caption of an object made in the editor (it comes with its paragraph list)."""
+        if it.get("caption"):
+            self.cap_base[key] = None
+            self._apply_caption({**it, "c": key})
+        elif it.get("kind") in ("picture", "shape", "table"):
+            self.cap_base[key] = None
+
+    def _apply_caption(self, it: dict) -> bool:
+        """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
+        el = self.reg.get(it["c"])
+        if not isinstance(el, ET.Element):
+            raise EditError(f"{it['c']} is not an object")
+        now = OBJ.check_caption(it)
+        base = self.cap_base[it["c"]]
+        sig = OBJ.caption_sig(it) if now else None
+        old = el.find(HP + "caption")
+        if now is None:
+            if base is None and old is None:
+                return False
+            if old is not None:
+                el.remove(old)
+            self.cap_base[it["c"]] = None
+            return True
+        lst = now["list"]
+        if old is None or not lst.get("key"):
+            if old is not None:
+                el.remove(old)
+            cap = _to_et(OBJ.hwpx_caption_element(now, it.get("width") or 0))
+            at = next((i + 1 for i, c in enumerate(el) if c.tag == HP + "outMargin"), None)
+            if at is None:
+                at = next((i for i, c in enumerate(el) if c.tag in (HP + "inMargin", HP + "shapeComment", HP + "tr")), len(el))
+            el.insert(at, cap)
+            sub = cap.find(HP + "subList")
+            lst["key"] = self.reg.key(sub)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            self._apply_container(sub, lst["paragraphs"])
+            lst["_built"] = True
+            self.cap_base[it["c"]] = sig
+            return True
+        if sig == base:
+            return False
+        old.set("side", now["side"])
+        old.set("width", str(now["width"]))
+        old.set("gap", str(now["gap"]))
+        if now["side"] in ("LEFT", "RIGHT") and old.get("lastWidth") is not None:
+            old.set("lastWidth", str(now["width"]))
+        self.cap_base[it["c"]] = sig
+        return True
 
     # -- tables --
 
@@ -1108,12 +1195,16 @@ class HwpxAdapter:
             cells.append((lst, tc))
         self._fill_table(tbl, it, cells)
         self.created[str(it["tmp"])] = self.reg.key(tbl)
+        self._new_caption(it, self.reg.key(tbl))
         return tbl
 
     # -- pictures --
 
     def _build_picture(self, it: dict) -> ET.Element:
         up, width, height = check_new_picture(it, self.uploads)
+        turned = OBJ.is_turned(it)
+        if turned:
+            width, height = OBJ.unturned_size(it)
         item_id = self.upload_items.get(up.id)
         if item_id is None:
             item_id = self.upload_items[up.id] = self.file._add_binary(up.data, up.format, up.media_type)
@@ -1121,10 +1212,17 @@ class HwpxAdapter:
         pic = _to_et(PictureNode(item_id, width, height, native_w, native_h).to_element(self.file._context()))
         key = self.reg.key(pic)
         self.created[str(it["tmp"])] = key
-        self.pic_base[key] = (width, height)
+        self.pic_base[key] = (it["width"], it["height"])
         self.obj_base[key] = OBJ.new_base(it)
+        if turned:
+            OBJ.hwpx_rot_apply(pic, OBJ.check_rot(it))
         if not it["inline"]:
             self._apply_object({**it, "c": key})
+        if OBJ.new_crop(it):
+            OBJ.hwpx_crop_apply(pic, OBJ.new_crop(it))
+        if OBJ.new_z(it) is not None:
+            pic.set("zOrder", str(OBJ.new_z(it)))
+        self._new_caption(it, key)
         return pic
 
     def _build_shape(self, it: dict) -> ET.Element:
@@ -1140,8 +1238,13 @@ class HwpxAdapter:
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]
             self._apply_container(sub, lst["paragraphs"])
-        self.pic_base[key] = (spec["width"], spec["height"])
+        if OBJ.is_turned(it):
+            OBJ.hwpx_rot_apply(el, OBJ.check_rot(it))
+        if OBJ.new_z(it) is not None:
+            el.set("zOrder", str(OBJ.new_z(it)))
+        self.pic_base[key] = (it["width"], it["height"])
         self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(it, key)
         return el
 
     def _apply_object(self, it: dict) -> bool:
@@ -1155,6 +1258,13 @@ class HwpxAdapter:
         if "size" in ch:
             self._resize_picture(it, ch["size"])
         OBJ.hwpx_apply(el, ch)
+        if "rot" in ch:
+            OBJ.hwpx_rot_apply(el, ch["rot"])
+            self.pic_base[it["c"]] = (it["width"], it["height"])
+        if "crop" in ch:
+            OBJ.hwpx_crop_apply(el, ch["crop"])
+        if "z" in ch:
+            el.set("zOrder", str(ch["z"]))
         self.obj_base[it["c"]] = OBJ.snapshot(it)
         return True
 

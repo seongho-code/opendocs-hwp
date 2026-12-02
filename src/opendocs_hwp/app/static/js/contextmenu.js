@@ -69,6 +69,25 @@ export function menuItems(editor, { toast = () => {} } = {}) {
   if (object && typeof editor.onObjectProperties === 'function') {
     sep();
     add('object', '개체 속성…', () => editor.onObjectProperties());
+    const c = object.item.c;
+    if (editor.moveZ) {
+      add('z-front', '맨 앞으로', () => editor.moveZ(c, 'front'));
+      add('z-forward', '앞으로', () => editor.moveZ(c, 'forward'));
+      add('z-backward', '뒤로', () => editor.moveZ(c, 'backward'));
+      add('z-back', '맨 뒤로', () => editor.moveZ(c, 'back'));
+      add('rot90', '오른쪽으로 90도 돌리기', () => editor.rotateObject(c, { angle: ((object.item.angle || 0) + 90) % 360 }));
+      add('flip-h', '좌우 대칭', () => editor.flipObject(c, 'h'));
+      add('flip-v', '상하 대칭', () => editor.flipObject(c, 'v'));
+      if (editor.canCrop(object.item)) add('crop', editor.cropMode ? '그림 자르기 끝내기' : '그림 자르기', () => editor.setCropMode());
+    }
+  }
+  if (editor.addCaption) {
+    const target = editor.captionTarget();
+    if (target) {
+      sep();
+      add('caption-add', target.caption ? '캡션 위치 바꾸기 (아래)' : '캡션 넣기', () => editor.addCaption('BOTTOM'));
+      if (target.caption) add('caption-del', '캡션 지우기', () => editor.removeCaption());
+    }
   }
 
   const around = editor.furnitureAround?.();

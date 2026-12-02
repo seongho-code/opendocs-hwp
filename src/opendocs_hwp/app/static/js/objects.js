@@ -11,6 +11,7 @@
 
 import * as M from './model.js';
 import { flatten, indexLines, matApply } from './layout.js';
+import { CAPTION_SIDES } from './objects2.js';
 
 export const MM = 7200 / 25.4; // HWPUNIT per mm
 const MIN_SIZE = 150; // HWPUNIT
@@ -33,6 +34,9 @@ const LINE_STYLES = [['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'],
 const STYLE_TYPES = new Set(['rect', 'ellipse', 'line', 'arc', 'polygon', 'curve']);
 export const TOOLS = { line: '선', rect: '사각형', ellipse: '타원', textbox: '글상자' };
 
+const ROT_GAP = 22; // CSS px between the top edge of the frame and the rotate handle
+const rotHandlePoint = (r, s) => ({ x: r.x + r.w / 2, y: r.y - ROT_GAP / s });
+
 const handlePoint = (r, h) => ({
   x: h.includes('w') ? r.x : h.includes('e') ? r.x + r.w : r.x + r.w / 2,
   y: h.includes('n') ? r.y : h.includes('s') ? r.y + r.h : r.y + r.h / 2,
@@ -45,7 +49,38 @@ function scaleShape(shape, kw, kh) {
   return { ...shape, m: [m[0] * kw, m[1] * kw, m[2] * kw, m[3] * kh, m[4] * kh, m[5] * kh] };
 }
 
-// The item with the editor's changes applied: {inline, pos, outMargin, width, height, line, fill}.
+// Bounding box of a w x h rectangle turned by `angle` degrees.
+export function rotBBox([w, h], angle) {
+  const th = angle * Math.PI / 180;
+  const c = Math.abs(Math.cos(th));
+  const s = Math.abs(Math.sin(th));
+  return [Math.round(w * c + h * s), Math.round(w * s + h * c)];
+}
+
+// The matrix that maps an object's own coordinates (size `orig`) into its bounding box when it is scaled to `cur`,
+// flipped, turned by `angle` (clockwise, degrees) about its centre and centred in the box (same as app/objects.py).
+export function turnMatrix(cur, orig, angle, flipH, flipV) {
+  const [cw, ch] = cur;
+  const [W, H] = rotBBox(cur, angle);
+  const sx = orig[0] ? cw / orig[0] : 1;
+  const sy = orig[1] ? ch / orig[1] : 1;
+  const th = angle * Math.PI / 180;
+  const c = Math.cos(th);
+  const s = Math.sin(th);
+  const fx = flipH ? -1 : 1;
+  const fy = flipV ? -1 : 1;
+  // T(W/2, H/2) · R · F · T(-cw/2, -ch/2) · S
+  const a = c * fx;
+  const b = -s * fy;
+  const d = s * fx;
+  const e = c * fy;
+  const tx = W / 2 - (a * cw / 2 + b * ch / 2);
+  const ty = H / 2 - (d * cw / 2 + e * ch / 2);
+  return { m: [a * sx, b * sy, tx, d * sx, e * sy, ty], size: [W, H] };
+}
+
+// The item with the editor's changes applied: {inline, pos, outMargin, width, height, line, fill, angle, flipH, flipV,
+// crop, zOrder}.
 function patchItem(old, patch) {
   const item = { ...old };
   if ('inline' in patch) item.inline = patch.inline;
@@ -56,7 +91,27 @@ function patchItem(old, patch) {
     const h = Math.max(patch.height ?? old.height, 0);
     item.width = w;
     item.height = h;
-    if (item.shape) item.shape = scaleShape(old.shape, old.width ? w / old.width : 1, old.height ? h / old.height : 1);
+    const kw = old.width ? w / old.width : 1;
+    const kh = old.height ? h / old.height : 1;
+    if (item.shape) item.shape = scaleShape(old.shape, kw, kh);
+    if (old.m) item.m = scaleShape({ m: old.m }, kw, kh).m;
+    if (old.cur) item.cur = [Math.round(old.cur[0] * kw), Math.round(old.cur[1] * kh)];
+  }
+  if ('angle' in patch || 'flipH' in patch || 'flipV' in patch) {
+    const angle = ((Math.round(patch.angle ?? old.angle ?? 0) % 360) + 360) % 360;
+    const flipH = patch.flipH ?? !!old.flipH;
+    const flipV = patch.flipV ?? !!old.flipV;
+    const cur = (old.angle ? old.cur : null) || old.cur || [old.width, old.height];
+    const orig = old.shape ? old.shape.orig : old.orig || cur;
+    const { m, size } = turnMatrix(cur, orig, angle, flipH, flipV);
+    Object.assign(item, { angle, flipH, flipV, cur: [...cur], width: size[0], height: size[1] });
+    if (item.shape) item.shape = { ...item.shape, m };
+    else item.m = m;
+  }
+  if ('crop' in patch) item.crop = patch.crop;
+  if ('zOrder' in patch) {
+    item.zOrder = patch.zOrder;
+    item.zSet = true;
   }
   if ('line' in patch || 'fill' in patch) {
     const sh = { ...item.shape };
@@ -152,13 +207,16 @@ const methods = {
     return hit && hit.item.kind === 'picture' ? hit : null;
   },
 
-  // The handle of the selected object under a client point.
+  // The handle of the selected object under a client point: one of HANDLES, 'rot' (the rotate handle above the
+  // frame) or null. Turned objects have no resize handles.
   handleAt(rect, clientX, clientY) {
     const r = this.pageEls[rect.pageIndex].getBoundingClientRect();
     const s = this.scale();
+    const near = p => Math.abs(r.left + p.x * s - clientX) <= GRAB && Math.abs(r.top + p.y * s - clientY) <= GRAB;
+    if (near(rotHandlePoint(rect, s))) return 'rot';
+    if (rect.item?.angle) return null;
     for (const h of HANDLES) {
-      const p = handlePoint(rect, h);
-      if (Math.abs(r.left + p.x * s - clientX) <= GRAB && Math.abs(r.top + p.y * s - clientY) <= GRAB) return h;
+      if (near(handlePoint(rect, h))) return h;
     }
     return null;
   },
@@ -173,8 +231,13 @@ const methods = {
     if (sel && sel.item.c) {
       const rect = this.objectRect(sel.item.c);
       const handle = rect && this.handleAt(rect, e.clientX, e.clientY);
+      if (handle === 'rot') {
+        this.beginRotate(sel.item, rect, e);
+        return true;
+      }
       if (handle) {
-        this.beginResize(sel.item, rect, handle, e);
+        if ((this.cropMode || e.altKey) && this.canCrop(sel.item)) this.beginCrop(sel.item, rect, handle, e);
+        else this.beginResize(sel.item, rect, handle, e);
         return true;
       }
     }
@@ -358,14 +421,34 @@ const methods = {
     const u = 1 / this.scale(); // page units per CSS px
     let { x, y, w, h } = rect;
     const d2 = this.objDrag;
-    if (d2?.mode === 'resize') ({ x, y, w, h } = d2);
+    if (d2?.mode === 'resize' || d2?.mode === 'crop') ({ x, y, w, h } = d2);
     else if (d2?.mode === 'move') { x += d2.dx; y += d2.dy; }
-    s += `<rect class="pic-frame${d2 ? ' dragging' : ''}" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
-    const size = 8 * u;
-    for (const hd of HANDLES) {
-      const p = handlePoint({ x, y, w, h }, hd);
-      s += `<rect class="pic-handle" data-handle="${hd}" x="${p.x - size / 2}" y="${p.y - size / 2}" width="${size}" height="${size}"/>`;
+    const item = sel.item;
+    const angle = d2?.mode === 'rotate' ? d2.angle : item.angle || 0;
+    const cls = `pic-frame${d2 ? ' dragging' : ''}`;
+    if (angle || d2?.mode === 'rotate') {
+      // the outline of the turned object: its unturned size about the centre of the box
+      const [cw, ch] = item.cur || [w, h];
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const th = angle * Math.PI / 180;
+      const pts = [[-cw / 2, -ch / 2], [cw / 2, -ch / 2], [cw / 2, ch / 2], [-cw / 2, ch / 2]]
+        .map(([px, py]) => `${cx + px * Math.cos(th) - py * Math.sin(th)},${cy + px * Math.sin(th) + py * Math.cos(th)}`);
+      s += `<polygon class="${cls}" points="${pts.join(' ')}"/>`;
     }
+    if (!angle) s += `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+    else s += `<rect class="pic-frame box" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+    const size = 8 * u;
+    if (!angle) {
+      const crop = this.cropMode && this.canCrop(item);
+      for (const hd of HANDLES) {
+        const p = handlePoint({ x, y, w, h }, hd);
+        s += `<rect class="pic-handle${crop ? ' crop' : ''}" data-handle="${hd}" x="${p.x - size / 2}" y="${p.y - size / 2}" width="${size}" height="${size}"/>`;
+      }
+    }
+    const rp = rotHandlePoint({ x, y, w, h }, this.scale());
+    s += `<line class="rot-stem" x1="${x + w / 2}" y1="${y}" x2="${rp.x}" y2="${rp.y}"/>` +
+      `<circle class="rot-handle" data-handle="rot" cx="${rp.x}" cy="${rp.y}" r="${size / 2 + 0.5 * u}"/>`;
     return s;
   },
 
@@ -450,8 +533,8 @@ const methods = {
     const pos = this.hitPage(pageIndex, x, y);
     const info = pos && M.indexOf(this.doc).lists.get(pos.list);
     this.setTool(null);
-    if (!pos || !info || !/^s\d+$/.test(pos.list)) {
-      this.toast?.('도형은 본문에만 넣을 수 있습니다.', 'error');
+    if (!pos || !info) {
+      this.toast?.('여기에는 도형을 넣을 수 없습니다.', 'error');
       return null;
     }
     const doc = this.doc;
@@ -473,7 +556,7 @@ const methods = {
     else shape.points = [[flipX ? w : 0, flipY ? h : 0], [flipX ? 0 : w, flipY ? 0 : h]];
     const cs = this.typingShape(doc, at);
     const item = {
-      tmp, c: `~${tmp}`, cs, kind: 'shape', inline: false, width: w, height: h, zOrder: 0, outMargin: [0, 0, 0, 0],
+      tmp, c: `~${tmp}`, cs, kind: 'shape', inline: false, width: w, height: h, zOrder: this.nextZ(), outMargin: [0, 0, 0, 0],
       pos: { ...place, vertAlign: 'TOP', horzAlign: 'LEFT', flowWithText: true, allowOverlap: false, textWrap: 'IN_FRONT_OF_TEXT',
         textFlow: 'BOTH_SIDES' },
       shape,
@@ -544,6 +627,15 @@ function select(id, options, value) {
   return s;
 }
 
+// Crop margins of a picture in HWPUNIT at its current scale: {l, r, t, b}.
+function cropMargins(item) {
+  const [cl, ct, cr, cb] = item.crop;
+  const [dw, dh] = item.imgDim;
+  const sx = item.width / (cr - cl);
+  const sy = item.height / (cb - ct);
+  return { l: cl * sx, r: (dw - cr) * sx, t: ct * sy, b: (dh - cb) * sy, sx, sy };
+}
+
 const num = (id, value, extra = {}) => h('input', { id, type: 'number', value: String(value), step: 'any', class: 'num', ...extra });
 const row = (label, ...controls) => h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
 
@@ -572,6 +664,25 @@ export function openObjectDialog(editor, item) {
     row('바깥 여백 (mm)', h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`od-m${k}`, initial.m[k], { min: 0, class: 'num small' }))))),
   ];
+  const turned0 = !!item.angle;
+  rows.push(row('회전각 (도, 시계 방향)', num('od-angle', item.angle || 0, { min: 0, max: 359, step: 1, class: 'num small' }),
+    h('label', { class: 'inline' }, h('input', { id: 'od-flipH', type: 'checkbox', checked: !!item.flipH }), ' 좌우 대칭'),
+    h('label', { class: 'inline' }, h('input', { id: 'od-flipV', type: 'checkbox', checked: !!item.flipV }), ' 상하 대칭')));
+  const cropInfo = editor.canCrop?.(item) ? cropMargins(item) : null;
+  if (cropInfo) {
+    rows.push(row('자르기 (mm)', h('span', { class: 'checks' }, ...[['왼', 'l'], ['오른', 'r'], ['위', 't'], ['아래', 'b']].map(([name, k]) =>
+      h('label', { class: 'inline' }, name, num(`od-crop-${k}`, mm(cropInfo[k]), { min: 0, class: 'num small' }))))));
+  }
+  if (item.kind === 'picture' || item.kind === 'shape') {
+    const cap = item.caption;
+    rows.push(
+      row('캡션', select('od-cap-side', [['', '없음'], ...CAPTION_SIDES], cap?.side || ''),
+        h('label', { class: 'inline' }, '간격', num('od-cap-gap', mm(cap?.gap ?? 850), { min: 0, class: 'num small' })),
+        h('label', { class: 'inline' }, '폭', num('od-cap-width', mm(cap?.width ?? 8504), { min: 0, class: 'num small' }))),
+    );
+  }
+  rows.push(row('그리는 순서', h('span', { class: 'checks' }, ...[['front', '맨 앞으로'], ['forward', '앞으로'], ['backward', '뒤로'], ['back', '맨 뒤로']].map(([how, label]) =>
+    h('button', { type: 'button', class: 'zbtn', 'data-z': how, text: label })))));
   if (styled) {
     rows.push(
       row('선', h('label', { class: 'inline' }, h('input', { id: 'od-line-on', type: 'checkbox', checked: !!line }), ' 선 있음'),
@@ -596,6 +707,8 @@ export function openObjectDialog(editor, item) {
 
   const sync = () => {
     const inline = q('od-inline').checked;
+    q('od-w').disabled = q('od-h').disabled = turned0;
+    q('od-cap-gap').disabled = q('od-cap-width').disabled = !q('od-cap-side').value;
     for (const id of ['od-vrel', 'od-valign', 'od-voff', 'od-hrel', 'od-halign', 'od-hoff', 'od-wrap', 'od-flow']) q(id).disabled = inline;
     if (styled) {
       q('od-line-color').disabled = q('od-line-width').disabled = q('od-line-style').disabled = !q('od-line-on').checked;
@@ -631,8 +744,11 @@ export function openObjectDialog(editor, item) {
         if (changed('od-hoff', initial.hoff)) p.horzOffset = unitsOf(q('od-hoff').value);
       }
       if (Object.keys(p).length) patch.pos = p;
-      if (changed('od-w', initial.w)) patch.width = unitsOf(q('od-w').value);
-      if (changed('od-h', initial.h)) patch.height = unitsOf(q('od-h').value);
+      const cropped = cropInfo && ['l', 'r', 't', 'b'].some(k => changed(`od-crop-${k}`, mm(cropInfo[k])));
+      if (!turned0 && !cropped) {
+        if (changed('od-w', initial.w)) patch.width = unitsOf(q('od-w').value);
+        if (changed('od-h', initial.h)) patch.height = unitsOf(q('od-h').value);
+      }
       if ([0, 1, 2, 3].some(k => changed(`od-m${k}`, initial.m[k]))) {
         patch.outMargin = [0, 1, 2, 3].map(k => changed(`od-m${k}`, initial.m[k]) ? unitsOf(q(`od-m${k}`).value) : (item.outMargin || [0, 0, 0, 0])[k]);
       }
@@ -652,10 +768,34 @@ export function openObjectDialog(editor, item) {
         }
       }
       if (Object.keys(patch).length) editor.setObject(item.c, patch);
+      const angle = Math.round(Number(q('od-angle').value) || 0);
+      const turn = {};
+      if (((angle % 360) + 360) % 360 !== (item.angle || 0)) turn.angle = ((angle % 360) + 360) % 360;
+      if (q('od-flipH').checked !== !!item.flipH) turn.flipH = q('od-flipH').checked;
+      if (q('od-flipV').checked !== !!item.flipV) turn.flipV = q('od-flipV').checked;
+      if (cropped) {
+        const mg = k => (changed(`od-crop-${k}`, mm(cropInfo[k])) ? unitsOf(q(`od-crop-${k}`).value) : cropInfo[k]);
+        const [cl, ct, cr, cb] = item.crop;
+        const [dw, dh] = item.imgDim;
+        const keep = (k, was) => (changed(`od-crop-${k}`, mm(cropInfo[k])) ? null : was);
+        editor.cropPicture(item, [keep('l', cl) ?? Math.round(mg('l') / cropInfo.sx), keep('t', ct) ?? Math.round(mg('t') / cropInfo.sy),
+          keep('r', cr) ?? dw - Math.round(mg('r') / cropInfo.sx), keep('b', cb) ?? dh - Math.round(mg('b') / cropInfo.sy)]);
+      }
+      if (Object.keys(turn).length) editor.rotateObject(item.c, turn);
+      if (q('od-cap-side')) {
+        const side = q('od-cap-side').value;
+        const was = item.caption;
+        if (!side && was) editor.setCaption(item.c, null);
+        else if (side && (!was || was.side !== side || changed('od-cap-gap', mm(was.gap)) || changed('od-cap-width', mm(was.width)))) {
+          editor.setCaption(item.c, { side, gap: changed('od-cap-gap', mm(was?.gap ?? 850)) ? unitsOf(q('od-cap-gap').value) : was?.gap ?? 850,
+            width: changed('od-cap-width', mm(was?.width ?? 8504)) ? unitsOf(q('od-cap-width').value) : was?.width ?? 8504 });
+        }
+      }
     } finally {
       dlg.close();
     }
   });
+  for (const b of dlg.querySelectorAll('button.zbtn')) b.addEventListener('click', () => editor.moveZ(item.c, b.dataset.z));
   q('object-dialog-cancel').addEventListener('click', () => dlg.close());
   dlg.addEventListener('close', () => { dlg.remove(); editor.focus(); });
   dlg.showModal();

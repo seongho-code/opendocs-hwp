@@ -189,7 +189,10 @@ const methods = {
     const tmp = M.newTmp();
     const item = {
       tmp, c: `~${tmp}`, cs: this.typingShape(doc, pos), kind: 'picture', src: info.id, inline: true, width, height,
-      zOrder: 0, outMargin: [0, 0, 0, 0],
+      zOrder: this.nextZ(doc), outMargin: [0, 0, 0, 0], angle: 0, flipH: false, flipV: false, cur: [width, height],
+      imgDim: [Math.max(1, info.width) * PX_PER_IMAGE_PIXEL, Math.max(1, info.height) * PX_PER_IMAGE_PIXEL],
+      crop: [0, 0, Math.max(1, info.width) * PX_PER_IMAGE_PIXEL, Math.max(1, info.height) * PX_PER_IMAGE_PIXEL],
+      orig: [width, height], m: [1, 0, 0, 0, 1, 0],
       pos: { vertRelTo: 'PARA', vertAlign: 'TOP', horzRelTo: 'COLUMN', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0,
         flowWithText: true, textWrap: 'SQUARE' },
     };

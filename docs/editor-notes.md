@@ -336,3 +336,19 @@ SQUARE/TIGHT/THROUGH는 사각형으로 보고 줄이 그 사각형을 피해 �
 * [관찰] HWPX 도형은 `hp:sz` 다음 `hp:pos` 등 한글 순서를 지켜야 한다(`hwpx_element`가 그 순서로 만든다). 일부 샘플은 `curSz`가 0.
 * [스펙] 한글 기본 채움은 흰색, 선 굵기 0.12mm(33 단위), 검정.
 * 한계: 그라데이션/그림 채움은 편집하지 못한다. 도형은 본문 목록에만 만든다.
+
+## 개체 2차: 자르기, 회전·뒤집기, 캡션, 쌓임 순서, 다른 목록 안의 개체
+
+모델 필드 (그림·도형): `angle`(0..359), `flipH`, `flipV`, `cur`(회전 전 크기), 그림은 `m`(합성 행렬)·`orig`·`crop`([l,t,r,b], imgDim 단위)·`imgDim`, 도형은 행렬이 `shape.m`. 서버는 내보낼 때의 기준(`obj_base`, `pic_base`, `cap_base`)과 다른 필드만 쓴다. 바뀐 게 없으면 바이트가 같다.
+
+- 자르기 [관찰: basic_그림.hwp]: `crop`은 그림의 일부를 개체 상자에 늘려 보인다. 자르면 상자가 줄어 배율이 유지된다. HWPX `imgClip`, HWP5 그림 레코드 44..60.
+- 회전 [관찰]: `width`/`height`는 회전한 뒤의 바깥 상자다. `curSz`가 회전 전 크기이고, 중심은 `curSz`의 가운데. 행렬은 M = trans·sca·rot. 회전 방향(시계 방향), 뒤집기가 플래그와 행렬에 모두 들어간다는 것, 행렬 순서는 [추정]이라 뷰어 확인이 필요하다. HWP5: SHAPE_COMPONENT base+28 뒤집기, +32 각도, +34/+38 중심, +44 trans, +92 sca, +140 rot.
+- 회전한 개체는 크기를 바꿀 수 없고, 회전과 크기 변경을 한 번에 하면 거절한다 (상자 크기가 `rot_bbox`와 같은 변경은 허용).
+- 캡션: `item.caption = {side,width,gap,list}`, `item.lists[list] = {caption:true,...}`가 항상 마지막. HWPX `hp:caption`(outMargin 뒤), HWP5는 CTRL_HEADER 아래 LIST_HEADER 30바이트(방향 비트 0-1: LEFT, RIGHT, TOP, BOTTOM). 문단은 "그림 "/"표 " + autoNum.
+- 쌓임 순서: 클라이언트가 z 작업 때 전체를 연번으로 다시 매기고 `zSet:true`를 붙인 것만 서버가 쓴다. layout.js는 (글 뒤로, zOrder) 순서로 그린다.
+- 셀·머리말·각주·글상자 안: 글자처럼 취급은 어디서나, 떠 있는 개체는 셀과 머리말에서 된다 (셀 안 떠 있는 개체 둘레 글은 감싸지 않는다).
+- 도형: 다각형(polygon)은 서버가 두 형식에 쓴다 (HWPX `hc:pt`, HWP5 `$pol`, 닫힘은 [추정]). 클라이언트 그리기 도구는 아직 없다.
+- `.page svg` CSS가 안쪽 svg를 망가뜨려 자르기는 clipPath + `<image>`로 그린다.
+
+한계: 호/곡선/묶기·풀기 없음, 다각형 도구 없음, 회전한 개체는 크기 조절 불가, 묶은 개체 회전 거절.
+시험: tests/test_editor_objects2.py (서버, 두 형식, HWPX→.hwp), tests/test_editor_objects2_e2e.py (브라우저).
