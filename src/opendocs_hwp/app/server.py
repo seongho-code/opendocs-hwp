@@ -54,6 +54,7 @@ from .pictures import MAX_IMAGE_BYTES
 STATIC = Path(__file__).with_name("static")
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MAX_BODY = 512 * 1024 * 1024
+REBASELINE_LATER = 400_000  # bytes: a saved file this big gets its new baseline read after the response
 
 
 class ApiError(Exception):
@@ -71,6 +72,7 @@ class OpenDocument:
         self.save_format = save_format  # format written to ``path``
         self.lock = threading.Lock()
         self.saves = 0  # successful saves in this session (an autosave copy is only recoverable after a restart if 0)
+        self.stale = False  # the adapter's baseline still has to be re-read after a save (see Session.save)
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
@@ -147,6 +149,7 @@ class Session:
     @staticmethod
     def payload(doc: OpenDocument) -> dict:
         with doc.lock:
+            doc.stale = False
             return doc.info() | {"model": doc.adapter.export()}
 
     def save(self, doc: OpenDocument, model: dict, path: str | None) -> dict:
@@ -158,6 +161,9 @@ class Session:
             if not target.parent.is_dir():
                 raise ApiError(f"no such folder: {target.parent}")
             doc.adapter.created = {}
+            if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
+                doc.adapter.export()
+                doc.stale = False
             try:
                 doc.adapter.apply(model)
                 data = doc.adapter.to_bytes()
@@ -175,7 +181,13 @@ class Session:
             _write_atomically(target, data)
             created = dict(doc.adapter.created)
             style_map = {str(k): v for k, v in getattr(doc.adapter, "style_map", {}).items()}
-            doc.adapter.export()  # new baseline: the next save writes only what changes from here
+            # new baseline: the next save writes only what changes from here. Re-reading a big document takes
+            # seconds, so it happens after the answer (the next save waits for it under the document's lock).
+            if len(data) > REBASELINE_LATER:
+                doc.stale = True
+                threading.Thread(target=self._rebaseline, args=(doc,), daemon=True).start()
+            else:
+                doc.adapter.export()
             old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
             doc.saves += 1
@@ -183,6 +195,16 @@ class Session:
             self.store.clear(self.autosave_key(doc))
             self._remember(target)
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
+
+
+    @staticmethod
+    def _rebaseline(doc: OpenDocument) -> None:
+        with doc.lock:
+            if doc.stale:
+                try:
+                    doc.adapter.export()
+                finally:
+                    doc.stale = False
 
 
 def _write_atomically(target: Path, data: bytes) -> None:

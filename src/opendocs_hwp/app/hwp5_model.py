@@ -67,6 +67,9 @@ CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer"
 # ---------------------------------------------------------------------------
 
 
+_MARK_CODES = frozenset((HTRACK.CODE_BEGIN, HTRACK.CODE_END))
+
+
 class Node:
     __slots__ = ("rec", "children")
 
@@ -568,6 +571,10 @@ class Hwp5Adapter:
         for roots in self.trees:
             for rec in flatten(roots):
                 if rec.tag != R.TAG_PARA_TEXT:
+                    continue
+                # a mark is a control of code 5/6: skip the (many) paragraphs without such a word
+                data = rec.data
+                if not _MARK_CODES.intersection(struct.unpack(f"<{len(data) // 2}H", data[: len(data) // 2 * 2])):
                     continue
                 for tok in decode_text(rec.data):
                     mark = HTRACK.decode_mark(tok.raw) if tok.code in (HTRACK.CODE_BEGIN, HTRACK.CODE_END) else None
