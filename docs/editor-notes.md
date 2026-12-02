@@ -775,3 +775,59 @@ fontType,textShape,lineSpacing,charSpacing,align,pts}), 묶음 `container`의 `c
 - 자동 저장 복구는 서버 재시작 후 문서를 저장했거나 파일이 바뀌었으면, 그리고 제목 없는 문서는 불가능하다. 복구 본문은 편집기 문서 JSON 전체라 클 수 있다.
 - 읽기 모드는 모든 경로에서 완전한 읽기 전용은 아니다. 여러 쪽 보기는 행/열 선택이 없다.
 - 표/그림 차례는 캡션이 있어야 한다. 쪽 윤곽 끄기의 잘라내기는 근사치다.
+
+## 메뉴 막대, 탭 리본, 명령 레지스트리
+
+화면 위쪽은 한글 2018+처럼 메뉴 막대(파일 편집 보기 입력 서식 쪽 보안 검토 도구 표), 탭 리본, 서식 한 줄로 이뤄진다. 예전의 9줄 도구 모음(약 300px)은 약 175px가 되었다. index.html에는 `#menubar`, `#ribbon`, `#formatbar` 빈 상자만 있고, 나머지는 모두 js에서 만든다.
+
+### 파일
+| 파일 | 하는 일 |
+| --- | --- |
+| js/commands.js | 레지스트리 `registry`(싱글턴). 명령 정의, 실행(`run`), 상태 조회(`isEnabled`/`isChecked`), 한 곳의 새로 고침(`refresh`), 단축키 표기(`formatShortcut`) |
+| js/cmd-defs.js | 내장 명령 정의(`defineBuiltins`). 새 기능은 여기에 한 항목을 더하거나 자기 setup에서 `registry.define([...])`를 부른다 |
+| js/cmd-layout.js | 어디에 놓이는가: `MENUS`(메뉴), `RIBBON_TABS`(탭·그룹), `FORMAT_ROW`(서식 줄). 데이터뿐이다 |
+| js/icons.js | 버튼 요소 id별 SVG 아이콘(`ICONS`)과 글자 모양 버튼(`GLYPHS`) |
+| js/ribbon.js | 리본·서식 줄을 레이아웃과 레지스트리에서 만든다. 상황 탭, 그룹 접기 |
+| js/menubar.js | 메뉴 막대와 드롭다운(키보드·마우스) |
+| ribbon.css | 위 모두의 스타일 (상태 막대의 쪽/배율 조절 포함) |
+
+### 명령 한 항목
+```js
+{ id: 'edit.undo', el: 'btn-undo', label: '되돌리기', shortcut: 'Mod+Z',
+  run: ({ editor }) => editor.undo(), enabled: ctx => ctx.editor.undoStack.length > 0 }
+```
+- `id` 점으로 나눈 고유 이름. `el` 리본 버튼의 요소 id(예전 id를 그대로 둬서 모듈과 e2e 테스트가 id로 찾는다). 없으면 `cmd-<id의 점을 -로>`가 만들어진다.
+- `label` 리본 버튼 글자, `menuLabel` 메뉴 글자(기본은 label, 끝의 …는 대화 상자), `tip` 말풍선(기본은 label). 말풍선과 메뉴의 단축키 글자는 `shortcut`에서 만든다(`Mod`는 Mac에서 ⌘, 그 밖에서 Ctrl. 연속 키는 `'Ctrl+N, M'`). 단축키는 표시용이며 실제 키 처리는 지금처럼 editor.js와 각 모듈이 한다.
+- `run(ctx)` 동작. 없으면 `el` 버튼의 click이 동작이다. 즉 기존 모듈이 `document.getElementById(el)`에 click을 달아 둔 "레거시 명령"은 그대로 두고 레지스트리가 설명(라벨·단축키·배치·상태)만 맡는다. 메뉴는 이 click을 대신 눌러 준다.
+- `enabled(ctx)` / `checked(ctx)` 술어. 있으면 `registry.refresh()`가 버튼의 disabled / aria-pressed를 써 준다. 없으면 버튼의 현재 상태를 그대로 읽는다(레거시). 토글 버튼인데 술어가 없으면 `toggle: true`.
+- `ctx`는 `{editor, st(editor.status()), ts(editor.tableState()), app}`. `app`은 `registry.init(...)`에 넘긴 훅(finder, toast, newDoc, openDialog, save…).
+- `icon`(SVG 안쪽 마크업), `noMenu`(메뉴에 일부러 없음: 글머리표 모양 화살표), `noRibbon`(리본 버튼 없음: 확대 배율 50% 등), `keepFocus`(실행 뒤 편집창으로 포커스를 돌려주지 않음), `cls`.
+
+### 새 기능을 더하는 순서
+1. 명령 정의: `registry.define([{ id, label, shortcut, run, enabled }])` (cmd-defs.js).
+2. 메뉴: cmd-layout.js `MENUS`의 알맞은 메뉴에 id를 넣는다(구분선은 `'-'`, 하위 메뉴는 `{label, items}`).
+3. 리본: `RIBBON_TABS`의 그룹 `items`에 id를 넣는다. 서식 줄에 두려면 `FORMAT_ROW`. 셀렉트처럼 명령이 아닌 위젯은 `{html: '…'}`(요소 id는 그대로 쓸 수 있다).
+4. 같은 명령을 두 곳에 놓아도 된다. 두 번째 버튼은 id가 없고(`dup`) 새로 고침 때 상태만 따라간다.
+5. 컨텍스트 메뉴(contextmenu.js)는 `addCmd('항목id', '명령id')`로 같은 명령을 쓴다(라벨·상태·동작이 레지스트리에서 온다). 표 관련 항목이 그렇게 되어 있다.
+tests/test_editor_ui_e2e.py의 "모든 명령이 메뉴와 리본에 있다" 테스트가 `noMenu`/`noRibbon`이 아닌 명령이 메뉴·리본에 빠졌거나, 배치에 없는 id가 있거나, 요소 id가 겹치면 실패한다.
+
+### 상태 새로 고침
+app.js `refreshStatus()`(선택·문서가 바뀔 때마다)가 끝에서 `registry.refresh()`를 한 번 부른다. 술어가 있는 명령의 버튼 상태, 상황 탭(표/그리기·개체)의 보임, 중복 버튼의 상태가 여기서 갱신된다. 메뉴는 열릴 때 술어를 새로 평가한다. 되돌리기·글자 서식 토글·정렬·글머리표·수준·표 도구는 술어로 옮겼다. 머리말/꼬리말(furniture.js), 편집 용지·다단(pagesetup.js, columns.js), 변경 추적(track.js)은 아직 모듈이 자기 버튼의 disabled/aria-pressed를 직접 쓰는 레거시 방식이고, 메뉴는 그 버튼 상태를 읽는다.
+
+### 탭과 상황 탭
+기본 / 입력 / 서식 / 쪽 / 검토 / 보기와, 캐럿이 표 안일 때만 나타나는 표 탭, 개체(그림·도형·묶음)를 고르면 나타나는 그리기/개체 탭(`ribbon.js CONTEXTS`의 술어). 상황 탭이 사라질 때 그 탭이 열려 있었으면 기본으로 돌아간다. 자동으로 그 탭으로 넘어가지는 않는다. 표 도구 버튼들은 표 탭 안에 있으므로 표 밖에서는 보이지 않는다(요소는 있으므로 `click()`은 된다).
+
+### 메뉴 막대 키보드
+Alt를 혼자 눌렀다 떼거나 F10(Shift/Ctrl 없이)이면 메뉴 막대로 포커스가 간다(다시 누르면 문서로). ←/→ 메뉴 사이 이동(열려 있으면 열어 둔 채), ↓/Enter/Space 열기, 메뉴 안에서 ↑/↓(사용 불가 항목은 건너뜀), → 하위 메뉴 열기(하위 메뉴가 없으면 다음 메뉴), ← 하위 메뉴 닫기(최상위면 이전 메뉴), Enter 실행, Esc 한 단계 닫기(두 번째 Esc는 문서로), Tab은 문서로. 사용 불가 항목은 `aria-disabled="true"`, 토글은 `role=menuitemcheckbox`+`aria-checked`. 한글의 Alt+글자 니모닉(Alt+F 등)은 만들지 않았다(Alt+L/T 같은 기존 단축키와 겹친다).
+
+### 좁은 창
+탭 내용이나 서식 줄이 폭에 안 맞으면 오른쪽 그룹부터 "그룹 이름 ▾" 한 버튼으로 접힌다(버튼 둘 이상인 그룹만. 서식 줄은 첫 그룹만 남기고 "⋯"). 누르면 버튼들이 떠 있는 상자로 열리고, 안의 버튼을 누르거나 바깥을 누르거나 Esc를 누르면 닫힌다. 요소는 DOM에서 옮기지 않으므로 id와 모듈의 핸들러는 그대로다.
+
+### 상태 막대
+`#st-page`(n/m 쪽, 누르면 찾아가기)와 이전/다음 쪽 버튼(`#st-prev`, `#st-next`), 확대/축소 슬라이더(`#st-zoomslider` 25~400%)와 ±10% 버튼, 배율 상자 `#zoom`(view.js, 상태 막대로 옮김).
+
+### 한계
+- 메뉴 항목의 단축키 글자는 표시용이다. 단축키를 레지스트리에서 실제로 가로채지는 않는다.
+- 보안 메뉴의 문서 암호 설정, 배포용 문서로 저장은 사용할 수 없는 항목(회색)으로만 있다.
+- 글머리표/문단 번호 "모양" 화살표 버튼, 색 고르개, 글꼴·크기·스타일·줄 간격 상자 같은 위젯은 레지스트리 명령이 아니라 `{html}` 위젯이며 메뉴에는 없다.
+- 리본 단추 그림은 기존 SVG를 쓰고, 새 명령(오려 두기, 복사, 모두 선택, 쪽 맞춤…)은 간단히 그린 아이콘이다. 다크 모드는 없다.
