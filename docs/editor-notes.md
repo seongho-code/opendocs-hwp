@@ -336,3 +336,55 @@ SQUARE/TIGHT/THROUGH는 사각형으로 보고 줄이 그 사각형을 피해 �
 * [관찰] HWPX 도형은 `hp:sz` 다음 `hp:pos` 등 한글 순서를 지켜야 한다(`hwpx_element`가 그 순서로 만든다). 일부 샘플은 `curSz`가 0.
 * [스펙] 한글 기본 채움은 흰색, 선 굵기 0.12mm(33 단위), 검정.
 * 한계: 그라데이션/그림 채움은 편집하지 못한다. 도형은 본문 목록에만 만든다.
+
+## 수식 (equation)
+
+두 어댑터가 읽던 수식(`kind: 'equation'`)을 편집기에서 그리고, 넣고, 고칩니다. 서버 쪽은 `app/equations.py`,
+브라우저 쪽은 `static/js/eqlayout.js`(스크립트 해석·조판, DOM 없음)와 `static/js/equation.js`(대화상자·선택·키).
+
+### 모델
+
+항목은 개체 공통 필드(`inline`, `width`, `height`, `pos`, `outMargin`)에 `eq`가 더해진 모양입니다.
+
+```
+eq: {script, size (HWPUNIT, 1000 = 10pt), color "#RRGGBB", lineMode "CHAR"|"LINE", baseLine 0..100 (%), version, font}
+```
+
+* HWPX: `hp:equation`의 version/baseLine/textColor/baseUnit/lineMode/font 속성, `hp:script`, 상자는 `hp:sz`. [관찰: hwpxlib SimpleEquation]
+* HWP5: `eqed` CTRL_HEADER(개체 공통, 상자는 16..24바이트)와 `HWPTAG_EQEDIT`: 속성(비트 0 = 줄 모드), 스크립트(WORD 길이 + WCHAR),
+  글자 크기 DWORD, 색 COLORREF, 기준선 short, 0인 WORD, 버전 문자열, 글꼴 문자열. [스펙 표 104/105 + 관찰: hwplib basic_수식.hwp,
+  글꼴 문자열이 빈 파일도 있다] 알 수 없는 속성 비트와 문자열 뒤의 바이트는 수정할 때 그대로 둔다.
+* 새 수식은 새 컨트롤 규약(`tmp`/`created`/`~tmp`)으로 글자처럼 취급하는 개체로만 넣는다. HWP5는 라이브러리 쓰기 모듈의
+  `SectionWriter.equation`을 그대로 써서 HWPX 요소에서 레코드를 만든다.
+* 아는 수식의 `eq`·`width`·`height`가 내보낸 값과 다르면 그 부분만 고친다(HWPX: 속성·`hp:script`·`hp:sz`, HWP5: EQEDIT 데이터·
+  CTRL_HEADER 크기). 같으면 손대지 않아 바이트까지 같다. 고친 문단은 저장된 줄 배치를 버린다. 배치 필드(`pos`, `outMargin`,
+  `inline`)는 수식에서 편집하지 않는다.
+* 서버 검사: 스크립트는 문자열(2만 자 이하, XML에 못 쓰는 제어 문자·서로게이트 금지), 크기 1~200pt, 색 `#RRGGBB`, 줄 모드, 기준선 0~100,
+  상자 1~0xFFFFFF, 새 수식은 `inline: true`. 어긋나면 400.
+
+### 스크립트 해석 (`eqlayout.js`)
+
+문법 출처: 한컴 공개 문서 「한글 문서 파일 형식 - 수식」 revision 1.3(cdn.hancom.com/link/docs/한글문서파일형식_수식_revision1.3.pdf)과
+샘플의 스크립트. 문서에 있는 것: `{}` 묶음, `~` 빈칸, `` ` `` 1/4 빈칸, `"…"` 낱말 묶음, `#` 줄 바꿈, `&` 칸 맞춤, `rm`/`it`/`bold`,
+기본 함수(sin cos … 로만체, 앞 글자를 띄우면 이탤릭), `over atop sqrt root..of ^ _ sup sub`, `int oint sum prod union inter lim` +
+`from…to`/`_ ^`, `left…right`, `matrix pmatrix bmatrix dmatrix`, `pile lpile rpile cases eqalign`, `bigg`, `not`, `rel buildrel`,
+`choose binom`, 글자 장식(hat check tilde acute grave dot ddot bar vec dyad arch under), `color {R,G,B}`, 그리스 문자(대소문자
+구분), 연산·관계·화살표 기호. 알 수 없는 낱말은 이탤릭 글자로, 해석이 막히면 그 글자를 건너뛰어 항상 무언가 그린다(예외를 던지지 않는다).
+
+* [추정] 항은 빈칸으로 가른다. `over`의 분자는 앞쪽의 빈칸 없이 이어진 낱말들, 분모는 뒤쪽의 같은 묶음이다(`x+1 over y`는 (x+1)/y).
+  묶음 없는 첨자 인수는 빈칸·`{`·명령어 앞까지 이어진다(`x^2+1`은 2+1이 위 첨자).
+* [관찰] 한글이 저장한 `(a+b) ^{2} = a ^{2} + 2ab+b ^{2}`(10pt)의 상자는 1.01 x 0.116 pt-em 정도(너비 10105, 높이 1163, 기준선 89 %)이고
+  우리 조판은 거의 같은 크기를 낸다. 나머지 크기(분수 간격, 첨자 크기 0.62, 행렬 간격 등)는 [추정]이다. 큰 기호(∑ ∏ ∫ ∪ ∩ 괄호 근호)는
+  글꼴 글리프 대신 SVG 경로로 그려 글꼴과 상관없이 같은 모양이 나온다.
+* 그리기: 저장된 상자의 기준선 비율(`baseLine`)에 글을 맞춰 자연 크기로 그린다(저장된 너비에 맞춰 늘이지 않는다). 새 수식이나
+  고친 수식은 조판이 잰 너비·높이·기준선으로 저장한다. 글줄 안에서는 수식의 기준선이 글줄 기준선에 놓이고 줄 높이에 반영된다
+  (`layout.js` `objectBase`).
+
+### 편집기
+
+* `수식` 대화상자: Ctrl+N, M(쪽 구성 연쇄 키 뒤), 도구 모음 단추, 오른쪽 단추 메뉴(수식 넣기/편집), 선택한 수식에서 Enter·Alt+Enter·
+  더블클릭·`개체 속성`. 스크립트 입력, 식 틀 단추(분수, 제곱근, 합, 적분 …)와 기호 단추, 실시간 미리 보기, 글자 크기(pt), 글자 색.
+* 클릭하면 수식이 선택(테두리만, 크기 조절 손잡이는 없음)되고 Delete, 복사, 되돌리기가 그림과 같이 동작한다.
+* 한계: 한글의 수식 편집기 팔레트 전체는 없다. `ladder/sladder/longdiv/lsub/lsup`는 일반 표/무시로 대신한다. 글자 모양(수식 안 글꼴)과
+  `scale`, 줄 모드(LINE)의 그리기 차이, 수식 번호/캡션 편집, 떠 있는 수식의 위치 편집은 하지 않는다. 한글 뷰어와 크기·간격이
+  조금 다를 수 있다.

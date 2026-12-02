@@ -24,6 +24,7 @@ from .common import (
 )
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import sections as secs
@@ -192,6 +193,7 @@ class HwpxAdapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
 
@@ -504,6 +506,9 @@ class HwpxAdapter:
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
             self.pic_base[key] = (item["width"], item["height"])
             self.obj_base[key] = OBJ.snapshot(item)
+        elif kind == "equation":
+            item["eq"] = EQ.export_hwpx(el)
+            self.eq_base[key] = EQ.snapshot(item)
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
@@ -977,6 +982,8 @@ class HwpxAdapter:
                 changed = True
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
                 changed |= self._apply_object(it)
+            if it.get("kind") == "equation" and it["c"] in self.eq_base:
+                changed |= self._apply_equation(it)
             for lst in it.get("lists", ()):
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
@@ -1087,6 +1094,8 @@ class HwpxAdapter:
             return self._build_picture(it)
         if it.get("kind") == "shape":
             return self._build_shape(it)
+        if it.get("kind") == "equation":
+            return self._build_equation(it)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwpx(self, it)
         if it.get("kind") in secs.SECTION_KINDS:
@@ -1126,6 +1135,26 @@ class HwpxAdapter:
         if not it["inline"]:
             self._apply_object({**it, "c": key})
         return pic
+
+    def _build_equation(self, it: dict) -> ET.Element:
+        eq, width, height = EQ.check_new(it)
+        el = EQ.hwpx_build(eq, width, height)
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.eq_base[key] = EQ.snapshot({**it, "eq": eq})
+        return el
+
+    def _apply_equation(self, it: dict) -> bool:
+        """A known equation: script, size and attributes, only when the editor changed them."""
+        el = self.reg.get(it["c"])
+        if not isinstance(el, ET.Element) or el.tag != HP + "equation":
+            raise EditError(f"{it['c']} is not an equation")
+        ch = EQ.changes(self.eq_base[it["c"]], it)
+        if ch is None:
+            return False
+        EQ.hwpx_apply(el, *ch)
+        self.eq_base[it["c"]] = EQ.snapshot({**it, "eq": ch[0]})
+        return True
 
     def _build_shape(self, it: dict) -> ET.Element:
         """A new line, rectangle, ellipse or text box (see objects.py)."""

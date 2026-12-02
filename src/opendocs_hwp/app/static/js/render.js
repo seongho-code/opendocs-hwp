@@ -3,6 +3,7 @@
 
 import { fontStack, boldWorks } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
+import { renderEquation } from './eqlayout.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -274,6 +275,10 @@ export function renderPage(page, env, { binUrl }) {
         break;
       }
       case 'object': {
+        if (e.item?.kind === 'equation' && e.item.eq) {
+          s += renderEquation(e);
+          break;
+        }
         const label = OBJECT_LABEL[e.item?.kind] || '개체';
         s += `<g class="object"><rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="#fafafa" stroke="#9a9a9a" stroke-width="12" stroke-dasharray="60 40"/>` +
           `<text x="${r1(e.x + e.w / 2)}" y="${r1(e.y + e.h / 2 + 300)}" text-anchor="middle" style="font-family:${esc(fontStack(''))};font-size:900px" fill="#888">${label}</text></g>`;

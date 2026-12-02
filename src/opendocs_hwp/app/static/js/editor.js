@@ -8,6 +8,7 @@ import { installTableEditing } from './table-editor.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
 import { installFurniture } from './furniture.js';
+import { installEquations } from './equation.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -1278,3 +1279,4 @@ installTableEditing(Editor);
 installPictures(Editor);
 installObjects(Editor);
 installFurniture(Editor);
+installEquations(Editor);

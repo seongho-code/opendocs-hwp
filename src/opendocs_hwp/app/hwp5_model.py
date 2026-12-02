@@ -24,6 +24,7 @@ from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furnitu
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import equations as EQ
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
@@ -453,6 +454,7 @@ class Hwp5Adapter:
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
+        self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
@@ -619,6 +621,11 @@ class Hwp5Adapter:
                 self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "equation":
             item.update(object_common(data))
+            rec = node.child(R.TAG_EQEDIT)
+            item["eq"] = (EQ.parse_eqedit(rec.rec.data) if rec is not None else None) or {
+                "script": "", "size": 1000, "color": "#000000", "lineMode": "CHAR", "baseLine": 0,
+                "version": EQ.DEFAULT_VERSION, "font": EQ.DEFAULT_FONT}
+            self.eq_base[key] = EQ.snapshot(item)
         elif kind == "cold":
             item["cols"] = _column_def(data)
         if item["kind"] in ("table", "picture", "shape", "equation", "ole"):
@@ -1173,6 +1180,8 @@ class Hwp5Adapter:
                 continue
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
                 self._reset_lines(para)
+            if it.get("kind") == "equation" and it["c"] in self.eq_base and self._apply_equation(ctrl, it) and para:
+                self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             for lst in it.get("lists", ()):
@@ -1302,6 +1311,8 @@ class Hwp5Adapter:
             return self._build_picture(it, level)
         if it.get("kind") == "shape":
             return self._build_shape(it, level)
+        if it.get("kind") == "equation":
+            return self._build_equation(it, level)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwp5(self, it, level)
         if it.get("kind") in secs.SECTION_KINDS:
@@ -1357,6 +1368,37 @@ class Hwp5Adapter:
         if not it["inline"]:
             self._apply_object(ctrl, {**it, "c": key})
         return raw, ctrl
+
+    def _build_equation(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new inline equation: the eqed CTRL_HEADER and EQEDIT record as the writer makes them from HWPX."""
+        eq, width, height = EQ.check_new(it)
+        el = EQ.hwpx_build(eq, width, height, 1000 + len(self.created))
+        records = SectionWriter(None, {}).equation(el)
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("eqed"))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.eq_base[key] = EQ.snapshot({**it, "eq": eq})
+        return raw, ctrl
+
+    def _apply_equation(self, ctrl: Node, it: dict) -> bool:
+        """A known equation: EQEDIT record and the box in the CTRL_HEADER, only when the editor changed them."""
+        if not isinstance(ctrl, Node) or ctrl.rec.tag != R.TAG_CTRL_HEADER or _ctrl_id(ctrl.rec.data) != "eqed":
+            raise EditError(f"{it['c']} is not an equation")
+        ch = EQ.changes(self.eq_base[it["c"]], it)
+        if ch is None:
+            return False
+        eq, width, height = ch
+        rec = ctrl.child(R.TAG_EQEDIT)
+        if rec is None or len(ctrl.rec.data) < 24:
+            raise EditError(f"{it['c']} has no equation record")
+        rec.rec.data = EQ.eqedit_data(eq, rec.rec.data)
+        if (width, height) != struct.unpack_from("<II", ctrl.rec.data, 16):
+            ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
+        self.eq_base[it["c"]] = EQ.snapshot({**it, "eq": eq})
+        self._changed = True
+        return True
 
     def _build_shape(self, it: dict, level: int) -> tuple[bytes, Node]:
         """A new line, rectangle, ellipse or text box: gso CTRL_HEADER, SHAPE_COMPONENT (+ text list) and the

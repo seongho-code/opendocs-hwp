@@ -325,3 +325,12 @@ dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .pages.drawing-tool, .pages.drawing-tool .page { cursor: crosshair; }
 .page svg.overlay .draw-preview { fill: rgba(47, 111, 237, 0.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
 dialog.fmt-dialog input.num.small { width: 52px; }
+
+/* 수식 dialog */
+dialog.eq-dialog { width: min(640px, calc(100vw - 32px)); }
+.eq-dialog .eq-palette { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.eq-dialog .eq-tpl { padding: 2px 8px; }
+.eq-dialog textarea.eq-script { width: 100%; box-sizing: border-box; font: 14px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
+.eq-dialog .eq-label { color: var(--muted); margin-top: 8px; }
+.eq-dialog .eq-preview { margin: 4px 0 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; min-height: 60px; background: #fff; overflow: auto; }
+.eq-dialog .eq-error { color: #b00020; min-height: 1em; }
