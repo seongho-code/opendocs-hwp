@@ -122,6 +122,10 @@ class Registry:
             self.objects[k] = obj  # keeps the object alive, so ids are never reused
         return k
 
+    def peek(self, obj: Any) -> str | None:
+        """The key of ``obj`` if it has one (no key is made)."""
+        return self._by_id.get(id(obj))
+
     def get(self, key: str) -> Any:
         try:
             return self.objects[key]
@@ -194,8 +198,76 @@ def merged_items(items: list[dict]) -> list[dict]:
     return out
 
 
+MAX_NESTING = 32
+
+
+def check_structure(model: Any) -> None:
+    """The model is a tree of the right kinds of values: sections hold paragraph lists, paragraphs hold items,
+    controls hold lists of paragraphs; ids are strings, shapes are integers. Everything below this is looked at by
+    the checks of each kind of control, which may assume this much."""
+    def bad(what: str):
+        raise EditError(f"bad model: {what}")
+
+    def text(value: Any, what: str) -> None:
+        if value is not None and not isinstance(value, str):
+            bad(f"{what} must be a string")
+
+    def number(value: Any, what: str) -> None:
+        if not isinstance(value, int) or isinstance(value, bool):
+            bad(f"{what} must be an integer")
+
+    def visit_list(paragraphs: Any, depth: int) -> None:
+        if depth > MAX_NESTING:
+            bad("lists nested too deeply")
+        if not isinstance(paragraphs, list):
+            bad("a paragraph list must be a list")
+        for p in paragraphs:
+            if not isinstance(p, dict):
+                bad("a paragraph must be an object")
+            text(p.get("key"), "a paragraph key")
+            text(p.get("tmp"), "a paragraph tmp id")
+            for f in ("ps", "st"):
+                number(p.get(f, 0), f"paragraph {f}")
+            if "ecs" in p:
+                number(p["ecs"], "paragraph ecs")
+            if not isinstance(p.get("items"), list):
+                bad("paragraph items must be a list")
+            for it in p["items"]:
+                if not isinstance(it, dict):
+                    bad("a paragraph item must be an object")
+                number(it.get("cs"), "item cs")
+                if "t" in it:
+                    if not isinstance(it["t"], str):
+                        bad("item text must be a string")
+                    continue
+                for f in ("c", "tmp", "kind", "from", "begin"):
+                    text(it.get(f), f"item {f}")
+                if it.get("lists") is not None:
+                    if not isinstance(it["lists"], list):
+                        bad("item lists must be a list")
+                    for lst in it["lists"]:
+                        if not isinstance(lst, dict):
+                            bad("a list must be an object")
+                        text(lst.get("key"), "a list key")
+                        text(lst.get("tmp"), "a list tmp id")
+                        visit_list(lst.get("paragraphs"), depth + 1)
+
+    if not isinstance(model, dict):
+        bad("the model must be an object")
+    sections = model.get("sections")
+    if not isinstance(sections, list) or not sections:
+        bad("sections must be a non-empty list")
+    for sec in sections:
+        if not isinstance(sec, dict):
+            bad("a section must be an object")
+        text(sec.get("key"), "a section key")
+        text(sec.get("tmp"), "a section tmp id")
+        visit_list(sec.get("paragraphs"), 0)
+
+
 def check_unique_keys(model: dict) -> None:
     """A control or paragraph key may appear once (it names one object)."""
+    check_structure(model)
     seen: set[str] = set()
 
     def visit_list(paragraphs: list[dict]) -> None:
