@@ -27,9 +27,10 @@ from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
 from . import equations as EQ
+from . import styles
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
     color_hex, field_change, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
     shallow, table_cells, table_struct,
 )
@@ -248,6 +249,8 @@ class DocInfo:
                 "widowOrphan": bool(attr1 >> 16 & 1), "keepWithNext": bool(attr1 >> 17 & 1),
                 "keepLines": bool(attr1 >> 18 & 1), "pageBreakBefore": bool(attr1 >> 19 & 1),
                 "tabDef": tab_def, "borderFill": border_fill,
+                "borderOffset": list(struct.unpack_from("<4h", d, 34)) if len(d) >= 42 else [0, 0, 0, 0],
+                "borderConnect": bool(attr1 >> 28 & 1),
             })
         return out
 
@@ -848,6 +851,7 @@ class Hwp5Adapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
         secs.check_model(model, self.page_base)
@@ -857,11 +861,15 @@ class Hwp5Adapter:
         plan = secs.plan_sections(keys, model["sections"])
         reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
-        self._add_shapes(model)
         self._add_border_fills(model)
+        self._add_shapes(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
+        style_plan = styles.plan_styles(model, DocInfo(self.file.docinfo).styles(), set(range(self.para_count)),
+                                  set(range(self.char_count)))
+        if style_plan is not None:
+            styles.hwp5_apply_styles(self, style_plan, self._set_mapping)
         # (old index or None, section tree, changed) in the model's order
         final: list[tuple[int | None, list[Node], bool]] = []
         new_keys: list[str] = []
@@ -890,11 +898,20 @@ class Hwp5Adapter:
                     self._changed = True
                 if "page" in sec and secs.hwp5_write_page(roots, sec["page"]):
                     self._changed = True
+                if "pageBorder" in sec and styles.hwp5_write_page_borders(
+                        secs.hwp5_secd(roots), sec["pageBorder"], set(range(self.border_count + 1))):
+                    self._changed = True
                 final.append((index, roots, self._changed))
         except Exception:
             for roots, old in zip(self.trees, saved):  # the sections keep their paragraphs
                 roots[:] = old
             raise
+        if style_plan is not None and style_plan.deleted:
+            self.style_map = dict(style_plan.map)
+        if style_plan is not None and style_plan.renumbers:
+            # styles were deleted: every paragraph header (also in unchanged sections) takes its new id
+            moved = styles.hwp5_renumber([roots for _, roots, _ in final], style_plan)
+            final = [(i, roots, changed or k in moved) for k, (i, roots, changed) in enumerate(final)]
         names = [f"BodyText/Section{i}" for i in range(len(final))]
         pending = {}
         for name, (index, roots, changed) in zip(names, final):
@@ -920,6 +937,14 @@ class Hwp5Adapter:
             raise EditError("this document's ID_MAPPINGS record is too old to add shapes")
         (n,) = struct.unpack_from("<i", data, 4 * index)
         struct.pack_into("<i", data, 4 * index, n + 1)
+        rec.data = bytes(data)
+
+    def _set_mapping(self, index: int, value: int) -> None:
+        rec = next(r for r in self.file.docinfo if r.tag == R.TAG_ID_MAPPINGS)
+        if len(rec.data) < 4 * (index + 1):
+            raise EditError("this document's ID_MAPPINGS record is too old to hold the style count")
+        data = bytearray(rec.data)
+        struct.pack_into("<i", data, 4 * index, value)
         rec.data = bytes(data)
 
     def _face_id(self, lang: int, face: str) -> int:
@@ -1007,6 +1032,7 @@ class Hwp5Adapter:
             added = new_shapes(model.get(f"{kind}Shapes"), count, kind)
             if kind == "para":
                 check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
+            check_border_refs(added, set(range(sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL) + 1)), kind)
             for _new_id, base, changes in added:
                 where = [i for i, r in enumerate(recs) if r.tag == tag]
                 source = recs[where[base]]
@@ -1085,6 +1111,10 @@ class Hwp5Adapter:
                 struct.pack_into("<I", d, 56, colorref(value))
             elif key == "shade":
                 struct.pack_into("<I", d, 60, colorref(value))
+            elif key == "borderFill":
+                if len(d) < 70:
+                    raise EditError("this document's character shapes have no border fill")
+                struct.pack_into("<H", d, 68, value)
             elif key == "strikeColor":
                 if len(d) < 74:
                     raise EditError("this document's character shapes have no strikeout color")
@@ -1103,6 +1133,14 @@ class Hwp5Adapter:
             struct.pack_into("<H", d, 30, h["id"] if kind in (2, 3) else 0)
             if len(d) >= 58:
                 struct.pack_into("<I", d, 54, h["level"])
+        if "borderFill" in changes:
+            struct.pack_into("<H", d, 32, changes["borderFill"])
+        if "borderOffset" in changes:
+            if len(d) < 42:
+                raise EditError("this document's paragraph shapes have no border offsets")
+            struct.pack_into("<4h", d, 34, *changes["borderOffset"])
+        if "borderConnect" in changes:
+            attr1 = attr1 & ~(1 << 28) | (1 << 28 if changes["borderConnect"] else 0)
         # margins are stored doubled
         for key, at in (("left", 4), ("right", 8), ("indent", 12), ("before", 16), ("after", 20)):
             if key in changes:

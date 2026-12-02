@@ -6,6 +6,7 @@
 
 import { width100, langOf, isCJK } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
+import { addParaBoxes, visibleBorderFill } from './parabox.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
 export const options = { useStored: true };
@@ -600,7 +601,9 @@ export function layoutParagraph(p, width, env, obs = null) {
   // [관찰] a paragraph that only holds objects placed above/below the text: 한글 keeps its empty line at
   // the objects' top (stored segment width 0), so the line adds no height after them
   const objectOnly = blocks.length > 0 && atoms.every(a => a.type === 'hidden' || a.type === 'anchor');
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: (ps.before || 0) + (lead || 0), after: ps.after || 0,
+  // 문단 테두리: the box gap above/below the text is room of its own (a file's stored layout already has it)
+  const gap = !stored && visibleBorderFill(env.bf(ps.borderFill)) ? ps.borderOffset || [0, 0, 0, 0] : [0, 0, 0, 0];
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: (ps.before || 0) + (lead || 0) + gap[2], after: (ps.after || 0) + gap[3],
     blocks, floats, wraps, stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
@@ -1414,8 +1417,8 @@ export function flatten(page, env) {
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
     out.push({ k: 'text', x, y, text, cs, anchor });
   }
-  page.flat = out;
-  return out;
+  page.flat = addParaBoxes(out, env);
+  return page.flat;
 }
 
 // The page border/background that applies to `page` ({k:'pageBorder', fill, border, bf}).

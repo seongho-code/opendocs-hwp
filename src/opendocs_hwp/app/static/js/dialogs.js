@@ -3,62 +3,23 @@
 // editor.setChar / editor.setPara, so mixed selections keep what they had.
 // Units in the UI: pt (1 pt = 100 HWPUNIT); line spacing in % or pt.
 
-const h = (tag, attrs = {}, ...kids) => {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') el.className = v;
-    else if (k === 'text') el.textContent = v;
-    else if (v === true) el.setAttribute(k, '');
-    else if (v !== false && v != null) el.setAttribute(k, v);
-  }
-  for (const kid of kids) el.append(kid);
-  return el;
-};
+import { h, select, number, row, open } from './dlgkit.js';
+import { borderPanel, readBorder, initialBorder, sameBorder, borderFillFor, mm, toUnits } from './borders.js';
+
+export { h, select, number, row, open };
 
 const pt = units => Number((units / 100).toFixed(2));
 const units = points => Math.round(Number(points) * 100);
-
-function select(id, options, value) {
-  const s = h('select', { id });
-  for (const [v, label] of options) s.append(h('option', { value: v, text: label }));
-  s.value = value;
-  return s;
-}
-
-function number(id, value, { min, max, step = 1 } = {}) {
-  return h('input', { id, type: 'number', value: String(value), min, max, step, class: 'num' });
-}
-
-function row(label, ...controls) {
-  return h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
-}
-
-function open(editor, { id, title, rows, extra, onApply }) {
-  document.getElementById(id)?.remove();
-  const preview = extra || '';
-  const dlg = h('dialog', { id, class: 'fmt-dialog' });
-  const form = h('form', { method: 'dialog' }, h('h2', { text: title }), h('div', { class: 'grid' }, ...rows), preview,
-    h('div', { class: 'buttons' }, h('button', { type: 'button', id: `${id}-cancel`, text: '취소' }),
-      h('button', { type: 'submit', id: `${id}-ok`, class: 'primary', text: '설정' })));
-  dlg.append(form);
-  document.body.append(dlg);
-  form.addEventListener('submit', e => {
-    e.preventDefault();
-    try { onApply(dlg); } finally { dlg.close(); }
-  });
-  dlg.querySelector(`#${id}-cancel`).addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => { dlg.remove(); editor.focus(); });
-  dlg.showModal();
-  dlg.querySelector('input, select')?.focus();
-  return dlg;
-}
 
 // ------------------------------------------------------------ character --
 
 const UNDERLINES = [['NONE', '없음'], ['BOTTOM', '아래쪽'], ['CENTER', '가운데'], ['TOP', '위쪽']];
 
-export function openCharDialog(editor) {
-  const cur = editor.env.cs(editor.currentCharShape());
+// `opts.shape` / `opts.onChanges(changes)`: edit another shape (a style's) instead of the text at the caret.
+export function openCharDialog(editor, opts = {}) {
+  const cur = opts.shape || editor.env.cs(editor.currentCharShape());
+  const borderInit = initialBorder(editor.doc, cur.borderFill);
+  const bpanel = borderPanel('cdb', borderInit);
   const script = cur.sup ? 'sup' : cur.sub ? 'sub' : 'none';
   const face = h('input', { id: 'cd-face', list: 'fmt-faces', value: cur.faces[0] || '', spellcheck: false, autocomplete: 'off' });
   const shadeNone = h('input', { id: 'cd-shade-none', type: 'checkbox', checked: !cur.shade });
@@ -79,7 +40,7 @@ export function openCharDialog(editor) {
       h('label', { class: 'inline' }, h('input', { id: 'cd-strike', type: 'checkbox', checked: !!cur.strike }), ' 취소선'))),
   ];
   const dlg = open(editor, {
-    id: 'char-dialog', title: '글자 모양', rows, extra: preview,
+    id: 'char-dialog', title: '글자 모양', tabs: [['기본', rows], ['테두리/배경', bpanel.rows]], extra: preview,
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const changes = {};
@@ -101,9 +62,12 @@ export function openCharDialog(editor) {
       }
       const sc = q('cd-script').value;
       if (sc !== script) Object.assign(changes, { sup: sc === 'sup', sub: sc === 'sub' });
-      if (Object.keys(changes).length) editor.setChar(changes);
+      const border = readBorder(d, 'cdb');
+      if (!sameBorder(border, borderInit)) changes.borderFill = borderFillFor(editor, cur.borderFill, border);
+      if (Object.keys(changes).length) (opts.onChanges || (c => editor.setChar(c)))(changes);
     },
   });
+  bpanel.wire(dlg);
   const q = id => dlg.querySelector(`#${id}`);
   const paint = () => {
     const p = q('cd-preview');
@@ -132,8 +96,17 @@ const PARA_ALIGNS = [['JUSTIFY', '양쪽 정렬'], ['LEFT', '왼쪽 정렬'], ['
 const LINE_KINDS = [['PERCENT', '글자에 따라 (%)'], ['FIXED', '고정 값 (pt)'], ['BETWEEN_LINES', '여백만 지정 (pt)'],
   ['AT_LEAST', '최소 (pt)']];
 
-export function openParaDialog(editor) {
-  const cur = editor.env.ps(editor.para(editor.sel.focus).ps);
+export function openParaDialog(editor, opts = {}) {
+  const cur = opts.shape || editor.env.ps(editor.para(editor.sel.focus).ps);
+  const borderInit = initialBorder(editor.doc, cur.borderFill);
+  const bpanel = borderPanel('pdb', borderInit);
+  const off = cur.borderOffset || [0, 0, 0, 0];
+  const borderRows = [...bpanel.rows,
+    row('간격 왼쪽 (mm)', number('pd-off-left', mm(off[0]), { min: 0, max: 200, step: 0.1 })),
+    row('간격 오른쪽 (mm)', number('pd-off-right', mm(off[1]), { min: 0, max: 200, step: 0.1 })),
+    row('간격 위쪽 (mm)', number('pd-off-top', mm(off[2]), { min: 0, max: 200, step: 0.1 })),
+    row('간격 아래쪽 (mm)', number('pd-off-bottom', mm(off[3]), { min: 0, max: 200, step: 0.1 })),
+    row('문단 테두리 연결', h('label', { class: 'inline' }, h('input', { id: 'pd-connect', type: 'checkbox', checked: !!cur.borderConnect }), ' 같은 테두리의 이웃 문단과 이어 그리기'))];
   const first = cur.indent > 0 ? 'in' : cur.indent < 0 ? 'out' : 'none';
   const lineValue = cur.lineType === 'PERCENT' ? cur.lineValue : pt(cur.lineValue);
   const rows = [
@@ -147,7 +120,7 @@ export function openParaDialog(editor) {
     row('줄 간격', select('pd-linetype', LINE_KINDS, cur.lineType), number('pd-linevalue', lineValue, { min: 0, max: 10000, step: 0.5 })),
   ];
   const dlg = open(editor, {
-    id: 'para-dialog', title: '문단 모양', rows,
+    id: 'para-dialog', title: '문단 모양', tabs: [['기본', rows], ['테두리/배경', borderRows]],
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const changes = {};
@@ -166,9 +139,20 @@ export function openParaDialog(editor) {
         changes.lineType = kind;
         changes.lineValue = lv;
       }
-      if (Object.keys(changes).length) editor.setPara(changes);
+      const border = readBorder(d, 'pdb');
+      if (!sameBorder(border, borderInit)) changes.borderFill = borderFillFor(editor, cur.borderFill, border);
+      const offsets = ['left', 'right', 'top', 'bottom'].map((k, i) => {
+        const v = Number(q(`pd-off-${k}`).value);
+        return mm(off[i]) === v ? off[i] : toUnits(v);
+      });
+      if (offsets.some(v => !Number.isFinite(v) || v < 0 || v > 20000)) return '테두리 간격은 0에서 70 mm 사이여야 합니다.';
+      if (offsets.some((v, i) => v !== off[i])) changes.borderOffset = offsets;
+      if (q('pd-connect').checked !== !!cur.borderConnect) changes.borderConnect = q('pd-connect').checked;
+      if (Object.keys(changes).length) (opts.onChanges || (c => editor.setPara(c)))(changes);
+      return null;
     },
   });
+  bpanel.wire(dlg);
   const sync = () => {
     dlg.querySelector('#pd-indent').disabled = dlg.querySelector('#pd-first').value === 'none';
   };

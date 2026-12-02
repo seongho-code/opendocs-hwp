@@ -244,8 +244,9 @@ def check_unique_keys(model: dict) -> None:
 
 UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
 CHAR_EDITABLE = ("faces", "size", "bold", "italic", "underline", "underlineColor", "strike", "strikeColor",
-                 "color", "shade", "sup", "sub", "ratio", "spacing")
-PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue", "heading")
+                 "color", "shade", "sup", "sub", "ratio", "spacing", "borderFill")
+PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue", "heading",
+                 "borderFill", "borderOffset", "borderConnect")
 
 
 def _is_color(value: Any) -> bool:
@@ -272,6 +273,7 @@ _CHAR_CHECKS = {
     "underlineColor": _is_color, "strikeColor": _is_color, "color": _is_color,
     "shade": lambda v: v is None or _is_color(v),
     "ratio": lambda v: _per_lang(v, 50, 200), "spacing": lambda v: _per_lang(v, -50, 50),
+    "borderFill": lambda v: _int_in(v, 0, 65535),
 }
 def _is_heading(v: Any) -> bool:
     return (isinstance(v, dict) and set(v) == {"type", "id", "level"} and v["type"] in HEADINGS
@@ -286,6 +288,9 @@ _PARA_CHECKS = {
     "indent": lambda v: _int_in(v, -1000000, 1000000),
     "before": lambda v: _int_in(v, -1000000, 1000000), "after": lambda v: _int_in(v, -1000000, 1000000),
     "lineType": lambda v: v in LINE_TYPES, "lineValue": lambda v: _int_in(v, 0, 1000000),
+    "borderFill": lambda v: _int_in(v, 0, 65535),
+    "borderOffset": lambda v: isinstance(v, list) and len(v) == 4 and all(_int_in(x, 0, 20000) for x in v),
+    "borderConnect": lambda v: isinstance(v, bool),
 }
 
 
@@ -317,6 +322,14 @@ def new_shapes(entries: Any, count: int, kind: str) -> list[tuple[int, int, dict
             changes["lineValue"] = e.get("lineValue", old.get("lineValue"))
         out.append((i, base, changes))
     return out
+
+
+def check_border_refs(added: list[tuple[int, int, dict]], valid: set[int], kind: str) -> None:
+    """New shapes may only point at border fills that exist (ids in ``valid``)."""
+    for new_id, _base, changes in added:
+        ref = changes.get("borderFill")
+        if ref is not None and ref not in valid:
+            raise EditError(f"{kind} shape {new_id} points at border fill {ref}, which does not exist")
 
 
 # -- bullets and numberings made in the editor --------------------------------

@@ -154,9 +154,10 @@ class Session:
                 raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
             _write_atomically(target, data)
             created = dict(doc.adapter.created)
+            style_map = {str(k): v for k, v in getattr(doc.adapter, "style_map", {}).items()}
             doc.adapter.export()  # new baseline: the next save writes only what changes from here
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
-            return doc.info() | {"created": created}
+            return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
 
 
 def _write_atomically(target: Path, data: bytes) -> None:

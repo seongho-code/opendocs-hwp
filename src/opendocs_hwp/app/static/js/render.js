@@ -4,6 +4,7 @@
 import { fontStack, boldWorks } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
+import { visibleBorderFill } from './parabox.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -103,7 +104,39 @@ function renderCell(e, ctx) {
   return s;
 }
 
-function renderLine(e, env, page) {
+// A paragraph border/background box ({x, y, w, h, bf}).
+function renderParaBox(e, ctx) {
+  const bf = e.bf;
+  const sd = bf.sides || {};
+  return fillRect({ color: bf.fill, gradient: bf.gradient, image: bf.image }, e.x, e.y, e.w, e.h, ctx) +
+    border(sd.top, e.x, e.y, e.x + e.w, e.y) + border(sd.bottom, e.x, e.y + e.h, e.x + e.w, e.y + e.h) +
+    border(sd.left, e.x, e.y, e.x, e.y + e.h) + border(sd.right, e.x + e.w, e.y, e.x + e.w, e.y + e.h);
+}
+
+// 글자 테두리/배경: one box around each stretch of characters that share a character shape with a border fill.
+function renderCharBorders(boxes, ox, baseline, env, ctx) {
+  let s = '';
+  let k = 0;
+  while (k < boxes.length) {
+    const b = boxes[k];
+    const bf = b.type === 'ch' ? env.bf(env.cs(b.cs).borderFill) : null;
+    if (!bf || !visibleBorderFill(bf)) { k += 1; continue; }
+    let m = k;
+    while (m + 1 < boxes.length && boxes[m + 1].type === 'ch' && boxes[m + 1].cs === b.cs) m += 1;
+    const size = env.cs(b.cs).size;
+    const x = ox + b.x;
+    const w = ox + boxes[m].x + boxes[m].w - x;
+    const y = baseline - size * 0.9;
+    const h = size * 1.15;
+    const sd = bf.sides || {};
+    s += fillRect({ color: bf.fill }, x, y, w, h, ctx) + border(sd.top, x, y, x + w, y) + border(sd.bottom, x, y + h, x + w, y + h) +
+      border(sd.left, x, y, x, y + h) + border(sd.right, x + w, y, x + w, y + h);
+    k = m + 1;
+  }
+  return s;
+}
+
+function renderLine(e, env, page, ctx) {
   const { line, x: ox, y: top } = e;
   const baseline = top + line.ascent;
   let s = '';
@@ -112,6 +145,7 @@ function renderLine(e, env, page) {
     s += `<text x="${r1(ox + line.x0)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(line.prefix.text)}</text>`;
   }
   const boxes = line.boxes;
+  s += renderCharBorders(boxes, ox, baseline, env, ctx);
   let k = 0;
   while (k < boxes.length) {
     const b = boxes[k];
@@ -267,7 +301,8 @@ export function renderPage(page, env, { binUrl }) {
       case 'pageBorder': s += renderPageBorder(e, ctx); break;
       case 'cell': s += renderCell(e, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
-      case 'line': s += renderLine(e, env, page); break;
+      case 'pbox': s += renderParaBox(e, ctx); break;
+      case 'line': s += renderLine(e, env, page, ctx); break;
       case 'picture': {
         const src = e.item?.src;
         if (src) s += `<image href="${esc(binUrl(src))}" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" preserveAspectRatio="none"/>`;

@@ -10,9 +10,13 @@ import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
 import { installColumns, setupColumnsUi } from './columns.js';
 import { setupContextMenu } from './contextmenu.js';
+import { installStyles, setupStylesUi } from './styles.js';
+import { installBorders, openPageBorderDialog } from './borders.js';
 
 installPageSetup(Editor);
 installColumns(Editor);
+installStyles(Editor);
+installBorders(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupEquationUi } from './equation.js';
 
@@ -86,12 +90,14 @@ function refreshStatus() {
 const COMMON_FACES = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '나눔고딕', '나눔명조',
   '나눔바른고딕', 'Apple SD Gothic Neo', 'AppleMyungjo', 'Arial', 'Times New Roman'];
 
-function setupFormatBar() {
+let styleOptionsFor = null;
+function fillStyleOptions() {
   const doc = editor.doc;
+  styleOptionsFor = doc.styles;
   const sel = $('#fmt-style');
   sel.textContent = '';
   for (const [label, type] of [['문단 스타일', 'PARA'], ['글자 스타일', 'CHAR']]) {
-    const styles = (doc.styles || []).filter(x => x.type === type);
+    const styles = (doc.styles || []).filter(x => x.type === type && !x.deleted);
     if (!styles.length) continue;
     const group = document.createElement('optgroup');
     group.label = label;
@@ -103,6 +109,11 @@ function setupFormatBar() {
     }
     sel.appendChild(group);
   }
+}
+
+function setupFormatBar() {
+  const doc = editor.doc;
+  fillStyleOptions();
   const faces = new Set();
   for (const cs of doc.charShapes) for (const f of cs.faces || []) if (f) faces.add(f);
   for (const f of COMMON_FACES) faces.add(f);
@@ -119,6 +130,7 @@ function refreshFormat(st) {
   const cs = st.charShape;
   const ps = st.paraShape;
   if (!cs || !ps) return;
+  if (editor.doc.styles !== styleOptionsFor) fillStyleOptions();
   const press = (id, on) => $(id).setAttribute('aria-pressed', on ? 'true' : 'false');
   press('#fmt-bold', cs.bold);
   press('#fmt-italic', cs.italic);
@@ -388,6 +400,9 @@ function refreshTableBar() {
 const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
 const pageUi = setupPageUi({ editor, toast, $ });
 const columnsUi = setupColumnsUi({ editor, toast, $ });
+setupStylesUi({ editor, $ });
+$('#pg-border').addEventListener('mousedown', e => e.preventDefault());
+$('#pg-border').addEventListener('click', () => openPageBorderDialog(editor));
 window.contextMenu = setupContextMenu({ editor, toast });
 
 function show(payload) {
@@ -429,6 +444,8 @@ async function save(path = null) {
     const res = await call('POST', `/api/doc/${state.info.id}/save`, { model: editor.serialize(), path });
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
     editor.markSaved(doc, res.created);
+    // styles were deleted: the ids above them moved, so the document is read again
+    if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
     toast(`${res.name}에 저장했습니다.`);
   } catch (err) {
     toast(err.message, 'error');

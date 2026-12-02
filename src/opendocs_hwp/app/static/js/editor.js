@@ -205,7 +205,7 @@ export class Editor {
   }
 
   signature(page) {
-    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey];
+    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), oid(this.doc.sections[page.si]?.pageBorder), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey];
     for (const e of page.items) parts.push(`${e.k}${oid(e.L || e.T || e.O || e.R)}:${e.li ?? ''}:${e.r0 ?? ''}-${e.r1 ?? ''}:${e.repeat ?? ''}@${Math.round(e.x)},${Math.round(e.y)}`);
     for (const n of page.notes) parts.push(`n${oid(n.R)}`);
     return parts.join('|');

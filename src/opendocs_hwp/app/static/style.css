@@ -301,6 +301,14 @@ body { display: flex; flex-direction: column; }
 .titlebar, .toolbar, .statusbar { flex: 0 0 auto; }
 
 /* -- page setup, section break, context menu (js/pagesetup.js, js/contextmenu.js) -- */
+dialog.fmt-dialog .tabs { display: flex; gap: 2px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+dialog.fmt-dialog .tab { border: 1px solid transparent; border-bottom: 0; background: none; padding: 4px 12px; border-radius: 5px 5px 0 0; cursor: pointer; }
+dialog.fmt-dialog .tab[aria-selected="true"] { border-color: var(--line); background: #fff; font-weight: 600; }
+dialog.fmt-dialog .tabpanel[hidden] { display: none; }
+dialog.fmt-dialog .style-list { width: 100%; box-sizing: border-box; }
+dialog.fmt-dialog .info { color: var(--muted); font-size: 12px; margin: 8px 0; line-height: 1.5; }
+dialog.fmt-dialog .buttons .grow { flex: 1; }
+dialog.fmt-dialog .note { margin: 0 0 8px; }
 dialog.fmt-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 8px; font-size: 12px; }
 dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .ctxmenu {
