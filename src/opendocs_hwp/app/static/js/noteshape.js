@@ -14,8 +14,8 @@ export const NOTE_FORMATS = [
   ['LATIN_CAPITAL', 'A, B, C'], ['LATIN_SMALL', 'a, b, c'], ['CIRCLED_LATIN_CAPITAL', 'Ⓐ, Ⓑ, Ⓒ'],
   ['CIRCLED_LATIN_SMALL', 'ⓐ, ⓑ, ⓒ'], ['HANGUL_SYLLABLE', '가, 나, 다'], ['CIRCLED_HANGUL_SYLLABLE', '㉮, ㉯, ㉰'],
   ['HANGUL_JAMO', 'ㄱ, ㄴ, ㄷ'], ['CIRCLED_HANGUL_JAMO', '㉠, ㉡, ㉢'], ['HANGUL_PHONETIC', '일, 이, 삼'],
-  ['IDEOGRAPH', '一, 二, 三'], ['CIRCLED_IDEOGRAPH', '㊀, ㊁, ㊂'], ['DECAGON_CIRCLE', '십각형 원'],
-  ['DECAGON_CIRCLE_HANJA', '십각형 원 한자'], ['SYMBOL', '기호 (*, †, ‡, §)'], ['USER_CHAR', '사용자 문자'],
+  ['IDEOGRAPH', '一, 二, 三'], ['CIRCLED_IDEOGRAPH', '㊀, ㊁, ㊂'],
+  ['SYMBOL', '기호 (*, †, ‡, §)'], ['USER_CHAR', '사용자 문자'],
 ];
 const FULL_LENGTH = 14692344;
 const NUMBERINGS = [['CONTINUOUS', '앞 구역에 이어서'], ['ON_SECTION', '구역마다 새로 시작'], ['ON_PAGE', '쪽마다 새로 시작']];
@@ -72,7 +72,7 @@ function rowsFor(p, kind, s) {
   // 한글 writes a huge number (the longest line) for 'whole width'
   const lenMode = s.lineLength <= 0 ? 'preset' : s.lineLength >= FULL_LENGTH / 2 ? 'full' : 'custom';
   return [
-    row('번호 모양', select(`${p}-format`, NOTE_FORMATS, s.format)),
+    row('번호 모양', select(`${p}-format`, NOTE_FORMATS.some(f => f[0] === s.format) ? NOTE_FORMATS : [...NOTE_FORMATS, [s.format, s.format]], s.format)),
     row('사용자 문자', h('input', { id: `${p}-userChar`, type: 'text', maxlength: '1', value: s.userChar, class: 'num' })),
     row('앞 장식 문자', h('input', { id: `${p}-prefix`, type: 'text', maxlength: '1', value: s.prefix, class: 'num' })),
     row('뒤 장식 문자', h('input', { id: `${p}-suffix`, type: 'text', maxlength: '1', value: s.suffix, class: 'num' })),

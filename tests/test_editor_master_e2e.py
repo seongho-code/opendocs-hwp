@@ -273,3 +273,31 @@ def test_note_shape_saves_hwp(server, chrome, tmp_path):
     got = check(path, True)["sections"][0]["noteShapes"]["footnote"]
     assert got["format"] == "HANGUL_SYLLABLE" and got["suffix"] == "." and got["start"] == 3 and got["lineType"] == "DOT"
     assert page.errors() == []
+
+
+# -- 쪽 번호: every number shape, the first page number of a section ------------------------------
+
+
+def test_page_number_dialog_formats_and_section_start(server, chrome, tmp_path):
+    path = two_pages(tmp_path / "pn.hwpx")
+    page = Page(chrome, server, path)
+    force_second_page(chrome)
+    chrome.js("registry.run('page.number')")
+    chrome.wait("document.querySelector('dialog.form') !== null")
+    formats = chrome.js("[...document.querySelectorAll('dialog.form select[name=format] option')].map(o => o.value)")
+    assert len(formats) == 15 and "CIRCLED_HANGUL_JAMO" in formats and "IDEOGRAPH" in formats
+    chrome.js("""(() => { const f = document.querySelector('dialog.form');
+      f.querySelector('select[name=format]').value = 'HANGUL_SYLLABLE';
+      f.querySelector('input[name=start]').value = '3';
+      f.querySelector('button.primary').click(); })()""")
+    chrome.wait("editor.doc.sections[0].pageStart === 3")
+    assert chrome.js("editor.layout.pages.map(p => p.number)") == [3, 4]
+    text = page_text(chrome, 0) + page_text(chrome, 1)
+    assert "다" in text and "라" in text  # 3 and 4 written as 가나다라
+    page.save()
+    model = check(path, False)["sections"][0]
+    assert model["pageStart"] == 3
+    # 0 gives the continuation back
+    assert chrome.js("editor.setPageStart(0, 0)") is True
+    assert chrome.js("editor.layout.pages.map(p => p.number)") == [1, 2]
+    assert page.errors() == []
