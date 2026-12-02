@@ -76,6 +76,10 @@ python3 -m venv .venv
   새 글머리표·번호 정의는 저장할 때 문서에 추가합니다
 - 글자 모양(Alt+L)·문단 모양(Alt+T) 대화상자: 글꼴·크기·장평·자간·색, 여백·들여쓰기·내어쓰기·문단 위아래 간격·줄 간격
 - 찾기(Ctrl+F)·바꾸기(Ctrl+H, 모두 바꾸기 포함), 인쇄(Ctrl+P, 화면과 같은 쪽 나눔)
+- 메뉴 막대(파일·편집·보기·입력·서식·쪽·보안·검토·도구·표)와 탭 리본(기본·입력·서식·쪽·검토·보기, 표 안이나 개체를 고르면 나타나는
+  표·그리기 탭), 서식 줄, 상태 표시줄의 쪽 이동·확대 비율. 메뉴·리본·오른쪽 단추 메뉴가 한 명령 목록을 함께 씁니다
+- 큰 문서: 고친 문단부터만 다시 배치하고 앞뒤가 같아지면 나머지 쪽은 그대로 씁니다. 보이는 쪽만 그립니다
+  (1000쪽 문서에서 글자 입력 약 9 ms, HWP 저장 약 1.7초)
 - 줄·쪽 나눔(5단계): 고치지 않은 문단은 파일에 한글이 저장해 둔 줄 나눔과 세로 위치를 그대로 따르므로 한글과 같은 자리에서
   줄과 쪽이 나뉩니다. 고친 문단부터는 이 컴퓨터의 글꼴로 다시 계산합니다. 다단(여러 단, 구분선 포함)도 표시합니다
 
@@ -350,6 +354,8 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 브라우저 편집기: OLE 개체·차트 표시와 편집 | Chrome에서 확인, 한글 뷰어 확인 전 |
 | 브라우저 편집기: 변경 추적 | Chrome에서 확인, 한글 뷰어 확인 전 |
 | 브라우저 편집기: 차례, 개요 보기, 찾아가기, 문서 정보, 보기 방식, 자동 저장 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 메뉴 막대·탭 리본·상태 표시줄 | Chrome에서 확인 |
+| 브라우저 편집기: 큰 문서(1000쪽) 증분 조판·쪽 그리기 | 처음부터 한 조판과 같은지 무작위 편집으로 비교 |
 
 확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
 
@@ -396,6 +402,8 @@ src/opendocs_hwp/
       js/tables.js, pictures.js, objects*.js, furniture.js, pagesetup.js, columns.js, equation.js, eqlayout.js,
       js/styles.js, borders.js, parabox.js, marks.js, charmap.js, lists.js, dialogs.js, find.js, print.js,
       js/contextmenu.js  기능별 편집 동작과 대화상자 (eqlayout.js: 수식 스크립트 해석·조판)
+      js/commands.js, cmd-defs.js, cmd-layout.js, ribbon.js, menubar.js, icons.js
+                        명령 목록(이름·단축키·상태·동작)과 그 배치(메뉴·리본·서식 줄)
 ```
 
 설계 근거와 한글 실제 출력에서 관찰한 사실은 [docs/hwpx-writing-notes.md](docs/hwpx-writing-notes.md)와
@@ -423,6 +431,8 @@ src/opendocs_hwp/
 `tests/test_hwp5_to_hwpx.py`는 HWP 5.0 → HWPX 변환을,
 `tests/test_editor_tables2*.py`·`test_editor_format2*.py`·`test_editor_draw3*.py`·`test_editor_ole*.py`·`test_editor_track*.py`·
 `test_editor_docfeat*.py`는 표 2차, 글자·문단 확장·탭·눈금자, 그리기 3차, OLE·차트, 변경 추적, 문서 기능을,
+`tests/test_editor_ui_e2e.py`는 메뉴·리본(모든 명령이 배치되어 있는지)을, `tests/test_editor_perf.py`는 증분 조판이
+처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
