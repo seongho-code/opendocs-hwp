@@ -1068,6 +1068,23 @@ function planIncremental(doc, env, prev) {
 }
 
 export function layoutDocument(doc, env, prev = null) {
+  const L = layoutCore(doc, env, prev);
+  noteLastPages(L);
+  return L;
+}
+
+// 바탕쪽 of 마지막 쪽: the last page of every section (the display list of a page depends on it).
+function noteLastPages(L) {
+  const last = new Map();
+  for (const p of L.pages) last.set(p.si, p);
+  const old = L.env.lastPages;
+  L.env.lastPages = last;
+  const first = L.env.masterEdit ? firstMasterPage(L) : -1;
+  L.env.masterFirst = first;
+  if (old) for (const [si, p] of last) if (old.get(si) !== p && hasExtended(L.doc, si)) { delete p.flat; delete p.idx; }
+}
+
+function layoutCore(doc, env, prev = null) {
   const plan = prev ? planIncremental(doc, env, prev) : null;
   if (plan?.same) return { ...prev, env, doc };
   const ckSecs = [];
@@ -1658,6 +1675,52 @@ export function layoutDocument(doc, env, prev = null) {
   return { pages, env, doc, ck: { useStored: options.useStored, secs: ckSecs, final: ckFinal } };
 }
 
+// ----------------------------------------------------------- master pages --
+
+// The section whose master pages a section shows: its own, or the nearest section before it that has any
+// (한글's "앞 구역 바탕쪽 사용": a section without master pages of its own).
+export function masterOwner(doc, si) {
+  for (let k = si; k >= 0; k--) if (doc.sections[k]?.masterPages?.length) return k;
+  return -1;
+}
+
+function hasExtended(doc, si) {
+  const o = masterOwner(doc, si);
+  return o >= 0 && doc.sections[o].masterPages.some(m => m.type === 'LAST_PAGE' || m.type === 'OPTIONAL_PAGE');
+}
+
+// The master pages drawn on `page`: [{mp, si, k}]. 양쪽/홀수/짝수 first (홀수/짝수 over 양쪽), then 마지막 쪽 or
+// 임의 쪽 [추정: it replaces the page's own master page unless it asks for 겹침 (pageDuplicate)].
+export function mastersOn(doc, page, env) {
+  const o = masterOwner(doc, page.si);
+  if (o < 0) return [];
+  const mps = doc.sections[o].masterPages;
+  const at = type => mps.findIndex(m => m.type === type);
+  const side = page.number % 2 === 0 ? 'EVEN' : 'ODD';
+  let base = at(side);
+  if (base < 0) base = at('BOTH');
+  let special = mps.findIndex(m => m.type === 'OPTIONAL_PAGE' && m.pageNumber === page.number);
+  if (special < 0 && env.lastPages?.get(page.si) === page) special = at('LAST_PAGE');
+  const pick = k => ({ mp: mps[k], si: o, k });
+  if (special >= 0) return mps[special].pageDuplicate && base >= 0 ? [pick(base), pick(special)] : [pick(special)];
+  return base >= 0 ? [pick(base)] : [];
+}
+
+// Edit mode: the first page that shows the master page being edited (the caret lives there).
+function firstMasterPage(L) {
+  const m = L.env.masterEdit;
+  for (const p of L.pages) if (mastersOn(L.doc, p, L.env).some(e => e.si === m.si && e.k === m.k)) return p.index;
+  return -1;
+}
+
+// What besides the document makes the display list of a page differ (a cached list is used only for the same key).
+export function pageKey(page, env) {
+  let k = '';
+  if (env.masterEdit) k += `E${env.masterEdit.si}:${env.masterEdit.k}:${env.masterFirst === page.index ? 1 : 0}`;
+  if (hasExtended(env.doc, page.si)) k += env.lastPages?.get(page.si) === page ? 'L' : '';
+  return k;
+}
+
 // ---------------------------------------------------------- display list --
 
 // Absolute drawing/hit-testing entries of a page:
@@ -1667,11 +1730,31 @@ export function layoutDocument(doc, env, prev = null) {
 //   {k:'text', x, y, text, cs, anchor}
 //   {k:'rule', x, y, w}
 export function flatten(page, env) {
-  if (page.flat) return page.flat;
+  const key = pageKey(page, env);
+  if (page.flat && page.flatKey === key) return page.flat;
+  page.flatKey = key;
+  delete page.idx;
   const out = [];
   const hide = page.hide || {};
   const bg = pageBorder(page, env, hide);
   if (bg) out.push(bg);
+  // 바탕쪽 behind the body (in front of it when the page asks for it); 감추기 바탕쪽 leaves it out
+  const masterFront = [];
+  const masterOut = [];
+  if (!hide.masterPage) {
+    for (const { mp, si, k } of mastersOn(env.doc, page, env)) {
+      const g0 = page.g;
+      const R = placeList(`m${si}:${k}`, mp.paragraphs, g0.body.w, env);
+      const editing = env.masterEdit && env.masterEdit.si === si && env.masterEdit.k === k && env.masterFirst === page.index;
+      zGroups = [];
+      curSerial = 0;
+      const mine = [];
+      emitList(R, g0.body.x, g0.body.y, mine, env, 0, editing ? 'master' : 'masterView', g0.body.x, g0.body.x + g0.body.w, page);
+      (mp.pageFront ? masterFront : masterOut).push(...zOrdered(mine, zGroups));
+    }
+  }
+  out.push(...masterOut);
+  if (env.masterEdit) out.push({ k: 'dimStart' });
   const behind = page.items.filter(e => e.behind);
   const front = page.items.filter(e => !e.behind);
   zGroups = [];
@@ -1719,7 +1802,9 @@ export function flatten(page, env) {
     out.push({ k: 'text', x, y, text, cs, anchor });
   }
   // z-order first: it moves entries by the indices recorded while drawing; the boxes go in after
-  page.flat = addParaBoxes(zOrdered(out, zGroups), env);
+  const ordered = zOrdered(out, zGroups);
+  if (masterFront.length) ordered.push(...masterFront);
+  page.flat = addParaBoxes(ordered, env);
   return page.flat;
 }
 
@@ -1912,7 +1997,7 @@ function pageRecords(page, pageIndex, env) {
   const lines = [];
   const cells = [];
   for (const e of flatten(page, env)) {
-    if (e.k === 'line') lines.push({ ...e, pageIndex });
+    if (e.k === 'line') { if (e.zone !== 'masterView') lines.push({ ...e, pageIndex }); }
     else if (e.k === 'cell') cells.push({ ...e, pageIndex });
   }
   page.idx = { pageIndex, lines, cells, byPara: groupLines(lines) };

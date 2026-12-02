@@ -368,8 +368,10 @@ function renderPageBorder(e, ctx) {
 export function renderPage(page, env, { binUrl }) {
   const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl };
   let s = `<rect class="paper" x="0" y="0" width="${page.width}" height="${page.height}" fill="#fff"/>`;
+  let dimmed = false;
   for (const e of flatten(page, env)) {
     switch (e.k) {
+      case 'dimStart': s += '<g class="dim" opacity="0.35">'; dimmed = true; break;
       case 'pageBorder': s += renderPageBorder(e, ctx); break;
       case 'cell': s += renderCell(e, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
@@ -400,6 +402,7 @@ export function renderPage(page, env, { binUrl }) {
       default: break;
     }
   }
+  if (dimmed) s += '</g>';
   return ctx.defs ? `<defs>${ctx.defs}</defs>${s}` : s;
 }
 
