@@ -21,6 +21,8 @@ from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
 from . import sections as secs
+from . import masterpage as MP
+from . import notes as NOTES
 from . import columns as COLS
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from . import marks
@@ -534,6 +536,7 @@ class Hwp5Adapter:
         self.pic_base = {}
         self.mark_names = {}
         self.page_base = {}
+        self.note_base = {}
         self.obj_base = {}
         self.chart_base = {}
         self.cols_base = {}
@@ -551,7 +554,12 @@ class Hwp5Adapter:
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
-            model["sections"].append(secs.keyed(self, key, self._section(roots, paragraphs)))
+            sec = self._section(roots, paragraphs)
+            secd = secs.hwp5_secd(roots)
+            sec["masterPages"] = MP.hwp5_export(self, secd)
+            sec["noteShapes"] = NOTES.hwp5_export(secd)
+            self.note_base[key] = copy.deepcopy(sec["noteShapes"])
+            model["sections"].append(secs.keyed(self, key, sec))
         return model
 
     # -- tracked changes (app/track.py, layouts: hwp5/track.py) --
@@ -1182,6 +1190,8 @@ class Hwp5Adapter:
         check_furniture(model)
         marks.check_model(model, self.mark_names)
         secs.check_model(model, self.page_base)
+        MP.check_model(model, "hwp")
+        NOTES.check_model(model, self.note_base)
         secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
                         lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
         keys = secs.assign_keys(self, len(self.trees))
@@ -1230,6 +1240,13 @@ class Hwp5Adapter:
                     self._changed = True
                 if "pageBorder" in sec and styles.hwp5_write_page_borders(
                         secs.hwp5_secd(roots), sec["pageBorder"], set(range(self.border_count + 1))):
+                    self._changed = True
+                secd = secs.hwp5_secd(roots)
+                page = sec.get("page") or self.page_base.get(new_keys[-1]) or {}
+                base = self.note_base.get(new_keys[-1])
+                if MP.hwp5_apply(self, secd, sec, page):
+                    self._changed = True
+                if NOTES.hwp5_apply(secd, sec, base) | NOTES.hwp5_sync(roots, sec, base) | NOTES.hwp5_start(secd, sec):
                     self._changed = True
                 final.append((index, roots, self._changed))
         except Exception:

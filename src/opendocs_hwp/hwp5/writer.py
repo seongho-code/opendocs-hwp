@@ -51,6 +51,8 @@ NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_
                "CIRCLED_LATIN_CAPITAL", "CIRCLED_LATIN_SMALL", "HANGUL_SYLLABLE", "CIRCLED_HANGUL_SYLLABLE",
                "HANGUL_JAMO", "CIRCLED_HANGUL_JAMO", "HANGUL_PHONETIC", "IDEOGRAPH", "CIRCLED_IDEOGRAPH",
                "DECAGON_CIRCLE", "DECAGON_CIRCLE_HANJA"]
+#: Number shapes of notes: the numbering ones plus 0x80 (four characters in turn) and 0x81 (a user character).
+NOTE_FORMATS = {name: i for i, name in enumerate(NUM_FORMATS)} | {"SYMBOL": 0x80, "USER_CHAR": 0x81}
 H_ALIGN = {"JUSTIFY": 0, "LEFT": 1, "RIGHT": 2, "CENTER": 3, "DISTRIBUTE": 4, "DISTRIBUTE_SPACE": 5}
 V_ALIGN = {"BASELINE": 0, "TOP": 1, "CENTER": 2, "BOTTOM": 3}
 HEADING = {"NONE": 0, "OUTLINE": 1, "NUMBER": 2, "BULLET": 3}
@@ -844,7 +846,7 @@ class SectionWriter:
         suffix = _int(c.get("suffixChar"), _char(fmt.get("suffixChar")) if fmt is not None else 0)
         ctrl_id = _cid("fn  " if c.tag == HP + "footNote" else "en  ")
         data = ctrl_id + struct.pack("<IHHII", _int(c.get("number"), 1), prefix, suffix,
-                                     NUM_FORMATS.index(shape) if shape in NUM_FORMATS else 0,
+                                     NOTE_FORMATS.get(shape, 0),
                                      _int(c.get("instId")) & 0xFFFFFFFF)
         # A note's list header has 8 bytes after the property (spec 4.3.10.4).
         head = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub)) + b"\x00" * 8
@@ -860,7 +862,7 @@ class SectionWriter:
         fmt = c.find(HP + "autoNumFormat")
         get = (lambda k, d="": fmt.get(k, d) if fmt is not None else d)
         shape = get("type", "DIGIT")
-        attr = kinds[kind] | (NUM_FORMATS.index(shape) if shape in NUM_FORMATS else 0) << 4
+        attr = kinds[kind] | NOTE_FORMATS.get(shape, 0) << 4
         attr |= (1 if get("supscript") == "1" else 0) << 12
         return struct.pack("<IHHHH", attr, _int(c.get("num"), 1), _char(get("userChar")),
                            _char(get("prefixChar")), _char(get("suffixChar")))
@@ -1399,7 +1401,55 @@ class SectionWriter:
         fills = {f.get("type"): f for f in sp.findall(HP + "pageBorderFill")}
         for kind in ("BOTH", "EVEN", "ODD"):
             out.append(_rec(R.TAG_PAGE_BORDER_FILL, 1, self.page_border_fill(fills.get(kind))))
+        out += self.master_pages(sp)
         return out
+
+    def master_pages(self, sp: ET.Element) -> list[R.Record]:
+        """The master pages of a section definition: LIST_HEADER + paragraphs after the page border/fill records.
+        The records carry no page type, the k-th list is 양쪽, 홀수, 짝수 [추정, spec 4.3.10.1]: a missing type
+        before a present one is written as an empty list. 마지막 쪽/임의 쪽 (확장 바탕쪽) cannot be written."""
+        refs = sp.findall(HP + "masterPage")
+        if not refs:
+            return []
+        if self.package is None:
+            raise R.HwpError("master pages need the package they are in")
+        items = {m.id: m.href for m in self.package.manifest()}
+        by_type: dict[str, ET.Element] = {}
+        for ref in refs:
+            href = items.get(ref.get("idRef", ""))
+            if href is None or href not in self.package:
+                raise R.HwpError(f"master page {ref.get('idRef')!r} is not in the package")
+            root = self.package.xml(href).root
+            kind = root.get("type", "BOTH")
+            if kind not in ("BOTH", "ODD", "EVEN"):
+                raise R.HwpError(f"cannot write a {kind} master page (확장 바탕쪽) to HWP 5.0")
+            by_type[kind] = root
+        order = ("BOTH", "ODD", "EVEN")
+        last = max(order.index(k) for k in by_type)
+        out: list[R.Record] = []
+        for kind in order[:last + 1]:
+            root = by_type.get(kind)
+            sub = root.find(HP + "subList") if root is not None else None
+            paragraphs = sub.findall(HP + "p") if sub is not None else []
+            data = struct.pack("<hHI", max(len(paragraphs), 1), 0, 0)
+            data += struct.pack("<IIBB", _int(sub.get("textWidth")) if sub is not None else 0,
+                                _int(sub.get("textHeight")) if sub is not None else 0,
+                                _int(sub.get("hasTextRef")) if sub is not None else 0,
+                                _int(sub.get("hasNumRef")) if sub is not None else 0) + b"\x00" * 16
+            out.append(_rec(R.TAG_LIST_HEADER, 1, data))
+            if paragraphs:
+                out += self.shifted(self.paragraph_list(paragraphs, 0), 1)
+            else:  # an empty list still needs a paragraph
+                out += self.shifted(self.blank_paragraph(), 1)
+        return out
+
+    @staticmethod
+    def blank_paragraph() -> list[R.Record]:
+        header = struct.pack("<IIHBBHHHI", 1 | 0x80000000, 0, 0, 0, 0, 1, 0, 1, 0) + b"\x00\x00"
+        return [_rec(R.TAG_PARA_HEADER, 0, header),
+                _rec(R.TAG_PARA_TEXT, 1, b"\r\x00"),
+                _rec(R.TAG_PARA_CHAR_SHAPE, 1, struct.pack("<II", 0, 0)),
+                _rec(R.TAG_PARA_LINE_SEG, 1, struct.pack("<9i", 0, 0, 1000, 1000, 850, 600, 0, 0, 0x60000))]
 
     @staticmethod
     def page_def(pp: ET.Element | None) -> bytes:
@@ -1421,7 +1471,7 @@ class SectionWriter:
         numbering = np_.find(HP + "numbering") if np_ is not None else None
         placement = np_.find(HP + "placement") if np_ is not None else None
         kind = fmt.get("type", "DIGIT") if fmt is not None else "DIGIT"
-        attr = NUM_FORMATS.index(kind) if kind in NUM_FORMATS else 0
+        attr = NOTE_FORMATS.get(kind, 0)
         places = {"EACH_COLUMN": 0, "MERGED_COLUMN": 1, "RIGHT_MOST_COLUMN": 2, "END_OF_DOCUMENT": 0,
                   "END_OF_SECTION": 1}
         if placement is not None:

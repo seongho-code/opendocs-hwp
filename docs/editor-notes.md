@@ -878,3 +878,32 @@ Alt를 혼자 눌렀다 떼거나 F10(Shift/Ctrl 없이)이면 메뉴 막대로 
 - 줄이 늘어나 뒤 쪽이 전부 밀리는 편집(Enter 등)은 끝까지 다시 조판하고 쪽 기록을 다시 만든다. 열기는 모든 쪽을 한 번 `flatten`한다(1000쪽 0.5 s).
 - 서버 HWP 내보내기/검증은 문단마다 `_Tok` 객체를 만든다(1000쪽 0.9 s + 1.3 s).
 - 저장 때 모델 전체를 JSON으로 보낸다(1000쪽 6 MB).
+
+## 바탕쪽, 각주/미주 모양, 구역 시작 쪽 번호 (서버 쪽까지)
+
+표시: [스펙] / [관찰] / [추정]. **이 절은 서버·파일 형식 쪽만 구현했습니다. 브라우저 쪽(바탕쪽 편집 모드, 대화상자, 조판 반영)은 아직 없습니다.**
+
+### 모델
+- `sections[k].masterPages`: `[{key|tmp, type, pageNumber, pageDuplicate, pageFront, width, height, paragraphs}]` (`app/masterpage.py`).
+  `type`은 BOTH/ODD/EVEN/LAST_PAGE/OPTIONAL_PAGE. `key`가 있으면 파일의 바탕쪽, `tmp`면 새 것, 목록에서 빠진 기존 것은 지워진다.
+  내용은 보통 문단 목록(글, 표, 그림, 도형)이다. 머리말·꼬리말·쪽 번호·새 번호·감추기·각주/미주·구역/단 정의·필드·책갈피는 새로 넣을 수 없다(400).
+  바탕쪽이 없는 구역은 앞 구역 것을 쓴다(앞 구역 바탕쪽 사용) [추정: 파일에 플래그가 없음].
+- `sections[k].noteShapes`: `{footnote, endnote}`, 각각 `format`(17가지 + `SYMBOL` 0x80 + `USER_CHAR` 0x81), `userChar`, `prefix`, `suffix`, `sup`, `start`,
+  `numbering`(CONTINUOUS/ON_SECTION/ON_PAGE; 미주는 ON_PAGE 불가), `place`, `beneath`, `lineLength/Type/Width/Color`, `above/below/between` (`app/notes.py`).
+  파일과 다른 모양만 검사·저장하고 나머지 바이트는 그대로다. 모양이 바뀌면 구역의 각 노트(HWPX `footNote@suffixChar`와 안의 `autoNum`, HWP5 `fn  `/`en  `와 `atno`)도 같은 장식·번호 모양으로 고친다.
+- `sections[k].pageStart`(구역 첫 쪽 번호, 0 = 이어서)도 이제 저장한다(HWPX `startNum@page`, HWP5 `secd` 바이트 20–21).
+
+### 파일
+- HWPX: `hp:secPr/hp:masterPage@idRef` → manifest → `Contents/masterPageN.xml`(루트 `hm:masterPage`, `hp:subList` 하나). 새 바탕쪽은 부분·manifest·spine·`masterPageCnt`를 만들고 지우면 모두 없앤다.
+  검사기가 바탕쪽 부분(루트, type, subList, 참조)과 쓰이지 않는/없는 idRef를 검사한다. 이름·id는 [추정](실제 한글 파일을 보지 못함).
+- HWP 5.0: `secd` 아래 `PAGE_BORDER_FILL` 뒤의 `LIST_HEADER`(34바이트) + 문단 [관찰: basic_바탕쪽.hwp, 양쪽 하나]. 레코드에 종류가 없어 k번째를 양쪽·홀수·짝수로 본다 [추정].
+  홀수/짝수만 있으면 앞의 빈 목록을 채워 쓴다. 마지막 쪽/임의 쪽(확장 바탕쪽)은 쓰지 못해 400/`HwpError`.
+- 변환: HWPX→HWP는 `writer.master_pages`, HWP→HWPX는 기존 변환기(순서로 종류 정함). 각주 번호 모양 0x80/0x81을 양쪽 변환기가 처리한다.
+- FOOTNOTE_SHAPE는 28바이트(구분선 길이가 4바이트 INT32, 스펙 표의 26과 다름) [관찰]. 길이의 음수 값(-1 기본, 시료 -4)의 뜻은 모른다 [추정].
+
+### 시험
+`tests/test_editor_master.py`(92개: 두 형식의 만들기/고치기/지우기, 홀짝, 그림·도형·표, 둘째 구역, 거부 값, 변환 양방향, 시료 basic_바탕쪽/각주미주, 노트 모양, 구역 시작 쪽 번호, 바이트 동일). HWP 시료는 레코드 스트림 기준 동일(복합 파일 틀은 새로 씀).
+
+### 한계 / 하지 않은 것
+- 브라우저: 바탕쪽 화면 표시·편집 모드, 바탕쪽/각주·미주 모양/쪽 번호 대화상자(시작 번호, 모든 번호 모양), 조판의 각주 번호·구분선·간격·위치 반영, e2e 시험은 **구현하지 않았다**.
+- 확장 바탕쪽은 HWP5에 쓰지 못한다. 바탕쪽 안 개체의 스타일 삭제 재번호는 HWPX에서 따라가지 않는다.

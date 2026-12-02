@@ -34,6 +34,8 @@ from . import ole as OLEA
 from .. import chart as CH
 from .. import ole as OLE
 from . import sections as secs
+from . import masterpage as MP
+from . import notes as NOTES
 from . import columns as COLS
 from . import styles
 from . import track as TRK
@@ -479,11 +481,14 @@ class HwpxAdapter:
         self.pic_base = {}
         self.mark_names = {}
         self.page_base = {}
+        self.note_base = {}
         self.obj_base = {}
         self.cols_base = {}
         self.eq_base = {}
         self.chart_base = {}
         self.cap_base = {}
+        self.master_new = []
+        self.master_gone = []
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "tabDefs": self.tab_defs(), "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "track": self.track_tables(), "sections": []}
@@ -496,7 +501,11 @@ class HwpxAdapter:
         for key, section in zip(keys, sections):
             root = section.root
             paragraphs = [self._paragraph(p) for p in root.findall(HP + "p")]
-            model["sections"].append(secs.keyed(self, key, self._section(root, paragraphs)))
+            sec = self._section(root, paragraphs)
+            sec["masterPages"] = MP.hwpx_export(self, section)
+            sec["noteShapes"] = NOTES.hwpx_export(root)
+            self.note_base[key] = copy.deepcopy(sec["noteShapes"])
+            model["sections"].append(secs.keyed(self, key, sec))
         return model
 
     @staticmethod
@@ -912,6 +921,8 @@ class HwpxAdapter:
         check_furniture(model)
         marks.check_model(model, self.mark_names)
         secs.check_model(model, self.page_base)
+        MP.check_model(model, "hwpx")
+        NOTES.check_model(model, self.note_base)
         secs.check_refs(model, self, lambda o: isinstance(o, ET.Element) and o.tag == HP + "secPr",
                         lambda o: isinstance(o, ET.Element) and (o.tag == HP + "colPr" or o.find(HP + "colPr") is not None))
         sections = self.file.sections
@@ -961,12 +972,21 @@ class HwpxAdapter:
                 if "pageBorder" in sec and styles.hwpx_write_page_borders(
                         secs.hwpx_sec_pr(section.root), sec["pageBorder"], self.border_ids):
                     self.file.package.mark_dirty(section.name)
+                page = sec.get("page") or self.page_base.get(new_keys[si]) or {}
+                if MP.hwpx_apply(self, section, sec, page):
+                    self.file.package.mark_dirty(section.name)
+                if NOTES.hwpx_apply(section.root, sec, self.note_base.get(new_keys[si])):
+                    self.file.package.mark_dirty(section.name)
+                if NOTES.hwpx_start(section.root, sec):
+                    self.file.package.mark_dirty(section.name)
             if style_plan is not None:
                 self._finish_styles(style_plan, final)
         except Exception:
+            MP.hwpx_rollback(self)
             for name in added:  # no half-made sections stay behind
                 secs.hwpx_drop_section(self, name)
             raise
+        MP.hwpx_finish(self)
         self._prune_track()
         if added:
             self.file._sections_changed = True
