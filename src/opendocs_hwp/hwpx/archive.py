@@ -163,7 +163,7 @@ class HwpxPackage:
         names = []
         for ref in hpf.iter(_OPF + "itemref"):
             item = items.get(ref.get("idref", ""))
-            if item and item.id != "header" and "xml" in item.media_type and item.href in self:
+            if item and item.id != "header" and not item.id.startswith("masterpage") and "xml" in item.media_type and item.href in self:
                 names.append(item.href)
         return names
 

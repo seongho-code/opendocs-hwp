@@ -17,6 +17,7 @@ import pytest
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer, load
 from opendocs_hwp.hwp5.document import HwpFile
+from opendocs_hwp.hwp5.records import HwpError
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.editor import HwpxFile
 from opendocs_hwp.hwpx.validate import validate_hwpx
@@ -265,13 +266,43 @@ def test_open_edit_and_save_hwp(server, tmp_path):
     assert body_text(reread)[:3] == ["첫 문단 — 고침", "끼운 문단", "둘째 문단"]
 
 
-def test_hwp_cannot_be_saved_as_hwpx(server, tmp_path):
+def test_hwp_saved_as_hwpx(server, tmp_path):
     path = tmp_path / "c.hwp"
     path.write_bytes(sample_doc().to_hwp_bytes())
     _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
+    model = copy.deepcopy(doc["model"])
+    set_text(model["sections"][0]["paragraphs"][0], "HWPX로 저장")
     out = tmp_path / "c.hwpx"
+    status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model, "path": str(out)})
+    assert status == 200, saved
+    assert saved["saveFormat"] == "hwpx" and saved["name"] == "c.hwpx"
+    assert validate_hwpx(out.read_bytes()) == []
+    text = HwpxFile.open(out).text
+    assert "HWPX로 저장" in text and "둘째 문단" in text
+    # the original HWP file is untouched, and a second save keeps writing HWPX
+    assert HwpFile.open(path).text.startswith("첫 문단")
+    set_text(model["sections"][0]["paragraphs"][1], "두 번째 저장")
+    status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
+    assert status == 200, saved
+    assert "두 번째 저장" in HwpxFile.open(out).text
+    # reopening the HWPX shows what the HWP showed
+    reread = load(out.read_bytes()).export()
+    assert body_text(reread)[:2] == ["HWPX로 저장", "두 번째 저장"]
+
+
+def test_hwp_that_cannot_be_converted_is_not_written(server, tmp_path, monkeypatch):
+    from opendocs_hwp.app import server as server_module
+
+    def refuse(data):
+        raise HwpError("nothing to convert")
+
+    monkeypatch.setattr(server_module, "hwp_to_hwpx", refuse)
+    path = tmp_path / "d.hwp"
+    path.write_bytes(sample_doc().to_hwp_bytes())
+    _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
+    out = tmp_path / "d.hwpx"
     status, err, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": doc["model"], "path": str(out)})
-    assert status == 400 and "HWPX" in err["error"]
+    assert status == 400 and "nothing to convert" in err["error"]
     assert not out.exists()
 
 

@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from ..hwp5.document import HwpFile
 from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
+from ..hwp5.to_hwpx import convert as hwp_to_hwpx
 from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
@@ -134,8 +135,6 @@ class Session:
             if target is None:
                 raise ApiError("choose where to save the new document")
             save_format = _format_for(target)
-            if doc.adapter.format == "hwp" and save_format == "hwpx":
-                raise ApiError("an HWP 5.0 document cannot be saved as HWPX yet")
             if not target.parent.is_dir():
                 raise ApiError(f"no such folder: {target.parent}")
             doc.adapter.created = {}
@@ -143,7 +142,7 @@ class Session:
                 doc.adapter.apply(model)
                 data = doc.adapter.to_bytes()
                 if save_format != doc.adapter.format:
-                    data = hwpx_to_hwp(data)
+                    data = hwpx_to_hwp(data) if save_format == "hwp" else hwp_to_hwpx(data)
             except (EditError, HwpError, KeyError, TypeError) as exc:
                 # the adapter state may be half-applied; re-reading the model resets the baseline
                 doc.adapter.export()

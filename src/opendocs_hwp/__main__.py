@@ -5,6 +5,7 @@
     opendocs-hwp fill IN OUT 이름=홍길동 [--replace OLD=NEW ...]
                                                  fill 누름틀 fields and replace text
     opendocs-hwp convert IN.hwpx OUT.hwp         write an HWPX document as HWP 5.0
+    opendocs-hwp convert IN.hwp OUT.hwpx         write an HWP 5.0 document as HWPX
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
 """
@@ -96,19 +97,31 @@ def _fill(args: argparse.Namespace) -> int:
 
 
 def _convert(args: argparse.Namespace) -> int:
-    if _is_hwp5(args.input):
+    suffix = Path(args.output).suffix.lower()
+    to_hwpx = _is_hwp5(args.input)
+    if to_hwpx and suffix == ".hwp":
         print(f"{args.input} is already HWP 5.0", file=sys.stderr)
         return 1
-    if Path(args.output).suffix.lower() != ".hwp":
+    if to_hwpx and suffix != ".hwpx":
+        print("an HWP 5.0 input needs an output name ending in .hwpx", file=sys.stderr)
+        return 1
+    if not to_hwpx and suffix != ".hwp":
         print("the output name must end in .hwp", file=sys.stderr)
         return 1
     try:
-        data = hwpx_to_hwp(args.input)
+        if to_hwpx:
+            from .hwp5.to_hwpx import convert_ex
+
+            data, warnings = convert_ex(args.input)
+            for line in warnings:
+                print(f"warning: {line}", file=sys.stderr)
+        else:
+            data = hwpx_to_hwp(args.input)
     except HwpError as exc:
         print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
         return 1
     Path(args.output).write_bytes(data)
-    errors = [i for i in validate_hwp(data) if i.severity == "error"]
+    errors = [i for i in (validate_hwpx(data) if to_hwpx else validate_hwp(data)) if i.severity == "error"]
     print(f"wrote {args.output}" + (f" ({len(errors)} validation error(s))" if errors else ""))
     return 1 if errors else 0
 
@@ -147,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     fill.add_argument("--replace", action="append", default=[], metavar="OLD=NEW")
     fill.set_defaults(run=_fill)
 
-    convert = sub.add_parser("convert", help="write an HWPX document as HWP 5.0 (.hwp)")
+    convert = sub.add_parser("convert", help="convert between HWPX and HWP 5.0 (by the input kind: .hwpx -> .hwp, .hwp -> .hwpx)")
     convert.add_argument("input")
     convert.add_argument("output")
     convert.set_defaults(run=_convert)
