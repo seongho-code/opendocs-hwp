@@ -96,7 +96,7 @@ def test_insert_resize_delete_undo_and_save(server, chrome, tmp_path, hwp):
     assert 0 < pic["width"] <= 42520 and abs(pic["width"] / pic["height"] - 2) < 0.01
     # the new picture is selected, with handles on the overlay, and drawn from the uploaded data
     assert chrome.js("!!editor.selectedPicture()")
-    assert chrome.js("document.querySelectorAll('.overlay rect.pic-handle').length") == 4
+    assert chrome.js("document.querySelectorAll('.overlay rect.pic-handle').length") == 8
     chrome.wait("[...document.querySelectorAll('.page svg.content image')].some(i => i.complete !== false)")
     assert image_loaded(page)
     width0 = pic["width"]

@@ -394,12 +394,13 @@ def test_context_menu_in_a_table_object_hook_and_header(server, chrome, tmp_path
     # 개체 속성: only offered when a hook exists and an object is selected
     chrome.js("editor.setSel(editor.firstPos('s0')); 1")
     x, y = page.line_point("s0", 0)
-    chrome.js("window.objectCalls = 0; editor.onObjectProperties = () => { window.objectCalls += 1; }; editor.selectedObject = () => ({}); 1")
+    assert chrome.js("typeof editor.onObjectProperties") == "function"  # objects.js opens its dialog
+    chrome.js("window.objectCalls = 0; editor.onObjectProperties = () => { window.objectCalls += 1; }; editor.selectedObject = () => ({ item: {} }); 1")
     contextmenu(chrome, x, y)
     assert "object" in menu_ids(chrome)
     pick(chrome, "object")
     assert chrome.js("window.objectCalls") == 1
-    chrome.js("delete editor.selectedObject; 1")
+    chrome.js("delete editor.selectedObject; delete editor.onObjectProperties; 1")
 
     # 머리말/꼬리말 지우기 inside a header
     chrome.js("editor.setSel(editor.firstPos('s0')); editor.insertHeaderFooter('header', 'BOTH'); 1")

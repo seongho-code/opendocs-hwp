@@ -224,7 +224,7 @@ def test_bad_new_pictures_are_refused_and_leave_the_file_alone(server, tmp_path,
     before = path.read_bytes()
     _, info = upload(server, doc["id"], png(4, 4))
     for bad in (new_picture("u77", 100, 100), new_picture(info["id"], 0, 100), new_picture(info["id"], 100, 10**9),
-                {**new_picture(info["id"], 100, 100), "inline": False}):
+                {**new_picture(info["id"], 100, 100), "inline": "no"}):
         model = copy.deepcopy(doc["model"])
         host = para(tmp="host")
         host["items"] = [bad]

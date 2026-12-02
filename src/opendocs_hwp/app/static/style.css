@@ -316,3 +316,12 @@ dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .ctxmenu button:disabled { color: #9aa3b2; cursor: default; }
 .ctxmenu kbd { font: inherit; font-size: 11px; color: var(--muted); }
 .ctxmenu .sep { height: 1px; margin: 4px 2px; background: var(--line); }
+
+/* -- objects: shape tools, drawing preview (js/objects.js) -- */
+.shapebar { padding: 3px 8px; }
+.shapebar .group { align-items: center; }
+.shapebar button { padding: 3px 7px; }
+.shapebar button[aria-pressed="true"] { background: #dbe6fd; border-color: #b9cdf6; }
+.pages.drawing-tool, .pages.drawing-tool .page { cursor: crosshair; }
+.page svg.overlay .draw-preview { fill: rgba(47, 111, 237, 0.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
+dialog.fmt-dialog input.num.small { width: 52px; }

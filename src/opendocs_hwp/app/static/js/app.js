@@ -11,6 +11,7 @@ import { installPageSetup, setupPageUi } from './pagesetup.js';
 import { setupContextMenu } from './contextmenu.js';
 
 installPageSetup(Editor);
+import { setupObjectUi } from './objects.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -605,6 +606,7 @@ async function uploadImage(blob) {
 }
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
+setupObjectUi(editor, { toast });
 
 // ------------------------------------------------------------------ start --
 

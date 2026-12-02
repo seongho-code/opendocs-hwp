@@ -151,6 +151,18 @@
     <button id="fb-endnote" title="미주 (Ctrl+N, E)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h10 M3 16h14 M12 12l2-1v5" /></svg><span>미주</span></button>
   </div>
 </nav>
+<!-- objects: shape tools and properties (js/objects.js) -->
+<nav class="toolbar shapebar" aria-label="도형 도구 모음">
+  <div class="group">
+    <button id="sb-line" title="선 (끌어서 그리기)"><svg viewBox="0 0 20 20"><path d="M3 16L17 4" /></svg><span>선</span></button>
+    <button id="sb-rect" title="사각형 (끌어서 그리기)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z" /></svg><span>사각형</span></button>
+    <button id="sb-ellipse" title="타원 (끌어서 그리기)"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7.5" ry="5.5" /></svg><span>타원</span></button>
+    <button id="sb-textbox" title="글상자 (끌어서 그린 뒤 안에 글 입력)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M6 8h8 M6 11h5" /></svg><span>글상자</span></button>
+  </div>
+  <div class="group">
+    <button id="sb-props" title="개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)"><svg viewBox="0 0 20 20"><path d="M4 3h9l3 3v11H4z M7 9h6 M7 12h6" /></svg><span>개체 속성</span></button>
+  </div>
+</nav>
 <main id="workspace" tabindex="-1"></main>
 <footer class="statusbar">
   <span id="st-page"></span>

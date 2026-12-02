@@ -306,3 +306,33 @@ Ctrl+N N/E)입니다.
   Shift+F10/메뉴 키로 캐럿에서 열리고, 화살표·Home/End·Enter, Esc/바깥 클릭/스크롤로 닫힙니다.
 - 시험: `tests/test_editor_pagesetup.py`(서버, 두 형식: 쪽 설정·구역 나누기·중간 구역·newNum/pageHiding·바이트 동일·잘못된 값 거부·HWPX→.hwp),
   `tests/test_editor_pagesetup_e2e.py`(Chrome: F7 가로 전환과 재조판, 구역 나누기와 구역별 설정, 되돌리기, 쪽 번호 다시 시작·감추기, 내어쓰기 기하, 오른쪽 메뉴).
+
+## 개체 속성, 이동, 도형 만들기, 어울림
+
+`src/opendocs_hwp/app/objects.py`(서버), `static/js/objects.js`(편집기), `layout.js`(어울림). [관찰] = 한글이 만든 샘플(`basic_글상자.hwp`, `basic_선-사각형-타원.hwp`, `basic_그림.hwp`)에서 확인, [스펙] = 공개 스펙 문서 그대로.
+
+### 규약
+
+* 그림·도형 항목: `kind` `picture|shape`, `inline`, `width`/`height`, `outMargin`, `pos`
+  (`vertRelTo/vertAlign/vertOffset/horzRelTo/horzAlign/horzOffset/flowWithText/allowOverlap/textFlow/textWrap`).
+* 새 도형: `tmp`, `kind:"shape"`, `shape.type` `rect|ellipse|line`, `shape.line`, `shape.fill`, 글상자는 `shape.text`(안쪽 여백, 세로 정렬)와 `lists[0]`.
+  서버가 만들고 `created`로 키를 돌려준다. 새 그림도 떠 있는 상태(`inline:false`)로 저장할 수 있다(그림은 인라인으로 만든 뒤 배치만 덧씌움).
+* 서버는 내보낼 때의 값(`obj_base`: 배치와 선/채움 스냅샷)과 달라진 필드만 쓴다. 바뀐 것이 없으면 바이트가 그대로다.
+  잘못된 값(열거형 밖, 음수 크기, 색 형식 등)은 400으로 거절한다.
+* 동선: 개체 더블클릭/Alt+Enter/도구줄 `sb-props`로 대화상자, 끌어서 이동(문단/쪽/종이 기준 오프셋, 앵커 문단은 그대로),
+  방향키 1mm, 핸들 8개로 크기 조절, 도구줄 선/사각형/타원/글상자 도구는 쪽 위에서 끌어 만든다(클릭만 하면 30x20mm).
+
+### 조판: 어울림(SQUARE)
+
+글자처럼 취급하지 않는 개체 중 TOP_AND_BOTTOM은 줄 앞에 차지하는 블록, BEHIND/IN_FRONT는 떠 있는 개체,
+SQUARE/TIGHT/THROUGH는 사각형으로 보고 줄이 그 사각형을 피해 양쪽으로 흐른다(`rowSlots`).
+한계: 저장된 줄 배치를 쓰는 편집 안 한 문단은 한글의 줄 그대로 두므로 다시 감싸지 않는다. 앵커 문단과 그 뒤의 다시 배치된
+문단(같은 쪽·단)만 감싼다. 셀/글상자 안에서는 감싸지 않는다.
+
+### 형식 사실
+
+* [관찰] HWP5 사각형 `SHAPE_COMPONENT_RECTANGLE`: 모서리 반지름 1바이트 + (x,y) 쌍이 이어진 4점(총 33바이트). 선: 시작/끝 (x,y)와 4바이트(20바이트).
+* [관찰] 글상자 `LIST_HEADER`는 30바이트(문단 수, 속성, 안쪽 여백 4개, 텍스트 폭 등), 줄/채움/그림자 레코드는 SHAPE_COMPONENT 꼬리에 있다.
+* [관찰] HWPX 도형은 `hp:sz` 다음 `hp:pos` 등 한글 순서를 지켜야 한다(`hwpx_element`가 그 순서로 만든다). 일부 샘플은 `curSz`가 0.
+* [스펙] 한글 기본 채움은 흰색, 선 굵기 0.12mm(33 단위), 검정.
+* 한계: 그라데이션/그림 채움은 편집하지 못한다. 도형은 본문 목록에만 만든다.
