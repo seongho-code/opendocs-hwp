@@ -355,18 +355,28 @@ class DocInfoWriter:
     @staticmethod
     def _tab_def(tp: ET.Element) -> bytes:
         attr = (1 if tp.get("autoTabLeft") == "1" else 0) | (2 if tp.get("autoTabRight") == "1" else 0)
-        items = list(tp.iter(HH + "tabItem"))
+        # 한글 puts each tab in both branches of an hp:switch: the unit-based value (HwpUnitChar case) and the
+        # binary one, which is twice as large (default branch). The binary format stores the latter.
+        stops: list[tuple[ET.Element, int]] = []
+        for switch in tp.findall(HP + "switch"):
+            default = switch.find(HP + "default")
+            case = switch.find(HP + "case")
+            if default is not None:
+                stops += [(it, 1) for it in default.findall(HH + "tabItem")]
+            elif case is not None:
+                stops += [(it, 2) for it in case.findall(HH + "tabItem")]
+        stops += [(it, 2 if it.get("unit") == "HWPUNIT" else 1) for it in tp.findall(HH + "tabItem")]
         seen, unique = set(), []
-        for it in items:  # 한글 puts each tab in both branches of an hp:switch
-            key = (it.get("pos"), it.get("type"))
+        for it, factor in stops:
+            key = (_int(it.get("pos")) * factor, it.get("type"))
             if key not in seen:
                 seen.add(key)
-                unique.append(it)
+                unique.append((it, factor))
         data = struct.pack("<Ii", attr, len(unique))
         kinds = {"LEFT": 0, "RIGHT": 1, "CENTER": 2, "DECIMAL": 3}
-        for it in unique:
+        for it, factor in unique:
             leader = it.get("leader", "NONE")
-            data += struct.pack("<iBBH", _int(it.get("pos")), kinds.get(it.get("type", "LEFT"), 0),
+            data += struct.pack("<iBBH", _int(it.get("pos")) * factor, kinds.get(it.get("type", "LEFT"), 0),
                                 BORDER_TYPES.index(leader) if leader in BORDER_TYPES else 0, 0)
         return data
 

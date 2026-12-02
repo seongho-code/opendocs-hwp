@@ -31,7 +31,8 @@ from . import equations as EQ
 from . import styles
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
+    EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
     color_hex, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
     shallow, table_cells, table_struct,
 )
@@ -203,8 +204,9 @@ class DocInfo:
             strike_color = struct.unpack_from("<I", d, 70)[0] if len(d) >= 74 else 0
             border_fill = struct.unpack_from("<H", d, 68)[0] if len(d) >= 70 else 0
             underline = UNDERLINES[attr >> 2 & 3]
-            line_shapes = ["SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
-                           "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM"]
+            line_shapes = LINE_SHAPES
+            shadow_x, shadow_y = struct.unpack_from("<bb", d, 50)
+            shadow_color = struct.unpack_from("<I", d, 64)[0] if len(d) >= 68 else 0xB2B2B2
             out.append({
                 "id": k,
                 "faces": [self.face(lang, faces[lang]) for lang in range(7)],
@@ -212,8 +214,12 @@ class DocInfo:
                 "offset": list(offset),
                 "italic": bool(attr & 1), "bold": bool(attr & 2),
                 "underline": underline, "underlineColor": color_hex(underline_color) or "#000000",
-                "outline": bool(attr >> 8 & 7), "shadow": bool(attr >> 11 & 3),
+                "outline": OUTLINES[attr >> 8 & 7] if (attr >> 8 & 7) < len(OUTLINES) else "NONE",
+                "shadow": SHADOWS[attr >> 11 & 3] if (attr >> 11 & 3) < len(SHADOWS) else "NONE",
+                "shadowColor": color_hex(shadow_color) or "#B2B2B2", "shadowX": shadow_x, "shadowY": shadow_y,
                 "emboss": bool(attr >> 13 & 1), "engrave": bool(attr >> 14 & 1),
+                "symMark": SYM_MARKS[attr >> 21 & 15] if (attr >> 21 & 15) < len(SYM_MARKS) else "NONE",
+                "useFontSpace": bool(attr >> 25 & 1), "useKerning": bool(attr >> 30 & 1),
                 "sup": bool(attr >> 15 & 1), "sub": bool(attr >> 16 & 1),
                 "strike": bool(attr >> 18 & 7), "strikeColor": color_hex(strike_color) or "#000000",
                 "color": color_hex(text_color) or "#000000", "shade": color_hex(shade_color),
@@ -250,9 +256,26 @@ class DocInfo:
                 "widowOrphan": bool(attr1 >> 16 & 1), "keepWithNext": bool(attr1 >> 17 & 1),
                 "keepLines": bool(attr1 >> 18 & 1), "pageBreakBefore": bool(attr1 >> 19 & 1),
                 "tabDef": tab_def, "borderFill": border_fill,
+                "condense": min(attr1 >> 9 & 0x7F, 75), "snapToGrid": bool(attr1 >> 8 & 1),
+                "vAlign": V_ALIGN_PARA[attr1 >> 20 & 3],
+                "lineWrap": LINE_WRAPS[min(struct.unpack_from("<I", d, 42)[0] & 3, 2)] if len(d) >= 46 else "BREAK",
                 "borderOffset": list(struct.unpack_from("<4h", d, 34)) if len(d) >= 42 else [0, 0, 0, 0],
                 "borderConnect": bool(attr1 >> 28 & 1),
             })
+        return out
+
+    def tab_defs(self) -> list[dict]:
+        """The tab definitions; positions in HWPUNIT (the file stores them doubled, like the margins)."""
+        out = []
+        for k, r in enumerate(self.by_tag.get(R.TAG_TAB_DEF, [])):
+            d = r.data
+            attr, count = struct.unpack_from("<Ii", d, 0)
+            tabs = []
+            for n in range(max(min(count, (len(d) - 8) // 8), 0)):
+                pos, kind, leader = struct.unpack_from("<iBB", d, 8 + 8 * n)
+                tabs.append({"pos": pos // 2, "type": TAB_TYPES[kind] if kind < len(TAB_TYPES) else "LEFT",
+                             "leader": BORDER_TYPES[leader] if leader < len(BORDER_TYPES) else "NONE"})
+            out.append({"id": k, "autoLeft": bool(attr & 1), "autoRight": bool(attr & 2), "tabs": tabs})
         return out
 
     def border_fills(self) -> dict[int, dict]:
@@ -492,7 +515,7 @@ class Hwp5Adapter:
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
-            "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
+            "tabDefs": info.tab_defs(), "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
             "styles": info.styles(), "sections": [],
         }
         keys = secs.assign_keys(self, len(self.trees))
@@ -913,6 +936,7 @@ class Hwp5Adapter:
         reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_border_fills(model)
+        self._add_tab_defs(model)
         self._add_shapes(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
@@ -1084,6 +1108,8 @@ class Hwp5Adapter:
             if kind == "para":
                 check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
             check_border_refs(added, set(range(sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL) + 1)), kind)
+            if kind == "para":
+                check_tab_refs(added, sum(1 for r in recs if r.tag == R.TAG_TAB_DEF))
             for _new_id, base, changes in added:
                 where = [i for i, r in enumerate(recs) if r.tag == tag]
                 source = recs[where[base]]
@@ -1097,6 +1123,27 @@ class Hwp5Adapter:
                 self._bump_mapping(slot)
                 changed = True
         if changed:
+            self.file.mark_dirty("DocInfo")
+
+    def _add_tab_defs(self, model: dict) -> None:
+        recs = self.file.docinfo
+        count = sum(1 for r in recs if r.tag == R.TAG_TAB_DEF)
+        added = new_tab_defs(model.get("tabDefs"), count)
+        for _new_id, d in added:
+            where = [i for i, r in enumerate(recs) if r.tag == R.TAG_TAB_DEF]
+            if where:
+                at, level = where[-1] + 1, recs[where[-1]].level
+            else:
+                before = [i for i, r in enumerate(recs) if r.tag in (R.TAG_CHAR_SHAPE, R.TAG_BORDER_FILL)]
+                if not before:
+                    raise EditError("this document's DocInfo has no place for a tab definition")
+                at, level = max(before) + 1, recs[max(before)].level
+            data = struct.pack("<Ii", (1 if d["autoLeft"] else 0) | (2 if d["autoRight"] else 0), len(d["tabs"]))
+            for t in d["tabs"]:
+                data += struct.pack("<iBBH", t["pos"] * 2, TAB_TYPES.index(t["type"]), BORDER_TYPES.index(t["leader"]), 0)
+            recs.insert(at, R.Record(R.TAG_TAB_DEF, level, data))
+            self._bump_mapping(10)
+        if added:
             self.file.mark_dirty("DocInfo")
 
     def _add_border_fills(self, model: dict) -> None:
@@ -1140,6 +1187,10 @@ class Hwp5Adapter:
                 struct.pack_into("<7B", d, 14, *value)
             elif key == "spacing":
                 struct.pack_into("<7b", d, 21, *value)
+            elif key == "relSize":
+                struct.pack_into("<7B", d, 28, *value)
+            elif key == "offset":
+                struct.pack_into("<7b", d, 35, *value)
             elif key == "size":
                 struct.pack_into("<i", d, 42, value)
             elif key == "italic":
@@ -1148,14 +1199,42 @@ class Hwp5Adapter:
                 bit(1, value)
             elif key == "underline":
                 attr = attr & ~(3 << 2) | UNDERLINES.index(value) << 2
+            elif key == "underlineShape":
+                attr = attr & ~(15 << 4) | LINE_SHAPES.index(value) << 4
+            elif key == "outline":
+                attr = attr & ~(7 << 8) | OUTLINES.index(value) << 8
+            elif key == "shadow":
+                attr = attr & ~(3 << 11) | SHADOWS.index(value) << 11
+            elif key == "shadowColor":
+                if len(d) < 68:
+                    raise EditError("this document's character shapes have no shadow color")
+                struct.pack_into("<I", d, 64, colorref(value))
+            elif key in ("shadowX", "shadowY"):
+                struct.pack_into("<b", d, 50 if key == "shadowX" else 51, value)
+            elif key == "emboss":
+                bit(13, value)
+            elif key == "engrave":
+                bit(14, value)
             elif key == "sup":
                 bit(15, value)
             elif key == "sub":
                 bit(16, value)
-            elif key == "strike":
+            elif key == "symMark":
+                attr = attr & ~(15 << 21) | SYM_MARKS.index(value) << 21
+            elif key == "useFontSpace":
+                bit(25, value)
+            elif key == "useKerning":
+                bit(30, value)
+            elif key in ("strike", "strikeShape"):
+                if key == "strikeShape" and "strike" in changes:
+                    continue
+                on = changes["strike"] if "strike" in changes else bool(attr >> 18 & 7)
+                shape = changes.get("strikeShape", LINE_SHAPES[attr >> 26 & 15] if (attr >> 26 & 15) < len(LINE_SHAPES) else "SOLID")
+                kept = attr >> 18 & 7 or 1
+                attr &= ~(15 << 26)
                 attr &= ~(7 << 18)
-                if value:
-                    attr = attr & ~(15 << 26) | 1 << 18  # solid line
+                if on:
+                    attr |= kept << 18 | LINE_SHAPES.index(shape) << 26
             elif key == "color":
                 struct.pack_into("<I", d, 52, colorref(value))
             elif key == "underlineColor":
@@ -1184,6 +1263,25 @@ class Hwp5Adapter:
             struct.pack_into("<H", d, 30, h["id"] if kind in (2, 3) else 0)
             if len(d) >= 58:
                 struct.pack_into("<I", d, 54, h["level"])
+        for key, bit_no in (("widowOrphan", 16), ("keepWithNext", 17), ("keepLines", 18), ("pageBreakBefore", 19),
+                            ("snapToGrid", 8)):
+            if key in changes:
+                attr1 = attr1 & ~(1 << bit_no) | (1 << bit_no if changes[key] else 0)
+        if "breakLatin" in changes:
+            attr1 = attr1 & ~(3 << 5) | BREAK_LATIN.index(changes["breakLatin"]) << 5
+        if "breakNonLatin" in changes:
+            attr1 = attr1 & ~(1 << 7) | (1 << 7 if changes["breakNonLatin"] == "BREAK_WORD" else 0)
+        if "condense" in changes:
+            attr1 = attr1 & ~(0x7F << 9) | changes["condense"] << 9
+        if "vAlign" in changes:
+            attr1 = attr1 & ~(3 << 20) | V_ALIGN_PARA.index(changes["vAlign"]) << 20
+        if "lineWrap" in changes:
+            if len(d) < 46:
+                raise EditError("this document's paragraph shapes have no second attribute field")
+            (a2,) = struct.unpack_from("<I", d, 42)
+            struct.pack_into("<I", d, 42, a2 & ~3 | LINE_WRAPS.index(changes["lineWrap"]))
+        if "tabDef" in changes:
+            struct.pack_into("<H", d, 28, changes["tabDef"])
         if "borderFill" in changes:
             struct.pack_into("<H", d, 32, changes["borderFill"])
         if "borderOffset" in changes:

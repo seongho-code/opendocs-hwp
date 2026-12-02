@@ -5,6 +5,7 @@ import { fontStack, boldWorks } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { visibleBorderFill } from './parabox.js';
+import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -21,7 +22,7 @@ function fontStyle(shape, lang, size) {
 }
 
 function textFill(shape, lang = 0, size = shape.size) {
-  if (shape.outline) return `fill="#fff" stroke="${shape.color}" stroke-width="${r1(shape.size / 40)}"`;
+  if (shape.outline && shape.outline !== 'NONE') return `fill="#fff" stroke="${shape.color}" stroke-width="${r1(shape.size / 40)}"`;
   if (shape.bold && !boldWorks(shape.faces[lang] || shape.faces[0] || '')) {
     return `fill="${shape.color}" stroke="${shape.color}" stroke-width="${r1(size / 28)}" stroke-linejoin="round"`;
   }
@@ -158,6 +159,9 @@ function renderLine(e, env, page, ctx) {
       k += 1;
       continue;
     }
+    if (b.type === 'tab' && b.leader && b.leader !== 'NONE') {
+      s += tabLeader(b.leader, ox + b.x, ox + b.x + b.w, baseline, b.size, env.cs(b.cs).color);
+    }
     if (b.type !== 'ch') {
       k += 1;
       continue;
@@ -166,7 +170,7 @@ function renderLine(e, env, page, ctx) {
     let m = k;
     const xs = [];
     let text = '';
-    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang) {
+    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
       xs.push(ox + boxes[m].x);
       text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : boxes[m].ch;
       if (boxes[m].ch === '­') xs.pop();
@@ -183,24 +187,21 @@ function renderLine(e, env, page, ctx) {
     if (shape.shade && shape.shade !== '#FFFFFF') {
       s += `<rect x="${r1(x1)}" y="${r1(baseline - shape.size * 0.85)}" width="${r1(x2 - x1)}" height="${r1(shape.size)}" fill="${shape.shade}"/>`;
     }
-    const ratio = (shape.ratio?.[b.lang] ?? 100) / 100;
+    // 글자 위치 (raised/lowered in % of the size) and the paragraph's 세로 정렬
+    y -= size * (shape.offset?.[b.lang] ?? 0) / 100;
+    y += vAlignShift(e.L?.ps?.vAlign, line.text, size);
+    const ratio = (shape.ratio?.[b.lang] ?? 100) / 100 * (b.sq || 1);
     const style = fontStyle(shape, b.lang, size);
-    if (text.trim()) {
-      if (shape.shadow) {
-        const d = shape.size * 0.06;
-        s += `<text x="${xs.map(v => r1((v + d) / ratio)).join(' ')}" y="${r1(y + d)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" fill="#b2b2b2">${esc(text)}</text>`;
-      }
-      s += `<text x="${xs.map(v => r1(v / ratio)).join(' ')}" y="${r1(y)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" ${textFill(shape, b.lang, size)}>${esc(text)}</text>`;
-    }
-    const thick = Math.max(shape.size * 0.05, 15);
-    if (shape.underline && shape.underline !== 'NONE') {
-      const uy = shape.underline === 'TOP' ? baseline - shape.size * 0.85 : shape.underline === 'CENTER' ? baseline - shape.size * 0.3 : baseline + shape.size * 0.1;
-      s += `<rect x="${r1(x1)}" y="${r1(uy)}" width="${r1(x2 - x1)}" height="${r1(thick)}" fill="${shape.underlineColor || shape.color}"/>`;
-    }
-    if (shape.strike) {
-      s += `<rect x="${r1(x1)}" y="${r1(baseline - shape.size * 0.3)}" width="${r1(x2 - x1)}" height="${r1(thick)}" fill="${shape.strikeColor || shape.color}"/>`;
-    }
+    s += renderRun({ shape, lang: b.lang, size, text, xs, boxes: boxes.slice(k, m), y, baseline, ratio, style, x1, x2, ox,
+      fill: textFill(shape, b.lang, size) });
     k = m;
+  }
+  if (line.hyphen) {
+    const last = [...boxes].reverse().find(b => b.type === 'ch');
+    if (last) {
+      const shape = env.cs(last.cs);
+      s += `<text x="${r1(ox + last.x + last.w)}" y="${r1(baseline)}" style="${fontStyle(shape, last.lang, last.size)}" ${textFill(shape, last.lang, last.size)}>-</text>`;
+    }
   }
   return s;
 }

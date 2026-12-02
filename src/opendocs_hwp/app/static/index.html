@@ -86,6 +86,8 @@
   <div class="group">
     <button id="fmt-chardlg" class="fmt" title="글자 모양 (Alt+L)"><span class="glyph">가…</span></button>
     <button id="fmt-paradlg" class="fmt" title="문단 모양 (Alt+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M9 8h8 M9 12h8 M3 16h14 M3 7l3 2-3 2z" /></svg></button>
+    <button id="fmt-tabdlg" class="fmt" title="탭 설정 (탭 위치·종류·채움)"><svg viewBox="0 0 20 20"><path d="M3 15h14 M6 15V9 M6 9h4 M13 15v-4 M10 11h6" /></svg></button>
+    <button id="fmt-ruler" class="fmt" aria-pressed="false" title="눈금자 보이기/감추기"><svg viewBox="0 0 20 20"><path d="M2 7h16v6H2z M5 7v3 M8 7v2 M11 7v3 M14 7v2" /></svg></button>
   </div>
   <div class="group">
     <label class="inline-label" title="줄 간격">줄 간격
@@ -185,6 +187,7 @@
     <button id="in-marks" aria-pressed="false" title="조판 부호 (책갈피·숨은 설명·하이퍼링크·누름틀 표시)"><svg viewBox="0 0 20 20"><path d="M4 4h12 M10 4v13 M7 4v13" /></svg><span>조판 부호</span></button>
   </div>
 </nav>
+<div id="ruler" class="ruler" hidden aria-label="눈금자"></div>
 <main id="workspace" tabindex="-1"></main>
 <footer class="statusbar">
   <span id="st-page"></span>

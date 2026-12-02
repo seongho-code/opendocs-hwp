@@ -388,3 +388,25 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay polygon.pic-frame { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .page svg.overlay polygon.pic-frame.dragging { stroke-dasharray: 5 3; }
 #object-dialog button.zbtn { margin-right: 4px; }
+
+/* 눈금자 (js/ruler.js) */
+.ruler { flex: 0 0 auto; height: 26px; background: #eef0f3; border-bottom: 1px solid var(--line); user-select: none; overflow: hidden; }
+.ruler[hidden] { display: none; }
+.ruler svg { display: block; }
+.ruler .bg { fill: #dfe3e8; }
+.ruler .text-area { fill: #fff; }
+.ruler .tick { stroke: #6b7280; stroke-width: 1; }
+.ruler .num { font: 9px system-ui, sans-serif; fill: #6b7280; }
+.ruler .mk path { fill: #2f6fed; stroke: #1d4ed8; stroke-width: 0.8; cursor: ew-resize; }
+.ruler .mk.tab { cursor: ew-resize; }
+.ruler .mk .tabmark { fill: none; stroke: #b45309; stroke-width: 2; }
+.ruler .mk .tabletter { font: 9px system-ui, sans-serif; fill: #b45309; text-anchor: middle; }
+.ruler .mk.removing { opacity: 0.35; }
+dialog.fmt-dialog table.langs { border-collapse: collapse; width: 100%; font-size: 12px; }
+dialog.fmt-dialog table.langs th, dialog.fmt-dialog table.langs td { padding: 2px 3px; text-align: left; font-weight: normal; }
+dialog.fmt-dialog table.langs thead th { color: var(--muted); }
+dialog.fmt-dialog table.langs input { width: 100%; box-sizing: border-box; min-width: 0; }
+dialog.fmt-dialog .row.wide { display: block; }
+dialog.fmt-dialog .tablist { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+dialog.fmt-dialog .tabstop { display: grid; grid-template-columns: 90px 1fr 1fr auto; gap: 6px; align-items: center; }
+dialog.fmt-dialog .tabinfo { color: var(--muted); font-size: 12px; }

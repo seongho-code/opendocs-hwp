@@ -4,6 +4,7 @@
 // Units in the UI: pt (1 pt = 100 HWPUNIT); line spacing in % or pt.
 
 import { h, select, number, row, open } from './dlgkit.js';
+import { charExtTab, paraExtTab } from './format2.js';
 import { borderPanel, readBorder, initialBorder, sameBorder, borderFillFor, mm, toUnits } from './borders.js';
 
 export { h, select, number, row, open };
@@ -20,6 +21,7 @@ export function openCharDialog(editor, opts = {}) {
   const cur = opts.shape || editor.env.cs(editor.currentCharShape());
   const borderInit = initialBorder(editor.doc, cur.borderFill);
   const bpanel = borderPanel('cdb', borderInit);
+  const ext = charExtTab(cur);
   const script = cur.sup ? 'sup' : cur.sub ? 'sub' : 'none';
   const face = h('input', { id: 'cd-face', list: 'fmt-faces', value: cur.faces[0] || '', spellcheck: false, autocomplete: 'off' });
   const shadeNone = h('input', { id: 'cd-shade-none', type: 'checkbox', checked: !cur.shade });
@@ -40,7 +42,7 @@ export function openCharDialog(editor, opts = {}) {
       h('label', { class: 'inline' }, h('input', { id: 'cd-strike', type: 'checkbox', checked: !!cur.strike }), ' 취소선'))),
   ];
   const dlg = open(editor, {
-    id: 'char-dialog', title: '글자 모양', tabs: [['기본', rows], ['테두리/배경', bpanel.rows]], extra: preview,
+    id: 'char-dialog', title: '글자 모양', tabs: [['기본', rows], ['테두리/배경', bpanel.rows], ['확장', ext.rows]], extra: preview,
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const changes = {};
@@ -64,10 +66,15 @@ export function openCharDialog(editor, opts = {}) {
       if (sc !== script) Object.assign(changes, { sup: sc === 'sup', sub: sc === 'sub' });
       const border = readBorder(d, 'cdb');
       if (!sameBorder(border, borderInit)) changes.borderFill = borderFillFor(editor, cur.borderFill, border);
+      ext.read(d, changes);
+      // choosing a line shape turns the line on
+      if (changes.underlineShape && !changes.underline && (cur.underline || 'NONE') === 'NONE') changes.underline = 'BOTTOM';
+      if (changes.strikeShape && changes.strike === undefined && !cur.strike) changes.strike = true;
       if (Object.keys(changes).length) (opts.onChanges || (c => editor.setChar(c)))(changes);
     },
   });
   bpanel.wire(dlg);
+  dlg.style.width = 'min(660px, calc(100vw - 32px))';
   const q = id => dlg.querySelector(`#${id}`);
   const paint = () => {
     const p = q('cd-preview');
@@ -100,6 +107,8 @@ export function openParaDialog(editor, opts = {}) {
   const cur = opts.shape || editor.env.ps(editor.para(editor.sel.focus).ps);
   const borderInit = initialBorder(editor.doc, cur.borderFill);
   const bpanel = borderPanel('pdb', borderInit);
+  let pickedTab = cur.tabDef ?? 0;
+  const ext = paraExtTab(editor, cur, { get: () => pickedTab, set: id => { pickedTab = id; } });
   const off = cur.borderOffset || [0, 0, 0, 0];
   const borderRows = [...bpanel.rows,
     row('간격 왼쪽 (mm)', number('pd-off-left', mm(off[0]), { min: 0, max: 200, step: 0.1 })),
@@ -120,7 +129,7 @@ export function openParaDialog(editor, opts = {}) {
     row('줄 간격', select('pd-linetype', LINE_KINDS, cur.lineType), number('pd-linevalue', lineValue, { min: 0, max: 10000, step: 0.5 })),
   ];
   const dlg = open(editor, {
-    id: 'para-dialog', title: '문단 모양', tabs: [['기본', rows], ['테두리/배경', borderRows]],
+    id: 'para-dialog', title: '문단 모양', tabs: [['기본', rows], ['테두리/배경', borderRows], ['확장', ext.rows]],
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const changes = {};
@@ -148,11 +157,13 @@ export function openParaDialog(editor, opts = {}) {
       if (offsets.some(v => !Number.isFinite(v) || v < 0 || v > 20000)) return '테두리 간격은 0에서 70 mm 사이여야 합니다.';
       if (offsets.some((v, i) => v !== off[i])) changes.borderOffset = offsets;
       if (q('pd-connect').checked !== !!cur.borderConnect) changes.borderConnect = q('pd-connect').checked;
+      ext.read(d, changes);
       if (Object.keys(changes).length) (opts.onChanges || (c => editor.setPara(c)))(changes);
       return null;
     },
   });
   bpanel.wire(dlg);
+  ext.wire(dlg);
   const sync = () => {
     dlg.querySelector('#pd-indent').disabled = dlg.querySelector('#pd-first').value === 'none';
   };

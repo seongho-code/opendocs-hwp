@@ -18,8 +18,8 @@ from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
-    field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells,
+    BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
+    field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
     table_struct,
 )
 from .pictures import UploadStore, check_new_picture, check_resize
@@ -238,15 +238,21 @@ class HwpxAdapter:
                 "italic": cp.find(HH + "italic") is not None, "bold": cp.find(HH + "bold") is not None,
                 "underline": underline.get("type", "NONE") if underline is not None else "NONE",
                 "underlineColor": _color(underline.get("color")) if underline is not None else "#000000",
-                "outline": outline is not None and outline.get("type", "NONE") != "NONE",
-                "shadow": shadow is not None and shadow.get("type", "NONE") != "NONE",
+                "outline": outline.get("type", "NONE") if outline is not None else "NONE",
+                "shadow": shadow.get("type", "NONE") if shadow is not None else "NONE",
+                "shadowColor": (_color(shadow.get("color")) if shadow is not None else None) or "#B2B2B2",
+                "shadowX": _int(shadow.get("offsetX"), 10) if shadow is not None else 10,
+                "shadowY": _int(shadow.get("offsetY"), 10) if shadow is not None else 10,
                 "emboss": cp.find(HH + "emboss") is not None, "engrave": cp.find(HH + "engrave") is not None,
                 "sup": cp.find(HH + "supscript") is not None, "sub": cp.find(HH + "subscript") is not None,
                 "strike": strike is not None and strike.get("shape", "NONE") not in ("NONE", "3D"),
                 "strikeColor": _color(strike.get("color")) if strike is not None else "#000000",
                 "color": _color(cp.get("textColor")) or "#000000", "shade": _color(cp.get("shadeColor")),
                 "underlineShape": underline.get("shape", "SOLID") if underline is not None else "SOLID",
-                "strikeShape": strike.get("shape", "SOLID") if strike is not None else "SOLID",
+                "strikeShape": (strike.get("shape", "SOLID") if strike is not None else "SOLID")
+                if strike is None or strike.get("shape") != "NONE" else "SOLID",
+                "symMark": cp.get("symMark", "NONE") if cp.get("symMark", "NONE") in SYM_MARKS else "NONE",
+                "useFontSpace": cp.get("useFontSpace") == "1", "useKerning": cp.get("useKerning") == "1",
                 "borderFill": _int(cp.get("borderFillIDRef")),
             }
         # ids missing from the document are shown as the first shape ("gap": not a real id)
@@ -286,6 +292,10 @@ class HwpxAdapter:
                 "keepLines": brk is not None and brk.get("keepLines") == "1",
                 "pageBreakBefore": brk is not None and brk.get("pageBreakBefore") == "1",
                 "tabDef": _int(pp.get("tabPrIDRef")),
+                "condense": min(_int(pp.get("condense")), 75), "snapToGrid": pp.get("snapToGrid", "1") == "1",
+                "vAlign": align.get("vertical", "BASELINE") if align is not None and align.get("vertical") in V_ALIGN_PARA
+                else "BASELINE",
+                "lineWrap": brk.get("lineWrap", "BREAK") if brk is not None and brk.get("lineWrap") in LINE_WRAPS else "BREAK",
                 "borderFill": _int(border.get("borderFillIDRef")) if border is not None else 0,
                 "borderOffset": [_int(border.get(k)) if border is not None else 0
                                  for k in ("offsetLeft", "offsetRight", "offsetTop", "offsetBottom")],
@@ -295,6 +305,30 @@ class HwpxAdapter:
             return []
         return [shapes[k] if k in shapes else shapes[min(shapes)] | {"id": k, "gap": True}
                 for k in range(max(shapes) + 1)]
+
+    def tab_defs(self) -> list[dict]:
+        """The tab definitions as a list indexed by id; tab positions in HWPUNIT (the unit-based case of 한글's switch)."""
+        found: dict[int, dict] = {}
+        for tp in self._ref("tabProperties"):
+            tabs = []
+            holder = tp
+            for switch in tp.findall(HP + "switch"):
+                case = switch.find(HP + "case")
+                holder, div = (case, 1) if case is not None else (switch.find(HP + "default"), 2)
+                if holder is None:
+                    continue
+                for it in holder.findall(HH + "tabItem"):
+                    tabs.append({"pos": _int(it.get("pos")) // div, "type": it.get("type", "LEFT"),
+                                 "leader": it.get("leader", "NONE")})
+            for it in tp.findall(HH + "tabItem"):  # bare items (no switch) hold doubled values like the default branch
+                tabs.append({"pos": _int(it.get("pos")) // (1 if it.get("unit") == "HWPUNIT" else 2),
+                             "type": it.get("type", "LEFT"), "leader": it.get("leader", "NONE")})
+            tid = _int(tp.get("id"))
+            found[tid] = {"id": tid, "autoLeft": tp.get("autoTabLeft") == "1", "autoRight": tp.get("autoTabRight") == "1",
+                          "tabs": tabs}
+        if not found:
+            return []
+        return [found.get(k) or {**next(iter(found.values())), "id": k, "gap": True} for k in range(max(found) + 1)]
 
     def border_fills(self) -> dict[int, dict]:
         out = {}
@@ -357,7 +391,7 @@ class HwpxAdapter:
         self.eq_base = {}
         self.cap_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
-                 "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
+                 "tabDefs": self.tab_defs(), "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
@@ -748,6 +782,7 @@ class HwpxAdapter:
         reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_border_fills(model)
+        self._add_tab_defs(model)
         self._add_shapes(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
@@ -866,6 +901,8 @@ class HwpxAdapter:
             if kind == "para":
                 check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
             check_border_refs(added, {_int(b.get("id")) for b in header._container("borderFills")}, kind)
+            if kind == "para":
+                check_tab_refs(added, len(header._container("tabProperties").findall(HH + "tabPr")))
             for new_id, base, changes in added:
                 # ids missing from the document were shown as the first shape (see char_shapes)
                 el = copy.deepcopy(by_id.get(base, next(iter(by_id.values()))))
@@ -879,6 +916,28 @@ class HwpxAdapter:
             if added:
                 container.set("itemCnt", str(len(container.findall(HH + child))))
                 header._dirty()
+
+    def _add_tab_defs(self, model: dict) -> None:
+        header = self.file._header()
+        container = header._container("tabProperties")
+        have = container.findall(HH + "tabPr")
+        ids = {_int(el.get("id")) for el in have}
+        added = new_tab_defs(model.get("tabDefs"), max(ids, default=-1) + 1)
+        for new_id, d in added:
+            el = ET.SubElement(container, HH + "tabPr", {"id": str(new_id), "autoTabLeft": "1" if d["autoLeft"] else "0",
+                                                         "autoTabRight": "1" if d["autoRight"] else "0"})
+            if d["tabs"]:
+                # 한글 keeps each stop twice: the unit-based value in the HwpUnitChar case, the binary (doubled) one in the default
+                switch = ET.SubElement(el, HP + "switch")
+                case = ET.SubElement(switch, HP + "case", {HP + "required-namespace": ns.HWPUNITCHAR})
+                default = ET.SubElement(switch, HP + "default")
+                for t in d["tabs"]:
+                    ET.SubElement(case, HH + "tabItem", {"pos": str(t["pos"]), "type": t["type"], "leader": t["leader"],
+                                                         "unit": "HWPUNIT"})
+                    ET.SubElement(default, HH + "tabItem", {"pos": str(t["pos"] * 2), "type": t["type"], "leader": t["leader"]})
+        if added:
+            container.set("itemCnt", str(len(container.findall(HH + "tabPr"))))
+            header._dirty()
 
     def _add_border_fills(self, model: dict) -> None:
         header = self.file._header()
@@ -960,27 +1019,51 @@ class HwpxAdapter:
                 flag("supscript", value)
             elif key == "sub":
                 flag("subscript", value)
-            elif key in ("underline", "underlineColor"):
+            elif key in ("underline", "underlineColor", "underlineShape"):
                 u = child("underline", create=True, attrs={"type": "NONE", "shape": "SOLID", "color": "#000000"})
                 if key == "underline":
                     u.set("type", value)
                     u.attrib.setdefault("shape", "SOLID")
+                elif key == "underlineShape":
+                    u.set("shape", value)
                 else:
                     u.set("color", value.upper())
-            elif key in ("strike", "strikeColor"):
+            elif key in ("strike", "strikeShape", "strikeColor"):
                 st = child("strikeout", create=True, attrs={"shape": "NONE", "color": "#000000"})
-                if key == "strike":
-                    st.set("shape", "SOLID" if value else "NONE")
-                else:
+                if key == "strikeColor":
                     st.set("color", value.upper())
-            elif key in ("ratio", "spacing"):
-                holder = child(key, create=True)
+                    continue
+                if key == "strikeShape" and "strike" in changes:
+                    continue  # set together with the flag below
+                was = st.get("shape", "NONE")
+                on = changes["strike"] if "strike" in changes else was not in ("NONE", "3D")
+                shape = changes.get("strikeShape") or (was if was not in ("NONE", "3D") else "SOLID")
+                st.set("shape", shape if on else "NONE")
+            elif key in ("ratio", "spacing", "relSize", "offset"):
+                holder = child({"relSize": "relSz"}.get(key, key), create=True)
                 for attr, v in zip(_LANG_ATTRS, value):
                     holder.set(attr, str(v))
             elif key == "faces":
                 ref = child("fontRef", create=True)
                 for k, (attr, face) in enumerate(zip(_LANG_ATTRS, value)):
                     ref.set(attr, str(self._font_id(k, face)))
+            elif key == "outline":
+                o = child("outline", create=True, attrs={"type": "NONE"})
+                o.set("type", value)
+            elif key in ("shadow", "shadowColor", "shadowX", "shadowY"):
+                sh = child("shadow", create=True, attrs={"type": "NONE", "color": "#B2B2B2", "offsetX": "10", "offsetY": "10"})
+                if key == "shadow":
+                    sh.set("type", value)
+                elif key == "shadowColor":
+                    sh.set("color", value.upper())
+                else:
+                    sh.set("offsetX" if key == "shadowX" else "offsetY", str(value))
+            elif key in ("emboss", "engrave"):
+                flag(key, value)
+            elif key == "symMark":
+                el.set("symMark", value)
+            elif key in ("useFontSpace", "useKerning"):
+                el.set(key, "1" if value else "0")
 
     @staticmethod
     def _set_para(el: ET.Element, changes: dict) -> None:
@@ -993,6 +1076,33 @@ class HwpxAdapter:
                 align = ET.Element(HH + "align", {"horizontal": "JUSTIFY", "vertical": "BASELINE"})
                 el.insert(0, align)
             align.set("horizontal", changes["align"])
+        if "vAlign" in changes:
+            align = el.find(HH + "align")
+            if align is None:
+                align = ET.Element(HH + "align", {"horizontal": "JUSTIFY", "vertical": "BASELINE"})
+                el.insert(0, align)
+            align.set("vertical", changes["vAlign"])
+        if "condense" in changes:
+            el.set("condense", str(changes["condense"]))
+        if "snapToGrid" in changes:
+            el.set("snapToGrid", "1" if changes["snapToGrid"] else "0")
+        if "tabDef" in changes:
+            el.set("tabPrIDRef", str(changes["tabDef"]))
+        brk_keys = {"breakLatin": "breakLatinWord", "breakNonLatin": "breakNonLatinWord", "widowOrphan": "widowOrphan",
+                    "keepWithNext": "keepWithNext", "keepLines": "keepLines", "pageBreakBefore": "pageBreakBefore",
+                    "lineWrap": "lineWrap"}
+        if set(brk_keys) & set(changes):
+            brk = el.find(HH + "breakSetting")
+            if brk is None:
+                brk = ET.Element(HH + "breakSetting", {"breakLatinWord": "KEEP_WORD", "breakNonLatinWord": "KEEP_WORD",
+                                                       "widowOrphan": "0", "keepWithNext": "0", "keepLines": "0",
+                                                       "pageBreakBefore": "0", "lineWrap": "BREAK"})
+                at = 1 + sum(1 for c in el[:2] if c.tag in (HH + "align", HH + "heading"))
+                el.insert(min(at, len(el)), brk)
+            for key, attr in brk_keys.items():
+                if key in changes:
+                    v = changes[key]
+                    brk.set(attr, ("1" if v else "0") if isinstance(v, bool) else v)
         if "heading" in changes:
             h = changes["heading"]
             headings = list(el.iter(HH + "heading"))
