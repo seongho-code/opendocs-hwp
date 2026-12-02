@@ -16,6 +16,7 @@ import struct
 from os import PathLike
 from typing import BinaryIO
 
+from .. import chart as C
 from ..hwpx.package import BinaryItem, ExtraPart, Metadata, PackageParts, build_package
 from ..hwpx.xmlwriter import to_xml_bytes
 from . import records as R
@@ -50,8 +51,9 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
     header_el = head.element(len(names))  # first: the body may add an empty border fill to it
     ids = Ids()
     sections, extra = [], []
+    charts = _Charts(hwp, head, extra)
     for k, stream in enumerate(names):
-        converter = Section(head, warnings, ids)
+        converter = Section(head, warnings, ids, charts)
         root, masters = converter.element(build_tree(hwp.records(stream)), k)
         sections.append(to_xml_bytes(root))
         for master in masters:
@@ -61,6 +63,42 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
     parts = PackageParts(header_xml=to_xml_bytes(header_el), section_xmls=sections, binaries=binaries,
                          extra_parts=extra, preview_lines=_preview(hwp), metadata=_metadata(hwp))
     return build_package(parts)
+
+
+class _Charts:
+    """Finds the charts among the OLE objects: ``chart(bin id)`` is the part name of a chart that has OOXML data.
+
+    A chart whose compound file has only the old ``Contents`` stream (한글 Neo) stays a plain OLE object: its data
+    is not documented well enough to write the OOXML chart from it. The part is written to the package but not listed
+    in the manifest, as 한글 does."""
+
+    def __init__(self, hwp: HwpFile, head: Head, extra: list[ExtraPart]) -> None:
+        self.hwp, self.head, self.extra = hwp, head, extra
+        self.names: dict[int, str | None] = {}
+
+    def __call__(self, bin_id: int) -> str | None:
+        if bin_id in self.names:
+            return self.names[bin_id]
+        self.names[bin_id] = None
+        item = self.head.bins.get(bin_id)
+        if item is not None and item["kind"] == "storage":
+            from .. import ole as OLE
+            streams = {s.lower(): s for s in self.hwp.cfb.streams()}
+            name = next((s for low, s in streams.items() if low.startswith(item["stream"].lower())), None)
+            if name is not None:
+                data = self.hwp.cfb.read(name)
+                if item["compress"] == 1 or (item["compress"] == 0 and self.hwp.header.compressed):
+                    try:
+                        data = R.decompress(data)
+                    except Exception:
+                        pass
+                info = OLE.describe(data)
+                if info is not None and info.chart_xml is not None and C.parse_chart(info.chart_xml) is not None:
+                    href = f"Chart/chart{sum(1 for v in self.names.values() if v) + 1}.xml"
+                    self.extra.append(ExtraPart(f"chart{len(self.extra)}", href, "application/xml", info.chart_xml,
+                                                listed=False))
+                    self.names[bin_id] = href
+        return self.names[bin_id]
 
 
 def _binaries(hwp: HwpFile, head: Head, warnings: list[str]) -> list[BinaryItem]:

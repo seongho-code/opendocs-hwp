@@ -475,7 +475,31 @@ def ole_element(self, el: Element, comp: Comp, rec, common: Common | None, cap: 
     el.append(line_shape(color, width, lattr))
     if common is not None:
         common.tail(el, cap)
+        part = self.chart_part(bin_id) if self.chart_part is not None else None
+        if part is not None:
+            return chart_switch(el, part)
     return el
+
+
+OOXMLCHART = "http://www.hancom.co.kr/hwpml/2016/ooxmlchart"
+
+
+def chart_switch(ole: Element, href: str) -> Element:
+    """The form 한글 2018+ writes for a chart: ``hp:switch`` > ``hp:case`` (hp:chart) and ``hp:default`` (the OLE object).
+
+    ``hp:chart`` has the common object attributes and the size, position and margins; its data is the part ``href``
+    [관찰: files saved by 한글 2024, see docs/editor-notes.md]."""
+    keep = ("id", "zOrder", "numberingType", "textWrap", "textFlow", "lock", "dropcapstyle")
+    chart = Element("hp:chart", {**{k: ole.attrs[k] for k in keep if k in ole.attrs}, "chartIDRef": href})
+    for child in ole.children:
+        if getattr(child, "tag", "") in ("hp:sz", "hp:pos", "hp:outMargin", "hp:caption"):
+            chart.append(child)
+    switch = Element("hp:switch")
+    case = switch.sub("hp:case", {"hp:required-namespace": OOXMLCHART})
+    case.append(chart)
+    default = switch.sub("hp:default")
+    default.append(ole)
+    return switch
 
 
 def install(cls) -> None:

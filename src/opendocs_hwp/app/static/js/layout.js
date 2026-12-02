@@ -1534,7 +1534,7 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
     out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home });
     for (const t of O.texts) emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
   } else {
-    out.push({ k: O.kind === 'picture' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, home });
+    out.push({ k: O.kind === 'picture' || O.kind === 'ole' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, home });
   }
 }
 

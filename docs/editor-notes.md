@@ -636,3 +636,16 @@ PARA_HEADER의 스타일 바이트(HWP5, 오프셋 10)를 다시 매기고 `next
 - 이미 있는 표의 `zOrder`, `textFlow`/`allowOverlap`은 대화상자에 없다(자리 값 중 대화상자에 있는 것만 바뀜). 새 표는 `textFlow=BOTH_SIDES`, `allowOverlap=0`으로 만들어진다.
 - 시험: `tests/test_editor_tables2.py`(서버: 두 형식, 자리·여백·쪽 경계, 셀 플래그, 대각선, 합친 셀의 정확한 폭·높이, 나누기·붙이기·정렬, 거부, 두 방향 변환),
   `tests/test_editor_tables2_e2e.py`(Chrome: 끌기·커서, 키보드·W/H, 대화상자, 안쪽 테두리, 정렬·계산식·나누기·붙이기 저장, 줄/칸 수, 글↔표).
+
+## OLE 개체와 차트
+
+만든 곳: 라이브러리 `ole.py`(저장소 읽기·WMF/EMF를 SVG로), `chart.py`(차트 XML 읽기·만들기·제자리 고치기), 편집기 `app/ole.py`(검사),
+`static/js/chart.js`(그리기와 대화상자), 두 어댑터의 `kind: 'ole'` 항목. 형식 사실은 `hwp5-notes.md`의 "OLE 개체와 차트".
+
+- 보이기: BMP/DIB는 그대로, WMF/EMF는 서버에서 아주 작은 SVG 변환(`GET /api/doc/<id>/bin/ole~<번호>`)으로, 그 밖에는 클래스 이름을 넣은 자리표시 SVG. 차트는 서버가 읽은 모델(`item.chart`)을 `chart.js`가 막대·꺾은선·영역·원·도넛으로 그립니다(제목, 축, 범례, 데이터 레이블, 축 제목).
+- 고르기·옮기기·크기: `layout.js`가 OLE를 그림 항목으로 내보내 그림의 선택·끌기·핸들·개체 속성 대화상자를 그대로 씁니다. 회전 손잡이와 캡션은 없습니다.
+- 차트 데이터 대화상자: 차트를 고르고 Enter, 두 번 누르기, 오른쪽 단추 메뉴 "차트 데이터 편집…". 종류, 누적, 제목, 범례, 데이터 레이블, 축 제목, 데이터 표(항목·계열 추가/삭제), 실시간 미리 보기. 원·도넛은 계열 1개. 되돌리기 한 단계.
+- 차트 넣기: 도구 막대 "차트"(또는 메뉴). 글자처럼 취급(32250x18750)으로 들어가고 6가지 종류를 고를 수 있습니다. HWPX는 `hp:switch/hp:case/hp:chart` + `Chart/chartN.xml`(manifest 밖), HWP는 STORAGE `BIN_DATA` + `OOXMLChartContents` 저장소 + `gso`/`SHAPE_COMPONENT_OLE`.
+- 저장: 서버는 `item.chart`를 내보낼 때 모델과 비교해 바뀐 차트만 고칩니다. 안 바뀐 파일은 그대로(컨테이너 재기록 말고는) 같고, 데이터·제목·범례·색은 기존 XML에 제자리로 반영(접두사 보존)하며, 종류나 누적이 바뀌면 `build_chart_xml`로 다시 만듭니다. 3D·콤보 같은 "기타" 차트는 데이터만 고칠 수 있고 종류는 못 바꿉니다.
+- 한계: 옛 `Contents` 차트는 보기만 합니다(종류는 읽지 못해 세로 막대). 고친 차트에서 옛 `Contents`는 버립니다. HWPX에서 쓴 차트 저장소는 CLSID/CompObj가 없어 한글이 받아 줄지 뷰어로 확인해야 합니다 [추정]. 임의 파일을 OLE로 넣는 기능, OLE 자르기·캡션 없음. 회전은 `hp:rotationInfo`가 있을 때만. WMF/EMF는 흔한 레코드만 그립니다(클리핑·영역·팔레트·복잡한 래스터 연산은 건너뜀). 레코드 수·크기 상한 있음.
+- 시험: `tests/test_editor_ole.py`(서버: 라이브러리, 두 형식의 새 차트 6종, 데이터·종류 수정, 이동·크기, 바이트 동일 저장, 거부 값, 두 방향 변환), `tests/test_editor_ole_e2e.py`(보이기, 선택·이동·크기, 대화상자, 넣기, 되돌리기).

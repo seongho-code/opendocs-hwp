@@ -113,6 +113,11 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('equation', editor.selectedEquation?.() ? '수식 편집…' : '수식 넣기…', () => editor.openEquationDialog(), { key: 'Ctrl+N, M' });
   }
 
+  if (typeof editor.openChartDialog === 'function') {
+    sep();
+    add('chart', editor.selectedChart?.() ? '차트 데이터 편집…' : '차트 넣기…', () => editor.openChartDialog());
+  }
+
   const around = editor.furnitureAround?.();
   if (around) {
     sep();
