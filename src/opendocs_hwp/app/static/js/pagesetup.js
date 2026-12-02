@@ -9,8 +9,8 @@
 
 import * as M from './model.js';
 
-const mmOf = u => Number((u * 25.4 / 7200).toFixed(1));
-const unitsOf = mm => Math.round(Number(mm) * 7200 / 25.4);
+export const mmOf = u => Number((u * 25.4 / 7200).toFixed(1));
+export const unitsOf = mm => Math.round(Number(mm) * 7200 / 25.4);
 
 // Paper sizes in HWPUNIT (portrait: width, height) as 한글 lists them.
 export const PAPERS = [
@@ -186,7 +186,7 @@ export function installPageSetup(Editor) {
 
 // ------------------------------------------------------------------- UI --
 
-const h = (tag, attrs = {}, ...kids) => {
+export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (k === 'class') el.className = v;
@@ -197,17 +197,17 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const kid of kids) el.append(kid);
   return el;
 };
-const select = (id, options, value) => {
+export const select = (id, options, value) => {
   const s = h('select', { id });
   for (const [v, label] of options) s.append(h('option', { value: v, text: label }));
   s.value = value;
   return s;
 };
-const number = (id, value, { min, max, step = 1 } = {}) => h('input', { id, type: 'number', value: String(value), min, max, step, class: 'num' });
-const row = (label, ...controls) => h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
+export const number = (id, value, { min, max, step = 1 } = {}) => h('input', { id, type: 'number', value: String(value), min, max, step, class: 'num' });
+export const row = (label, ...controls) => h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
 
 // A modal dialog in the style of 글자/문단 모양. `buttons`: extra [id, label, handler(dlg)] buttons.
-function openDialog(editor, { id, title, rows, okLabel = '설정', onApply, extra = [], note = null }) {
+export function openDialog(editor, { id, title, rows, okLabel = '설정', onApply, extra = [], note = null }) {
   document.getElementById(id)?.remove();
   const dlg = h('dialog', { id, class: 'fmt-dialog' });
   const error = h('div', { class: 'dlg-error', id: `${id}-error`, role: 'alert' });

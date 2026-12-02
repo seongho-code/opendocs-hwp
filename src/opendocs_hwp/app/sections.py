@@ -22,7 +22,7 @@ New controls (new-control protocol, see common.py):
 
 ``secd``       ``{from}`` copy of a section definition (page definition, note shapes, page border/fill; master
                pages are not copied; the start numbers restart at 0 = "continue").
-``cold``       ``{from}`` copy of a column definition.
+``cold``       ``{from}`` copy of a column definition, or ``{cols}`` a new one (app/columns.py).
 ``newNum``     ``{numType: PAGE|FOOTNOTE|ENDNOTE|PICTURE|TABLE|EQUATION, number}`` 새 번호로 시작.
 ``pageHiding`` (alias ``pageHide``) ``{hide: {header, footer, masterPage, border, fill, pageNum}}`` 감추기.
 
@@ -39,6 +39,7 @@ import xml.etree.ElementTree as ET
 from ..hwp5 import records as R
 from ..hwp5.writer import _cid, _ctrl_chars
 from ..hwpx import namespaces as ns
+from .columns import check_cols
 from .common import AUTO_NUMBER_TYPES, EditError, _int_in
 
 HP = "{%s}" % ns.HP
@@ -157,6 +158,8 @@ def check_item(it: dict) -> None:
             raise EditError(f"bad new number {it.get('number')!r}")
     elif kind in ("pageHiding", "pageHide"):
         _check_hide(it.get("hide"))
+    elif kind == "cold" and it.get("from") is None and "cols" in it:
+        check_cols(it["cols"])
     elif kind in ("secd", "cold"):
         if not isinstance(it.get("from"), str) or not it["from"]:
             raise EditError(f"a new {kind} needs the control it copies (from)")
@@ -183,7 +186,7 @@ def check_model(model: dict, base: dict | None = None) -> None:
                     kind = it.get("kind")
                     if "c" not in it and kind in SECTION_KINDS:
                         check_item(it)
-                        if kind in ("newNum", "pageHiding", "pageHide") and not top:
+                        if kind in ("newNum", "pageHiding", "pageHide", "cold") and not top:
                             raise EditError(f"a {kind} can only be placed in the body of a section")
                     for lst in it.get("lists", ()):
                         visit(lst["paragraphs"], False)
@@ -258,6 +261,10 @@ def hwpx_build(ad, it: dict) -> ET.Element:
         hide = _check_hide(it["hide"])
         el = ET.Element(HP + "ctrl")
         ET.SubElement(el, HP + "pageHiding", {attr: "1" if hide[name] else "0" for name, attr, _ in HIDE_FIELDS})
+    elif kind == "cold" and it.get("from") is None:
+        from .columns import hwpx_build as build_cols
+
+        return build_cols(ad, it)
     else:
         src = ad.reg.get(resolve(ad, it["from"]))
         if not isinstance(src, ET.Element):
@@ -402,6 +409,10 @@ def hwp5_build(ad, it: dict, level: int):
         bits = sum(bit for name, _, bit in HIDE_FIELDS if hide[name])
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, _cid(cid) + struct.pack("<I", bits)))
         code = 21
+    elif kind == "cold" and it.get("from") is None:
+        from .columns import hwp5_build as build_cols
+
+        return build_cols(ad, it, level)
     else:
         cid = kind
         src = ad.reg.get(resolve(ad, it["from"]))
@@ -441,12 +452,12 @@ def check_refs(model: dict, ad, is_secd, is_cold) -> None:
     for sec in model["sections"]:
         for p in sec["paragraphs"]:
             for it in p["items"]:
-                if "t" not in it and "c" not in it and it.get("kind") in ("secd", "cold"):
+                if "t" not in it and "c" not in it and it.get("kind") in ("secd", "cold") and it.get("from") is not None:
                     made[str(it.get("tmp"))] = it["kind"]
     for sec in model["sections"]:
         for p in sec["paragraphs"]:
             for it in p["items"]:
-                if "t" in it or "c" in it or it.get("kind") not in ("secd", "cold"):
+                if "t" in it or "c" in it or it.get("kind") not in ("secd", "cold") or it.get("from") is None:
                     continue
                 ref = it["from"]
                 if ref in made:

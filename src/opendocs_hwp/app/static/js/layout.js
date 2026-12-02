@@ -839,12 +839,18 @@ function blockX(it, w, colX, colW, bodyX, bodyW, pageW) {
 
 // ----------------------------------------------------------------- pages --
 
-// Column rectangles of a column definition (item.cols; null: one column) in a page geometry.
+// Unequal column widths (and the gaps between) that add up to this are relative sizes, as 한글 stores them
+// (app/columns.py); any other total is HWPUNIT.
+export const COLUMN_RELATIVE_TOTAL = 32768;
+
+// Column rectangles of a column definition (item.cols; null: one column) in a page geometry. `xs`/`ws` are in
+// reading order (a right-to-left definition lists the rightmost column first); `seps` are the x of the
+// separator lines between neighbouring columns.
 export function columnsOf(def, g) {
   const W = g.body.w;
   const n = Math.max(def?.count || 1, 1);
   const line = def?.line && def.line.type !== 'NONE' ? def.line : null;
-  if (n < 2) return { n: 1, xs: [g.body.x], ws: [W], line: null };
+  if (n < 2) return { n: 1, xs: [g.body.x], ws: [W], line: null, seps: [], type: 'NEWSPAPER' };
   let ws;
   let gaps;
   if (def.same || !def.widths?.length) {
@@ -856,14 +862,26 @@ export function columnsOf(def, g) {
     gaps = (def.gaps?.length ? def.gaps : Array(n).fill(def.gap || 0)).slice(0, n);
     while (ws.length < n) ws.push(ws[ws.length - 1] || W / n);
     while (gaps.length < n) gaps.push(def.gap || 0);
+    const total = ws.reduce((a, b) => a + b, 0) + gaps.slice(0, n - 1).reduce((a, b) => a + b, 0);
+    if (Math.abs(total - COLUMN_RELATIVE_TOTAL) <= 2 * n) {
+      const k = W / total;
+      ws = ws.map(v => v * k);
+      gaps = gaps.map(v => v * k);
+    }
   }
-  const xs = [];
+  let xs = [];
   let x = g.body.x;
   for (let k = 0; k < n; k++) {
     xs.push(x);
     x += ws[k] + gaps[k];
   }
-  return { n, xs, ws, line };
+  const seps = [];
+  for (let k = 0; k + 1 < n; k++) seps.push((xs[k] + ws[k] + xs[k + 1]) / 2);
+  if (def.layout === 'RIGHT') {
+    xs = xs.reverse();
+    ws = ws.slice().reverse();
+  }
+  return { n, xs, ws, line, seps, type: def.type || 'NEWSPAPER', layout: def.layout || 'LEFT' };
 }
 
 export function geometry(sec) {
@@ -909,6 +927,11 @@ export function layoutDocument(doc, env) {
   let cw = 0;
   let regionTop = 0;
   let regionMax = 0;
+  let rowTop = 0; // where the next column starts (the region's top; in a parallel region, the current row's)
+  let regionIdx = 0; // index in page.items where this page's part of the region begins
+  let regionSerial = 0; // serial of the region's first column on this page
+  let regionForced = false; // a column break was made inside the region
+  let regionMeasured = false; // some line of the region was laid out by measuring, not from the file's positions
   let serial = 0; // reading order of columns, over the whole document
   // unedited text keeps 한글's vertical positions (anchor = y of vpos 0); lastV: vpos of the previous line
   let anchor = null;
@@ -920,17 +943,67 @@ export function layoutDocument(doc, env) {
     cw = cols.ws[col];
     serial += 1;
   };
-  // Separator lines of the columns that ended at `y`.
-  const finishRegion = () => {
-    if (!page || cols.n < 2 || !cols.line) return;
+  // 배분 다단: spread the lines of the region's last page evenly over its columns (the smallest column height
+  // that fits them all). Only plain lines of one list are moved; stored positions of an unedited region are trusted.
+  const balanceRegion = () => {
+    if (cols.type !== 'BALANCED_NEWSPAPER' || cols.n < 2 || regionForced || !regionMeasured) return;
+    const mine = page.items.slice(regionIdx);
+    if (!mine.length || !mine.every(e => e.k === 'line' && e.zone === 'body' && !e.float)) return;
+    const order = [...new Set(mine.map(e => e.cs))].sort((a, b) => a - b);
+    const slots = [];
+    for (const cs of order) {
+      let end = regionTop;
+      for (const e of mine.filter(x => x.cs === cs)) {
+        const h = e.L.lines[e.li].height;
+        slots.push({ e, lead: Math.max(e.y - end, 0), h });
+        end = e.y + h;
+      }
+    }
+    const need = s => s.lead + s.h;
+    const total = slots.reduce((a, s) => a + need(s), 0);
+    const fits = H => {
+      let cur = 0;
+      let used = 1;
+      for (const s of slots) {
+        if (cur + need(s) > H && cur > 0) { used += 1; cur = 0; }
+        cur += need(s);
+      }
+      return used <= cols.n;
+    };
+    let lo = Math.max(...slots.map(need));
+    let hi = total;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (fits(mid)) hi = mid; else lo = mid + 1;
+    }
+    let c = 0;
+    let cur = 0;
+    let tallest = 0;
+    for (const s of slots) {
+      if (cur + need(s) > lo && cur > 0) { c += 1; cur = 0; }
+      s.e.x = s.e.cx0 = cols.xs[c];
+      s.e.cx1 = cols.xs[c] + cols.ws[c];
+      s.e.cs = regionSerial + c;
+      s.e.y = regionTop + cur + s.lead;
+      cur += need(s);
+      tallest = Math.max(tallest, cur);
+    }
+    serial = Math.max(serial, regionSerial + c);
+    regionMax = regionTop + tallest;
+    y = regionTop + tallest;
+    col = c;
+  };
+  // Separator lines of the columns that ended at `y`; `last`: the region ends here (not at a page end).
+  const finishRegion = (last = false) => {
+    if (!page || cols.n < 2) return;
+    if (last) balanceRegion();
+    if (!cols.line) return;
     const y1 = Math.max(regionMax, y);
     if (y1 <= regionTop) return;
-    const xs = [];
-    for (let k = 0; k + 1 < cols.n; k++) xs.push((cols.xs[k] + cols.ws[k] + cols.xs[k + 1]) / 2);
-    page.items.push({ k: 'colsep', xs, y0: regionTop, y1, line: cols.line, cs: serial });
+    page.items.push({ k: 'colsep', xs: cols.seps, y0: regionTop, y1, line: cols.line, cs: serial });
   };
   const newPage = () => {
-    if (page) finishRegion();
+    if (page) finishRegion(false);
     pageNo += 1;
     page = { index: pages.length, si, number: pageNo, width: g.width, height: g.height, g, items: [], notes: [],
       notesH: 0, header: pickFurniture(headers, pageNo), footer: pickFurniture(footers, pageNo), pageNum, hide: null };
@@ -940,16 +1013,21 @@ export function layoutDocument(doc, env) {
     col = 0;
     regionTop = y;
     regionMax = y;
+    rowTop = y;
+    regionIdx = 0;
+    regionForced = false;
+    regionMeasured = false;
     anchor = null;
     lastV = null;
     syncCols();
+    regionSerial = serial;
   };
   // Next column, or the next page after the last column.
   const advance = () => {
     if (col + 1 < cols.n) {
       regionMax = Math.max(regionMax, y);
       col += 1;
-      y = regionTop;
+      y = rowTop;
       empty = true;
       anchor = null;
       lastV = null;
@@ -958,21 +1036,44 @@ export function layoutDocument(doc, env) {
       newPage();
     }
   };
-  const setCols = def => {
-    const same = cols && def.n === cols.n && def.xs.every((v, k) => Math.abs(v - cols.xs[k]) < 1) &&
-      def.ws.every((v, k) => Math.abs(v - cols.ws[k]) < 1) && JSON.stringify(def.line) === JSON.stringify(cols.line);
+  // 단 나누기: the next column from its top. In a parallel region the last column goes on to a new row.
+  const breakColumn = () => {
+    regionForced = true;
+    if (cols.type === 'PARALLEL' && col + 1 >= cols.n) {
+      regionMax = Math.max(regionMax, y);
+      col = 0;
+      rowTop = regionMax;
+      y = rowTop;
+      empty = true;
+      anchor = null;
+      lastV = null;
+      syncCols();
+      if (y >= bottom()) newPage();
+    } else {
+      advance();
+    }
+  };
+  const setCols = (def, force = false) => {
+    const same = !force && cols && def.n === cols.n && def.xs.every((v, k) => Math.abs(v - cols.xs[k]) < 1) &&
+      def.ws.every((v, k) => Math.abs(v - cols.ws[k]) < 1) && JSON.stringify(def.line) === JSON.stringify(cols.line) &&
+      def.type === cols.type;
     if (same) return;
     if (page) {
-      finishRegion();
+      finishRegion(true);
       y = Math.max(y, regionMax);
     }
     cols = def;
     col = 0;
     regionTop = y;
     regionMax = y;
+    rowTop = y;
+    regionIdx = page ? page.items.length : 0;
+    regionForced = false;
+    regionMeasured = false;
     anchor = null;
     lastV = null;
     syncCols();
+    regionSerial = serial;
   };
   const bottom = () => g.body.y + g.body.h - page.notesH;
   const furniture = it => {
@@ -1109,11 +1210,11 @@ export function layoutDocument(doc, env) {
     dirty = false;
     const activeWraps = []; // 어울림 objects placed so far: {page, serial, x0, y0, x1, y1, flow} in page units
     paragraphs.forEach((p, pi) => {
-      for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols) setCols(columnsOf(it.cols, g));
+      for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols && zone === 'body') setCols(columnsOf(it.cols, g), true);
       const L0 = layoutParagraph(p, cw, env);
       let L = L0;
       if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
-      else if (p.columnBreak && !empty) advance();
+      else if (p.columnBreak && !empty) breakColumn();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
       if (!L.stored && !L.objectOnly) dirty = true;
       const paraTop = y;
@@ -1179,6 +1280,7 @@ export function layoutDocument(doc, env) {
           }
         }
         if (!snap) {
+          regionMeasured = true;
           const need = line.ascent + line.descent + noteHeight(line, L);
           if (y + need > bottom() && !empty) advance();
         }
@@ -1212,7 +1314,7 @@ export function layoutDocument(doc, env) {
     newPage();
     flow(`s${k}`, sec.paragraphs, 'body');
   });
-  if (page) finishRegion();
+  if (page) finishRegion(true);
 
   // endnotes follow the text of the last section
   const endnotes = [];

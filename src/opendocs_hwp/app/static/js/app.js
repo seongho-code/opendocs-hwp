@@ -8,9 +8,11 @@ import { setupFurnitureUi } from './furniture.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
+import { installColumns, setupColumnsUi } from './columns.js';
 import { setupContextMenu } from './contextmenu.js';
 
 installPageSetup(Editor);
+installColumns(Editor);
 import { setupObjectUi } from './objects.js';
 
 const params = new URLSearchParams(location.search);
@@ -75,6 +77,7 @@ function refreshStatus() {
   refreshTableBar();
   furnitureUi.refresh();
   pageUi.refresh();
+  columnsUi.refresh();
 }
 
 // ---------------------------------------------------------- format bar --
@@ -383,6 +386,7 @@ function refreshTableBar() {
 
 const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
 const pageUi = setupPageUi({ editor, toast, $ });
+const columnsUi = setupColumnsUi({ editor, toast, $ });
 window.contextMenu = setupContextMenu({ editor, toast });
 
 function show(payload) {
