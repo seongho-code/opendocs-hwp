@@ -1,0 +1,69 @@
+/* Document-level features: outline pane, view modes, reading mode, recent files (js/outline.js, view.js, autosave.js) */
+
+.viewbar { padding: 3px 8px; }
+.viewbar .group { align-items: center; }
+.viewbar button { padding: 3px 7px; }
+.toolbar button[aria-pressed="true"] { background: #dbe6fd; border-color: #bcd0f7; }
+
+#mainrow { display: flex; flex: 1 1 auto; min-height: 0; }
+#mainrow > #workspace { flex: 1 1 0; min-width: 0; }
+
+#sidepane {
+  flex: 0 0 240px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bar);
+  border-right: 1px solid var(--line);
+}
+#sidepane[hidden] { display: none; }
+#sidepane .sp-head { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+#sidepane .sp-head button { border: 1px solid transparent; background: none; border-radius: 5px; padding: 3px 10px; font: inherit; cursor: pointer; color: var(--text); }
+#sidepane .sp-head button[aria-selected="true"] { background: #fff; border-color: var(--line); font-weight: 600; }
+#sidepane #sidepane-close { margin-left: auto; padding: 1px 8px; font-size: 16px; line-height: 1; }
+#sidepane .sp-list { list-style: none; margin: 0; padding: 4px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+#sidepane .sp-list[hidden] { display: none; }
+#sidepane #outline-list li { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; border-radius: 5px; cursor: pointer; line-height: 1.35; }
+#sidepane #outline-list li:hover, #sidepane #outline-list li:focus { background: #eef2fb; outline: none; }
+#sidepane #outline-list li.current { background: #dbe6fd; font-weight: 600; }
+#sidepane #outline-list li.empty { color: var(--muted); cursor: default; white-space: normal; font-weight: normal; }
+#sidepane #outline-list .ot { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sidepane #outline-list .op { flex: none; color: var(--muted); font-size: 11px; }
+#sidepane .thumbs li { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px; border-radius: 5px; cursor: pointer; }
+#sidepane .thumbs li:hover, #sidepane .thumbs li:focus { background: #eef2fb; outline: none; }
+#sidepane .thumbs svg { background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25); }
+#sidepane .thumbs .tn { font-size: 11px; color: var(--muted); }
+
+/* spread view: two or several pages side by side */
+.pages.spread { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: flex-start; align-content: flex-start; }
+
+/* 쪽 윤곽 off: the pages run together without margins, header, footer or shadow */
+.pages.no-outline { gap: 0; background: #fff; }
+.pages.no-outline .page { box-shadow: none; }
+.pages.no-outline .page + .page::before {
+  content: ""; position: absolute; left: 0; right: 0; top: var(--ct, 0); border-top: 1px dashed #b8bcc4; z-index: 1; pointer-events: none;
+}
+.pages.no-outline.spread { gap: 12px; }
+
+/* full-screen reading mode */
+#reading-exit { display: none; }
+body.reading .titlebar, body.reading .toolbar, body.reading .statusbar, body.reading #sidepane { display: none; }
+body.reading #workspace { background: #f4f5f7; }
+body.reading .caret { display: none; }
+body.reading #reading-exit {
+  display: block; position: fixed; top: 10px; right: 18px; z-index: 50; opacity: 0.25; transition: opacity 0.15s;
+  border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer;
+}
+body.reading #reading-exit:hover, body.reading #reading-exit:focus { opacity: 1; }
+
+/* recent files in the open dialog, autosave note */
+dialog .files.recent-list { max-height: 150px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+dialog .files.recent-list[hidden] { display: none; }
+dialog .files li.recent-title { color: var(--muted); font-size: 11px; padding: 2px 8px; }
+dialog .files li.recent::before { content: "🕘"; }
+dialog .files li.recent .rp { margin-left: auto; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+dialog[data-mode="save"] .files.recent-list { display: none; }
+#st-autosave { color: var(--muted); font-size: 11px; margin-right: 12px; }
+dialog.fmt-dialog .ro { color: var(--text); }
+dialog.fmt-dialog textarea { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
+dialog.fmt-dialog .row input[type="checkbox"] { justify-self: start; }

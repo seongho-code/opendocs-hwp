@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>opendocs-hwp</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="docfeat.css">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -37,7 +38,9 @@
       <select id="zoom">
         <option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option>
         <option value="125">125%</option><option value="150">150%</option><option value="200">200%</option>
-        <option value="fit">쪽 너비</option>
+        <option value="page">쪽 맞춤</option><option value="fit">폭 맞춤</option>
+        <option value="two">두 쪽</option><option value="multi">여러 쪽</option>
+        <option value="custom" hidden></option>
       </select>
     </label>
   </div>
@@ -244,13 +247,44 @@
     <button id="tr-author" title="변경 내용 작성자">작성자…</button>
   </div>
 </nav>
+<!-- document-level features: outline pane, table of contents, document information, view (js/outline.js, toc.js, docinfo.js, view.js) -->
+<nav class="toolbar viewbar" aria-label="문서 도구 모음">
+  <div class="group">
+    <button id="vw-pane" aria-pressed="false" title="개요 보기 / 쪽 목록 창"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M8 3v14 M4.5 6h2 M4.5 9h2 M4.5 12h2" /></svg><span>개요 보기</span></button>
+    <button id="vw-goto" title="찾아가기 (Alt+G): 쪽, 줄, 책갈피"><svg viewBox="0 0 20 20"><path d="M4 10h11 M11 5l5 5-5 5" /></svg><span>찾아가기</span></button>
+  </div>
+  <div class="group">
+    <button id="vw-toc" title="차례 만들기: 개요 수준이나 캡션으로 차례를 만들어 캐럿 자리에 넣습니다"><svg viewBox="0 0 20 20"><path d="M4 4h12 M4 8h8 M13 8h3 M4 12h10 M15 12h1 M4 16h6 M11 16h5" /></svg><span>차례 만들기</span></button>
+    <button id="vw-toc-refresh" title="차례 새로 고침: 제목과 쪽 번호를 다시 맞춥니다"><svg viewBox="0 0 20 20"><path d="M16 10a6 6 0 11-2-4.5 M16 3v4h-4" /></svg><span>차례 새로 고침</span></button>
+  </div>
+  <div class="group">
+    <button id="vw-docinfo" title="문서 정보: 제목, 지은이 등과 글자 수 같은 통계"><svg viewBox="0 0 20 20"><path d="M5 2h7l4 4v12H5z M12 2v4h4 M8 10h5 M8 13h5" /></svg><span>문서 정보</span></button>
+  </div>
+  <div class="group">
+    <button id="vw-pageoutline" aria-pressed="true" title="쪽 윤곽: 쪽의 여백과 쪽 사이를 보이거나 감춥니다"><svg viewBox="0 0 20 20"><path d="M4 2h12v16H4z M7 5h6v10H7z" /></svg><span>쪽 윤곽</span></button>
+    <button id="vw-reading" aria-pressed="false" title="전체 화면 읽기 (Esc로 끝냄)"><svg viewBox="0 0 20 20"><path d="M3 7V3h4 M13 3h4v4 M17 13v4h-4 M7 17H3v-4" /></svg><span>전체 화면</span></button>
+  </div>
+</nav>
 <div id="ruler" class="ruler" hidden aria-label="눈금자"></div>
+<div id="mainrow">
+<aside id="sidepane" hidden aria-label="개요와 쪽 목록">
+  <div class="sp-head">
+    <button type="button" data-tab="outline" aria-selected="true">개요</button>
+    <button type="button" data-tab="pages" aria-selected="false">쪽</button>
+    <button type="button" id="sidepane-close" title="닫기" aria-label="닫기">×</button>
+  </div>
+  <ul id="outline-list" class="sp-list"></ul>
+  <ul id="page-list" class="sp-list thumbs" hidden></ul>
+</aside>
 <main id="workspace" tabindex="-1"></main>
+</div>
+<button id="reading-exit" type="button" title="전체 화면 읽기를 끝냅니다 (Esc)">읽기 끝내기 (Esc)</button>
 <footer class="statusbar">
   <span id="st-page"></span>
   <span id="st-pos"></span>
   <span id="st-font"></span>
   <span class="spacer"></span>
+  <span id="st-autosave" title="저장하지 않은 변경을 이 컴퓨터에 자동으로 보관한 시각"></span>
   <span id="st-format"></span>
 </footer>
 <div id="toasts" aria-live="polite"></div>
@@ -258,6 +292,7 @@
   <form method="dialog">
     <h2 id="fd-title">문서 열기</h2>
     <input id="fd-path" class="path" spellcheck="false" aria-label="폴더 경로">
+    <ul id="fd-recent" class="files recent-list" hidden></ul>
     <ul id="fd-list" class="files"></ul>
     <div class="save-only">
       <label>파일 이름 <input id="fd-name" spellcheck="false"></label>

@@ -38,6 +38,7 @@ from . import equations as EQ
 from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
+from . import docinfo
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
@@ -511,6 +512,7 @@ class Hwp5Adapter:
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
+        self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
@@ -541,6 +543,8 @@ class Hwp5Adapter:
             "styles": info.styles(), "track": self.track_tables(), "sections": [],
         }
         self.track_base = self._track_refs()
+        self.meta_base = docinfo.hwp5_export(self.file)
+        model["meta"] = dict(self.meta_base)
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
@@ -1179,6 +1183,7 @@ class Hwp5Adapter:
         self._add_definitions(model)
         self._add_border_fills(model)
         self._add_tab_defs(model)
+        docinfo.hwp5_apply(self.file, model.get("meta"), self.meta_base)
         self._add_shapes(model)
         self._add_track(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)

@@ -373,6 +373,8 @@ def new_tab_defs(entries: Any, count: int) -> list[tuple[int, dict]]:
         e = entries[i]
         if not isinstance(e, dict) or not isinstance(e.get("autoLeft"), bool) or not isinstance(e.get("autoRight"), bool):
             raise EditError(f"bad tab definition {i}")
+        if e.get("id", i) != i:  # the table is indexed by id (format2.js and toc.js push {id: table.length, ...})
+            raise EditError(f"new tab definition {i} has a wrong id")
         tabs = e.get("tabs")
         if not isinstance(tabs, list) or len(tabs) > MAX_TABS:
             raise EditError(f"bad tab list in tab definition {i}")
