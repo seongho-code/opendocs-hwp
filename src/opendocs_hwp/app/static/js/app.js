@@ -20,6 +20,7 @@ installBorders(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupEquationUi } from './equation.js';
 import { setupMarksUi } from './marks.js';
+import { setupTableResize } from './table-resize.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -396,6 +397,7 @@ function refreshTableBar() {
   $('#tb-merge').disabled = !ts.canMerge;
   $('#tb-split').disabled = !ts.canSplit;
   $('#tb-cellblock').setAttribute('aria-pressed', ts.block ? 'true' : 'false');
+  refreshTable2Bar();
 }
 
 const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
@@ -409,6 +411,7 @@ window.contextMenu = setupContextMenu({ editor, toast });
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
   editor.docId = payload.id;
+  editor.fileFormat = payload.saveFormat;
   editor.load(payload.model);
   setupFormatBar();
   history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
@@ -631,6 +634,34 @@ setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), i
 setupObjectUi(editor, { toast });
 setupEquationUi(editor);
 setupMarksUi({ editor, toast, $ });
+setupTableResize(editor);
+editor.onNotice = message => toast(message, 'error');
+
+// 표 2: properties, equal sizes, split/join, formulas, sort, conversions
+const table2Buttons = {
+  '#tb-props': () => editor.openTableProps(),
+  '#tb-equal-w': () => editor.equalizeWidths(),
+  '#tb-equal-h': () => editor.equalizeHeights(),
+  '#tb-grid': () => editor.openGridDialog(),
+  '#tb-split-table': () => notice(editor.splitTable()),
+  '#tb-join-table': () => notice(editor.joinTable()),
+  '#tb-sum': () => notice(editor.calcBlock('sum')),
+  '#tb-avg': () => notice(editor.calcBlock('avg')),
+  '#tb-prod': () => notice(editor.calcBlock('prod')),
+  '#tb-sort': () => editor.openSortDialog(),
+  '#tb-to-text': () => editor.openConvertDialog(false),
+  '#tb-to-table': () => editor.openConvertDialog(true),
+};
+function notice(result) { if (result !== true && result) toast(result, 'error'); }
+for (const [id, run] of Object.entries(table2Buttons)) {
+  $(id).addEventListener('mousedown', e => e.preventDefault());
+  $(id).addEventListener('click', () => { run(); if (!$('dialog')) editor.focus(); });
+}
+function refreshTable2Bar() {
+  const ts = editor.tableState();
+  for (const id of Object.keys(table2Buttons)) if (id !== '#tb-to-table') $(id).disabled = !ts.inTable;
+  for (const id of ['#tb-sum', '#tb-avg', '#tb-prod', '#tb-sort', '#tb-equal-w', '#tb-equal-h']) $(id).disabled = !ts.block;
+}
 
 // ------------------------------------------------------------------ start --
 

@@ -24,6 +24,7 @@ from .common import (
 )
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import tables2 as T2
 from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
@@ -193,6 +194,7 @@ class HwpxAdapter:
         self.split: dict[str, ET.Element] = {}  # key of a child of a multi-child hp:ctrl -> that hp:ctrl
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.tprop_base: dict[str, dict] = {}  # table control key → tables2.props_snapshot at export
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
@@ -307,7 +309,10 @@ class HwpxAdapter:
                                "width": _width_mm(el.get("width")) if el is not None else 0.12,
                                "color": _color(el.get("color")) if el is not None else "#000000"}
             brush = _fill_brush(bf.find(HC + "fillBrush")) or {}
-            entry = {"id": _int(bf.get("id")), "sides": sides, "fill": brush.get("color")}
+            entry = {"id": _int(bf.get("id")), "sides": sides, "fill": brush.get("color"),
+                     "diag": {"slash": (bf.find(HH + "slash") is not None and bf.find(HH + "slash").get("type", "NONE") != "NONE"),
+                              "backSlash": (bf.find(HH + "backSlash") is not None
+                                            and bf.find(HH + "backSlash").get("type", "NONE") != "NONE")}}
             if brush.get("gradient"):
                 entry["gradient"] = brush["gradient"]
             if brush.get("image"):
@@ -523,6 +528,7 @@ class HwpxAdapter:
         if kind == "table":
             item.update(self._table(el))
             self.table_base[key] = table_struct(item)
+            self.tprop_base[key] = T2.props_snapshot(item)
         elif kind == "picture":
             img = el.find(HC + "img")
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
@@ -713,7 +719,8 @@ class HwpxAdapter:
                     "margin": [g(margin, k) for k in ("left", "right", "top", "bottom")]
                     if tc.get("hasMargin") == "1" else None,
                     "borderFill": _int(tc.get("borderFillIDRef"), 1), "vAlign": sub.get("vertAlign", "TOP"),
-                    "header": tc.get("header") == "1",
+                    "header": tc.get("header") == "1", "protect": tc.get("protect") == "1",
+                    "oneLine": sub.get("lineWrap") == "SQUEEZE", "name": tc.get("name", ""),
                     "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
         return {"rows": _int(tbl.get("rowCnt")), "cols": _int(tbl.get("colCnt")),
                 "cellSpacing": _int(tbl.get("cellSpacing")),
@@ -897,6 +904,13 @@ class HwpxAdapter:
                 line.set("type", s["type"])
                 line.set("width", f"{s['width']:g} mm")
                 line.set("color", s["color"])
+            if entry.get("diag") is not None:
+                for tag, on in (("slash", entry["diag"].get("slash", False)), ("backSlash", entry["diag"].get("backSlash", False))):
+                    node = el.find(HH + tag)
+                    if node is None:
+                        node = ET.Element(HH + tag, {"Crooked": "0", "isCounter": "0"})
+                        el.insert(0 if tag == "slash" else min(1, len(el)), node)
+                    node.set("type", "CENTER" if on else "NONE")
             for brush in el.findall(HC + "fillBrush"):
                 el.remove(brush)
             if entry.get("fill"):
@@ -1081,6 +1095,8 @@ class HwpxAdapter:
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(it)
                 changed = True
+            if it.get("kind") == "table" and it["c"] in self.tprop_base:
+                changed |= self._apply_table_props(it)
             if it["c"] in self.cap_base:
                 changed |= self._apply_caption(it)
             if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
@@ -1178,6 +1194,14 @@ class HwpxAdapter:
         tc.set("hasMargin", "1" if margin else "0")
         tc.set("borderFillIDRef", self._check_border(cell["borderFill"]))
         sub.set("vertAlign", cell.get("vAlign", "TOP"))
+        tc.set("protect", "1" if cell.get("protect") else "0")
+        if "name" in cell or tc.get("name") is None:
+            tc.set("name", cell.get("name") or "")
+        wrap = sub.get("lineWrap", "BREAK")
+        if cell.get("oneLine") and wrap != "SQUEEZE":
+            sub.set("lineWrap", "SQUEEZE")
+        elif not cell.get("oneLine") and wrap == "SQUEEZE":
+            sub.set("lineWrap", "BREAK")
 
         def child(tag: str, attrs: dict) -> ET.Element:
             el = tc.find(HP + tag)
@@ -1248,6 +1272,18 @@ class HwpxAdapter:
                         para.remove(cache)
             cells.append((lst, tc))
         self._fill_table(tbl, it, cells)
+
+    def _apply_table_props(self, it: dict) -> bool:
+        """Placement, outer/inner margins and page break of a known table, only what the editor changed."""
+        tbl = self.reg.get(it["c"])
+        if not isinstance(tbl, ET.Element) or tbl.tag != HP + "tbl":
+            raise EditError(f"{it['c']} is not a table")
+        ch = T2.props_changes(self.tprop_base[it["c"]], it)
+        if not ch:
+            return False
+        T2.hwpx_apply_props(tbl, ch)
+        self.tprop_base[it["c"]] = T2.props_snapshot(it)
+        return True
 
     def _build_control(self, it: dict) -> ET.Element:
         """The element for a control made in the editor (see common.py)."""

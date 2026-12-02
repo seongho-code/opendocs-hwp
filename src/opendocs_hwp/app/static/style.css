@@ -388,3 +388,8 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay polygon.pic-frame { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .page svg.overlay polygon.pic-frame.dragging { stroke-dasharray: 5 3; }
 #object-dialog button.zbtn { margin-right: 4px; }
+
+/* table resizing by dragging (js/table-resize.js) */
+.page .tbl-guide { position: absolute; pointer-events: none; z-index: 5; border: 0 solid var(--accent); }
+.page .tbl-guide[data-axis="col"] { border-left-width: 1.5px; }
+.page .tbl-guide[data-axis="row"] { border-top-width: 1.5px; }

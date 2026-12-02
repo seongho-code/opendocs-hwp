@@ -5,6 +5,8 @@ import * as M from './model.js';
 import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
+import { installTables2 } from './table-ops.js';
+import { installTableProps } from './tableprops.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
@@ -1287,3 +1289,5 @@ installObjects2(Editor);
 installFurniture(Editor);
 installEquations(Editor);
 installMarks(Editor);
+installTableProps(Editor);
+installTables2(Editor); // after the others: it wraps tableKey and furnitureKey

@@ -429,6 +429,10 @@ def new_border_fills(entries: Any, count: int) -> list[tuple[int, int, dict]]:
                 raise EditError(f"bad {name} border")
         if e.get("fill") is not None and not _is_color(e["fill"]):
             raise EditError("bad border fill color")
+        diag = e.get("diag")
+        if diag is not None and not (isinstance(diag, dict) and set(diag) <= {"slash", "backSlash"}
+                                     and all(isinstance(v, bool) for v in diag.values())):
+            raise EditError("bad diagonal flags")
         out.append((new_id, base, e))
     return out
 
@@ -453,7 +457,8 @@ def table_struct(item: dict) -> dict:
         "borderFill": item.get("borderFill"),
         "cells": [[c.get("key") or c.get("tmp"), c.get("row"), c.get("col"), c.get("rowSpan"), c.get("colSpan"),
                    c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"),
-                   bool(c.get("header"))] for c in table_cells(item)],
+                   bool(c.get("header")), bool(c.get("protect")), bool(c.get("oneLine")), c.get("name") or ""]
+                  for c in table_cells(item)],
     }
 
 
@@ -485,6 +490,12 @@ def check_table(item: dict) -> None:
         m = c.get("margin")
         if m is not None and not (isinstance(m, list) and len(m) == 4 and all(_int_in(v, 0, 65535) for v in m)):
             raise EditError("bad cell margin")
+        for k in ("protect", "oneLine"):
+            if k in c and not isinstance(c[k], bool):
+                raise EditError(f"cell {k} must be true or false")
+        name = c.get("name")
+        if name is not None and not (isinstance(name, str) and len(name) <= 255 and "\x00" not in name):
+            raise EditError("bad cell field name")
         if not c.get("paragraphs"):
             raise EditError("a cell needs a paragraph")
         for r in range(row, row + rs):

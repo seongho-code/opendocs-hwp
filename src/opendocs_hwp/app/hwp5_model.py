@@ -27,6 +27,7 @@ from . import marks
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import tables2 as T2
 from . import equations as EQ
 from . import styles
 from .common import (
@@ -271,7 +272,9 @@ class DocInfo:
                     fill, _ = parse_fill(d, 32)
                 except (struct.error, ValueError, IndexError):
                     fill = {}
-            entry = {"id": k, "sides": sides, "fill": fill.get("color")}
+            (flags,) = struct.unpack_from("<H", d, 0)
+            entry = {"id": k, "sides": sides, "fill": fill.get("color"),
+                     "diag": {"slash": bool(flags >> 2 & 7), "backSlash": bool(flags >> 5 & 7)}}
             for name in ("gradient", "image"):
                 if fill.get(name):
                     entry[name] = fill[name]
@@ -462,6 +465,7 @@ class Hwp5Adapter:
         self.baseline: dict[str, dict] = {}
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.tprop_base: dict[str, dict] = {}  # table control key → tables2.props_snapshot at export
         self.page_base: dict[str, dict] = {}  # section key → page as exported
         self.pic_base: dict[str, tuple[int, int]] = {}  # picture/shape control key → (width, height) at export
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
@@ -623,6 +627,7 @@ class Hwp5Adapter:
         elif kind == "table":
             item.update(self._table(node))
             self.table_base[key] = table_struct(item)
+            self.tprop_base[key] = T2.props_snapshot(item)
         elif cid == "gso ":
             item.update(object_common(data))
             comp = node.child(R.TAG_SHAPE_COMPONENT)
@@ -867,7 +872,8 @@ class Hwp5Adapter:
             cells.append({"key": self.reg.key(lh), "row": row, "col": col, "rowSpan": row_span, "colSpan": col_span,
                           "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
                           "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
-                          "header": bool(prop >> 18 & 1),
+                          "header": bool(prop >> 18 & 1), "protect": bool(prop >> 17 & 1),
+                          "oneLine": (prop >> 3 & 3) == 1, "name": "",
                           "paragraphs": [self._paragraph(p) for p in paragraphs]})
         item["lists"] = cells
         return item
@@ -1111,6 +1117,10 @@ class Hwp5Adapter:
                 s = entry["sides"][side]
                 struct.pack_into("<BBI", data, 2 + 6 * n, BORDER_TYPES.index(s["type"]), BORDER_WIDTHS.index(s["width"]),
                                  _colorref(s["color"]))
+            if entry.get("diag") is not None:
+                (flags,) = struct.unpack_from("<H", data, 0)
+                flags = flags & ~0xFC | (2 << 2 if entry["diag"].get("slash") else 0) | (2 << 5 if entry["diag"].get("backSlash") else 0)
+                struct.pack_into("<H", data, 0, flags)
             if entry.get("fill"):
                 fill = struct.pack("<IIIi", 1, _colorref(entry["fill"]), 0x999999, -1) + struct.pack("<IB", 0, 0)
             else:
@@ -1284,6 +1294,12 @@ class Hwp5Adapter:
                 self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
+            if it.get("kind") == "table" and it["c"] in self.tprop_base:
+                ch = T2.props_changes(self.tprop_base[it["c"]], it)
+                if ch:
+                    T2.hwp5_apply_props(ctrl, ch)
+                    self.tprop_base[it["c"]] = T2.props_snapshot(it)
+                    self._changed = True
             for lst in it.get("lists", ()):
                 if lst.pop("_built", False):
                     continue  # a caption made just now, its paragraphs are done
@@ -1356,7 +1372,12 @@ class Hwp5Adapter:
         margin = cell.get("margin")
         prop_bits = ["TOP", "CENTER", "BOTTOM"].index(cell.get("vAlign", "TOP")) << 5
         prop_bits |= (1 << 16 if margin else 0) | (1 << 18 if cell.get("header") else 0)
-        mask = 3 << 5 | 1 << 16 | 1 << 18
+        prop_bits |= 1 << 17 if cell.get("protect") else 0
+        mask = 3 << 5 | 1 << 16 | 1 << 17 | 1 << 18
+        if cell.get("oneLine"):
+            prop_bits |= 1 << 3  # 줄바꿈 1: 자간을 조종하여 한 줄을 유지 [스펙]
+        if old is None or (struct.unpack_from("<I", old, 4)[0] >> 3 & 3) in (0, 1):
+            mask |= 3 << 3
         if old is None or len(old) < 38:
             fallback = margin or table.get("inMargin") or [510, 510, 141, 141]
             data = bytearray(struct.pack("<hHI", len(cell.get("paragraphs", ())), 0, prop_bits))
@@ -1404,6 +1425,8 @@ class Hwp5Adapter:
         self._check_border(it["borderFill"])
         for cell in table_cells(it):
             self._check_border(cell["borderFill"])
+            if cell.get("name"):
+                raise EditError("field names of cells cannot be stored in an HWP 5.0 file here")
 
     @staticmethod
     def _reset_lines(para: Node) -> None:

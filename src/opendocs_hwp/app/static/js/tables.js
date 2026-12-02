@@ -11,9 +11,9 @@ export const MIN_HEIGHT = 282; // 1 mm, the height of an empty row 한글 starts
 export const DEFAULT_IN_MARGIN = [510, 510, 141, 141];
 
 export const cellList = t => (t.lists || []).filter(l => !l.caption);
-const captionLists = t => (t.lists || []).filter(l => l.caption);
+export const captionLists = t => (t.lists || []).filter(l => l.caption);
 
-const sum = (a, from, n) => {
+export const sum = (a, from, n) => {
   let s = 0;
   for (let i = from; i < from + n; i++) s += a[i] || 0;
   return s;
@@ -91,7 +91,7 @@ export function listIndex(t, cell) {
 
 // The table with `cells` (in row-major order, before the captions), sizes
 // recomputed from the column widths and row heights.
-function finish(t, cells, colW, rowH) {
+export function finish(t, cells, colW, rowH) {
   const fitted = cells.map(c => {
     const width = sum(colW, c.col, c.colSpan);
     const height = c.rowSpan > 1 ? sum(rowH, c.row, c.rowSpan) : rowH[c.row];
