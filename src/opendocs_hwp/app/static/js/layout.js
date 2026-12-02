@@ -262,16 +262,31 @@ function canBreakBetween(a, b, ps) {
   return a.ch === '-' || a.ch === '/' ;
 }
 
+// Height above and below the baseline of an inline object: an equation sits on its stored base line (percent of its
+// height), anything else on its bottom edge.
+export function objectBase(b) {
+  const it = b.item;
+  const m = it?.outMargin || [0, 0, 0, 0];
+  const bl = it?.kind === 'equation' ? it.eq?.baseLine : 0;
+  if (!bl || !b.obj) return { a: b.h, d: 0 };
+  return { a: b.obj.h * bl / 100 + m[2], d: b.obj.h * (100 - bl) / 100 + m[3] };
+}
+
 function lineMetrics(boxes, p, env, ps) {
   let text = 0;
   let obj = 0;
+  let objD = 0;
   for (const b of boxes) {
     if (b.type === 'ch' || b.type === 'tab' || b.type === 'br' || b.type === 'label') text = Math.max(text, b.type === 'label' ? env.cs(b.cs).size : b.size);
-    else if (b.type === 'obj') obj = Math.max(obj, b.h);
+    else if (b.type === 'obj') {
+      const ob = objectBase(b);
+      obj = Math.max(obj, ob.a);
+      objD = Math.max(objD, ob.d);
+    }
   }
   if (!text) text = boxes.length ? env.cs(boxes[0].cs).size : env.cs(p.ecs).size;
   const ascent = Math.max(text * 0.85, obj);
-  const descent = text * 0.15;
+  const descent = Math.max(text * 0.15, objD);
   const content = ascent + descent;
   let height;
   switch (ps.lineType) {
@@ -1487,7 +1502,7 @@ function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, 
     const it = b.item;
     const m = it.outMargin || [0, 0, 0, 0];
     const ox = x + b.x + m[0];
-    const oy = y + line.ascent - b.h + m[2];
+    const oy = y + line.ascent - (it.kind === 'equation' ? objectBase(b).a - m[2] : b.h - m[2]);
     emitObject(b.obj, ox, oy, out, env, depth, zone, page);
   }
 }

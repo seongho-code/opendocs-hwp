@@ -14,6 +14,7 @@ import { setupContextMenu } from './contextmenu.js';
 installPageSetup(Editor);
 installColumns(Editor);
 import { setupObjectUi } from './objects.js';
+import { setupEquationUi } from './equation.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -611,6 +612,7 @@ async function uploadImage(blob) {
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 setupObjectUi(editor, { toast });
+setupEquationUi(editor);
 
 // ------------------------------------------------------------------ start --
 

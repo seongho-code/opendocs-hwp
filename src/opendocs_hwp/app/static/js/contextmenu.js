@@ -72,6 +72,11 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('object', '개체 속성…', () => editor.onObjectProperties());
   }
 
+  if (typeof editor.openEquationDialog === 'function') {
+    sep();
+    add('equation', editor.selectedEquation?.() ? '수식 편집…' : '수식 넣기…', () => editor.openEquationDialog(), { key: 'Ctrl+N, M' });
+  }
+
   const around = editor.furnitureAround?.();
   if (around) {
     sep();
