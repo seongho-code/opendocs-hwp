@@ -18,6 +18,7 @@ installColumns(Editor);
 installStyles(Editor);
 installBorders(Editor);
 import { setupObjectUi } from './objects.js';
+import { setupDraw3Ui } from './draw3.js';
 import { setupEquationUi } from './equation.js';
 import { setupMarksUi } from './marks.js';
 
@@ -629,6 +630,7 @@ async function uploadImage(blob) {
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 setupObjectUi(editor, { toast });
+setupDraw3Ui(editor, { toast });
 setupEquationUi(editor);
 setupMarksUi({ editor, toast, $ });
 

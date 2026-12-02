@@ -570,3 +570,30 @@ PARA_HEADER의 스타일 바이트(HWP5, 오프셋 10)를 다시 매기고 `next
 
 한계: 호/곡선/묶기·풀기 없음, 다각형 도구 없음, 회전한 개체는 크기 조절 불가, 묶은 개체 회전 거절.
 시험: tests/test_editor_objects2.py (서버, 두 형식, HWPX→.hwp), tests/test_editor_objects2_e2e.py (브라우저).
+
+## 드로잉 3차: 호·다각형·곡선, 묶기, 연결선, 그림자, 글맵시
+
+모델 필드 (`shape`): `arcType`(NORMAL/PIE/CHORD)·`arc`([cx,cy,ax1,ay1,ax2,ay2]), 곡선 `points`·`segs`(구간마다 1=곡선, 0=직선), 다각형 `points`·`closed`,
+`shadow`({type,color,offsetX,offsetY,alpha}), 연결선 `connType`·`start`/`end`({ref,idx})·`points`·`ctrl`, 글맵시 `textart`({text,fontName,fontStyle,
+fontType,textShape,lineSpacing,charSpacing,align,pts}), 묶음 `container`의 `children`(자식 모델, 각 `m`이 자기 좌표 → 묶음 상자). 그려진 도형은 `oid`(개체 ID)를
+내보내 연결선이 가리킨다. 새 도형을 클라이언트가 정한 `oid`로 만들면 저장 전 도형도 연결선이 참조할 수 있다. 새 개체는 `tmp` 규약 그대로이고,
+저장은 `obj_base`와 달라진 필드만 쓰므로 안 바뀐 파일은 바이트가 같다. 서버 검사는 `app/shapes3.py`, 두 형식 공용 레코드는 `hwp5/shape_ext.py`.
+
+도구: 호(상자를 끌고 대화상자에서 호/부채꼴/활), 다각형(점 클릭, 두 번 클릭·Enter로 끝, Esc 취소), 곡선(점 클릭, Shift는 직선 구간), 연결선(종류 선택 뒤
+두 개체의 연결점 사이를 끌기), 글맵시(상자를 끌고 글·글꼴·모양 대화상자), 개체 선택(끌어 여러 개 고르기, Shift+클릭), 묶기/풀기(G/U, 오른쪽 단추 메뉴).
+여러 개체는 화살표로 함께 움직이고 Delete로 함께 지운다. 그림자는 개체 속성 대화상자의 "그림자" 줄에서 고친다.
+
+- 호 [관찰: basic_호-곡선.hwp]: ARC 레코드 25바이트(종류 1 + 중심, 축 끝 둘). 중심 (0,0), 축 (0,h)·(w,0)이고 호는 c + r1 cos t + r2 sin t, t∈[0,π/2].
+- 곡선 [관찰]: CURVE 레코드는 점 수, 점들, 구간 종류 바이트(점 수−1개), 0 네 바이트. 화면은 Catmull-Rom을 3차 베지어로 그린다 [추정].
+- 묶기: 새 `container` 항목을 만들고 자식의 `m`이 묶음 상자에 놓는다. 글·그림이 든 도형은 묶지 못한다. 풀기는 자식을 절대 행렬(`honorMatrix`)의 새 최상위
+  도형으로 만든다. 알고 있는 묶음의 이동은 위치, 크기 조절은 묶음 행렬(sca)을 곱해 자식이 따라가게 한다. 한글은 배율을 자식의 마지막 sca에 굽는다 [추정].
+- 그림자 [추정]: 종류 번호는 `SHADOW_TYPES` 순서, HWP5 22바이트 그림자 블록의 알파는 뒤 6바이트의 첫 바이트로 읽고 쓴다. 화면은 도형을 오프셋만큼 옮겨 그림자 색·
+  투명도(1−알파/100)로 한 번 더 그린다. 비스듬한 그림자도 평행처럼 그린다.
+- 연결선 [추정]: HWPX `hp:connectLine`의 `hp:startPt`/`hp:endPt`/`hp:controlPoints`, HWP5 `$col` 레코드(종류 u32, 시작·끝 x,y,ID,인덱스, 제어점 수와 각 x,y,type).
+  연결점 번호는 0 위, 1 왼쪽, 2 아래, 3 오른쪽. 연결된 개체를 움직이면 연결선 끝이 따라가고 저장한다.
+- 글맵시 [추정]: HWPX `hp:textart`/`hp:textartPr`, HWP5 `$tat`(SHAPE_COMPONENT 태그 BEGIN+74). 모양(PLAIN, ARCH_UP, ARCH_DOWN, WAVE, SLANT_UP, SLANT_DOWN)의
+  번호와 레코드 필드 순서는 추측이며 화면은 글을 상자에 맞추거나 `textPath`로 휜다. 샘플에는 연결선·글맵시·그림자가 없어 모두 한글 뷰어 확인이 필요하다.
+
+한계: 알고 있는 연결선의 끝점·글맵시 설정·호 종류는 만든 뒤 고치지 못한다(크기와 위치만). 글상자·그림이 든 묶음은 만들거나 풀지 못한다.
+다각형·곡선의 점 편집은 없다. 비스듬한 그림자는 화면에서 평행으로 그린다.
+시험: tests/test_editor_draw3.py (서버, 두 형식, HWPX↔HWP 변환), tests/test_editor_draw3_e2e.py (Chrome: 도구, 대화상자, 묶기/풀기, 그림자, 연결선).
