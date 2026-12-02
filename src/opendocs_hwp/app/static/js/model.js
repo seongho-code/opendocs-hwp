@@ -356,10 +356,26 @@ export function serialize(doc, keyOfTmp) {
     else out.tmp = p.tmp || newTmp();
     return out;
   };
+  // A list or control made in the editor carries a tmp (and, in memory, a
+  // client-only c); once saved the server's key replaces it (see app/common.py).
+  const list = l => {
+    const out = { ...l, paragraphs: l.paragraphs.map(para) };
+    if (l.tmp) {
+      const key = l.key || keyOfTmp.get(l.tmp);
+      if (key) { out.key = key; delete out.tmp; } else delete out.key;
+    }
+    return out;
+  };
   const item = it => {
     if ('t' in it) return { t: it.t, cs: it.cs };
-    if (!it.lists) return it;
-    return { ...it, lists: it.lists.map(l => ({ ...l, paragraphs: l.paragraphs.map(para) })) };
+    let out = it;
+    if (it.tmp) {
+      out = { ...it };
+      const key = keyOfTmp.get(it.tmp);
+      if (key) { out.c = key; delete out.tmp; } else delete out.c;
+    }
+    if (!it.lists) return out;
+    return { ...out, lists: it.lists.map(list) };
   };
   return { ...doc, sections: doc.sections.map(s => ({ ...s, paragraphs: s.paragraphs.map(para) })) };
 }

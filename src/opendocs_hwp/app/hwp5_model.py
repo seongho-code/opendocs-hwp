@@ -14,11 +14,12 @@ from typing import Iterable
 
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from .hwpx_model import mat_mul
+from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars
+from .hwpx_model import mat_mul, table_shell
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_unique_keys, color_hex, merged_items, new_shapes,
-    shallow,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_table, check_unique_keys, color_hex, merged_items,
+    new_border_fills, new_shapes, shallow, table_cells, table_struct,
 )
 
 #: Character controls shown as text in the editor, and back.
@@ -107,6 +108,10 @@ def _wstr(data: bytes, pos: int) -> tuple[str, int]:
 
 def _ctrl_id(data: bytes) -> str:
     return data[:4][::-1].decode("latin-1")
+
+
+def _colorref(value: str) -> int:
+    return int(value[5:7], 16) << 16 | int(value[3:5], 16) << 8 | int(value[1:3], 16)
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +395,8 @@ class Hwp5Adapter:
         self.reg = Registry("h")
         self.raw: dict[str, bytes] = {}  # control key → its 8 WCHARs in the text
         self.baseline: dict[str, dict] = {}
-        self.created: dict[str, str] = {}  # editor "tmp" id → key of the paragraph made for it
+        self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
+        self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
         names.sort(key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
         self.streams = names
@@ -402,6 +408,7 @@ class Hwp5Adapter:
         info = DocInfo(self.file.docinfo)
         self.info = info
         self.baseline = {}
+        self.table_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -516,6 +523,7 @@ class Hwp5Adapter:
             item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid, cid)
         elif kind == "table":
             item.update(self._table(node))
+            self.table_base[key] = table_struct(item)
         elif cid == "gso ":
             item.update(object_common(data))
             comp = node.child(R.TAG_SHAPE_COMPONENT)
@@ -744,6 +752,8 @@ class Hwp5Adapter:
         if len(model["sections"]) != len(self.trees):
             raise EditError("sections cannot be added or removed yet")
         self._add_shapes(model)
+        self._add_border_fills(model)
+        self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
         for stream, roots, sec in zip(self.streams, self.trees, model["sections"]):
@@ -806,6 +816,27 @@ class Hwp5Adapter:
                 self._bump_mapping(slot)
                 changed = True
         if changed:
+            self.file.mark_dirty("DocInfo")
+
+    def _add_border_fills(self, model: dict) -> None:
+        recs = self.file.docinfo
+        count = sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL)
+        added = new_border_fills(model.get("borderFills"), count)
+        for _new_id, base, entry in added:
+            where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BORDER_FILL]
+            source = recs[where[base - 1]]
+            data = bytearray(source.data[:32].ljust(32, b"\0"))
+            for n, side in enumerate(("left", "right", "top", "bottom", "diagonal")):
+                s = entry["sides"][side]
+                struct.pack_into("<BBI", data, 2 + 6 * n, BORDER_TYPES.index(s["type"]), BORDER_WIDTHS.index(s["width"]),
+                                 _colorref(s["color"]))
+            if entry.get("fill"):
+                fill = struct.pack("<IIIi", 1, _colorref(entry["fill"]), 0x999999, -1) + struct.pack("<IB", 0, 0)
+            else:
+                fill = struct.pack("<II", 0, 0)
+            recs.insert(where[-1] + 1, R.Record(R.TAG_BORDER_FILL, source.level, bytes(data) + fill))
+            self._bump_mapping(8)
+        if added:
             self.file.mark_dirty("DocInfo")
 
     def _set_char(self, d: bytearray, changes: dict) -> None:
@@ -925,12 +956,14 @@ class Hwp5Adapter:
 
     def _apply_nested(self, pj: dict) -> None:
         for it in pj["items"]:
-            if "c" not in it or not it.get("lists"):
-                continue
+            if "c" not in it:
+                continue  # a new control was built (with its lists) by _rebuild
             ctrl = self.reg.get(it["c"])
             if not isinstance(ctrl, Node):
                 continue
-            for lst in it["lists"]:
+            if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
+                self._apply_table(ctrl, it)
+            for lst in it.get("lists", ()):
                 lh = self.reg.get(lst["key"])
                 owner = _parent_of(ctrl, lh)  # the control, or a drawing object inside it
                 group = next((g for g in self._list_groups(owner) if g[0] is lh), None) if owner else None
@@ -943,6 +976,137 @@ class Hwp5Adapter:
                     owner.children[start: start + len(old)] = new
                     lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
                     self._changed = True
+
+    # -- tables --
+
+    @staticmethod
+    def _cell_header(cell: dict, table: dict, old: bytes | None) -> bytes:
+        """LIST_HEADER data of a table cell (changed fields set in a copy of ``old``)."""
+        margin = cell.get("margin")
+        prop_bits = ["TOP", "CENTER", "BOTTOM"].index(cell.get("vAlign", "TOP")) << 5
+        prop_bits |= (1 << 16 if margin else 0) | (1 << 18 if cell.get("header") else 0)
+        mask = 3 << 5 | 1 << 16 | 1 << 18
+        if old is None or len(old) < 38:
+            fallback = margin or table.get("inMargin") or [510, 510, 141, 141]
+            data = bytearray(struct.pack("<hHI", len(cell.get("paragraphs", ())), 0, prop_bits))
+            data += struct.pack("<4H", cell["col"], cell["row"], cell["colSpan"], cell["rowSpan"])
+            data += struct.pack("<II", cell["width"], cell["height"]) + struct.pack("<4H", *fallback)
+            data += struct.pack("<HI", cell["borderFill"], cell["width"]) + bytes(9)
+            return bytes(data)
+        data = bytearray(old)
+        (prop,) = struct.unpack_from("<I", data, 4)
+        struct.pack_into("<I", data, 4, prop & ~mask | prop_bits)
+        old_width = struct.unpack_from("<I", data, 16)[0]
+        struct.pack_into("<4H", data, 8, cell["col"], cell["row"], cell["colSpan"], cell["rowSpan"])
+        struct.pack_into("<II", data, 16, cell["width"], cell["height"])
+        if margin:
+            struct.pack_into("<4H", data, 24, *margin)
+        struct.pack_into("<H", data, 32, cell["borderFill"])
+        if struct.unpack_from("<I", data, 34)[0] == old_width:
+            struct.pack_into("<I", data, 34, cell["width"])
+        return bytes(data)
+
+    @staticmethod
+    def _table_data(it: dict, old: bytes | None) -> bytes:
+        """TABLE record data: the old one with the structure fields replaced, or a new one."""
+        cells = table_cells(it)
+        counts = b"".join(struct.pack("<H", sum(1 for c in cells if c["row"] == r)) for r in range(it["rows"]))
+        repeat = 1 << 2 if it.get("repeatHeader") else 0
+        if old is None:
+            attr = {"NONE": 0, "TABLE": 1, "CELL": 2}.get(it.get("pageBreak", "CELL"), 2) | repeat
+            head = struct.pack("<IHHH4H", attr, it["rows"], it["cols"], int(it.get("cellSpacing") or 0),
+                               *(it.get("inMargin") or [510, 510, 141, 141]))
+            return head + counts + struct.pack("<HH", it["borderFill"], 0)
+        (attr,) = struct.unpack_from("<I", old)
+        old_rows = struct.unpack_from("<H", old, 4)[0]
+        pos = 18 + 2 * old_rows
+        zones = len(old) >= pos + 4
+        return (struct.pack("<IHH", attr & ~4 | repeat, it["rows"], it["cols"]) + old[8:18] + counts
+                + struct.pack("<H", it["borderFill"]) + (b"\0\0" if zones else b""))
+
+    def _check_border(self, ref: object) -> int:
+        if not isinstance(ref, int) or not 1 <= ref <= self.border_count:
+            raise EditError(f"unknown border fill {ref!r}")
+        return ref
+
+    def _check_table_borders(self, it: dict) -> None:
+        self._check_border(it["borderFill"])
+        for cell in table_cells(it):
+            self._check_border(cell["borderFill"])
+
+    @staticmethod
+    def _reset_lines(para: Node) -> None:
+        """Cached line layout is for the old cell width: keep one segment so 한글 lays the text out again."""
+        seg = para.child(R.TAG_PARA_LINE_SEG)
+        if seg is None or len(seg.rec.data) < 36:
+            return
+        seg.rec.data = struct.pack("<i", 0) + seg.rec.data[4:36]
+        d = bytearray(para.rec.data)
+        struct.pack_into("<H", d, 16, 1)
+        para.rec.data = bytes(d)
+
+    def _apply_table(self, ctrl: Node, it: dict) -> None:
+        """A known table whose rows, columns or cells changed."""
+        table = ctrl.child(R.TAG_TABLE)
+        if table is None:
+            raise EditError(f"{it['c']} is not a table")
+        check_table(it)
+        self._check_table_borders(it)
+        index = ctrl.children.index(table)
+        prefix, rest = ctrl.children[: index + 1], ctrl.children[index + 1:]
+        in_rest = {id(c) for c in rest}
+        groups = {id(lh): paras for lh, paras in self._list_groups(ctrl) if id(lh) in in_rest}
+        grouped = set(groups) | {id(p) for paras in groups.values() for p in paras}
+        children = list(prefix)
+        for lst in sorted(table_cells(it), key=lambda c: (c["row"], c["col"])):
+            if lst.get("key"):
+                lh = self.reg.get(lst["key"])
+                if id(lh) not in groups:
+                    raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
+                paras = groups[id(lh)]
+                width = struct.unpack_from("<I", lh.rec.data, 16)[0]
+                lh.rec.data = self._cell_header(lst, it, lh.rec.data)
+                if width != lst["width"]:
+                    for para in paras:
+                        self._reset_lines(para)
+            else:
+                lh = Node(R.Record(R.TAG_LIST_HEADER, ctrl.rec.level + 1, self._cell_header(lst, it, None)))
+                paras = []
+                lst["key"] = self.reg.key(lh)
+                if lst.get("tmp"):
+                    self.created[str(lst["tmp"])] = lst["key"]
+            children += [lh] + paras
+        ctrl.children = children + [c for c in rest if id(c) not in grouped]
+        table.rec.data = self._table_data(it, table.rec.data)
+        if len(ctrl.rec.data) >= 24:
+            ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", it["width"], it["height"]) + ctrl.rec.data[24:]
+        self._changed = True
+
+    def _build_control(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """The 8 WCHARs and the record tree (at ``level``) for a control made in the editor (see common.py)."""
+        if it.get("kind") == "table":
+            return self._build_table(it, level)
+        raise EditError(f"cannot create a {it.get('kind')!r} control yet")
+
+    def _build_table(self, it: dict, level: int) -> tuple[bytes, Node]:
+        check_table(it)
+        self._check_table_borders(it)
+        shell = table_shell(it)
+        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, SectionWriter(None, {}).object_common(shell, _cid("tbl "), 2)))
+        ctrl.children.append(Node(R.Record(R.TAG_TABLE, level + 1, self._table_data(it, None))))
+        for lst in sorted(table_cells(it), key=lambda c: (c["row"], c["col"])):
+            lh = Node(R.Record(R.TAG_LIST_HEADER, level + 1, self._cell_header(lst, it, None)))
+            lst["key"] = self.reg.key(lh)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            paras = self._apply_list(lst["paragraphs"], level + 1, lh)
+            lh.rec.data = struct.pack("<h", len(paras)) + lh.rec.data[2:]
+            ctrl.children += [lh] + paras
+        raw = _ctrl_chars(11, _cid("tbl "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        return raw, ctrl
 
     def _rebuild(self, node: Node, pj: dict, level: int, template: Node) -> None:
         self._changed = True
@@ -978,6 +1142,11 @@ class Hwp5Adapter:
                         tok = _Tok(None, u, struct.pack("<H", ord(u)))
                     toks.append(tok)
                     pos += tok.width
+            elif "c" not in it:
+                raw, obj = self._build_control(it, level + 1)
+                toks.append(_Tok(struct.unpack_from("<H", raw)[0], "", raw))
+                pos += len(raw) // 2
+                ctrl_nodes.append(obj)
             else:
                 raw = self.raw.get(it["c"])
                 obj = self.reg.get(it["c"])

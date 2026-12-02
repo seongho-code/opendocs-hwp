@@ -29,6 +29,7 @@ const editor = new Editor($('#workspace'), {
   binUrl: src => `/api/doc/${state.info?.id}/bin/${encodeURIComponent(src)}?t=${encodeURIComponent(token || '')}`,
   onChange: () => refreshStatus(),
   onSaveRequest: as => (as ? saveAs() : save()),
+  onDialog: name => tableDialog(name),
 });
 window.editor = editor; // for tests and debugging
 
@@ -57,6 +58,7 @@ function refreshStatus() {
   $('#btn-undo').disabled = !editor.undoStack.length;
   $('#btn-redo').disabled = !editor.redoStack.length;
   refreshFormat(st);
+  refreshTableBar();
 }
 
 // ---------------------------------------------------------- format bar --
@@ -155,6 +157,146 @@ $('#fmt-line').addEventListener('change', e => {
   if (e.target.value !== 'other') editor.setPara({ lineType: 'PERCENT', lineValue: Number(e.target.value) });
   editor.focus();
 });
+
+// ------------------------------------------------------------ table bar --
+
+// A small modal form: fields are {name, label, type: 'number' | 'choice', value, min, max, options: [[value, label]]}.
+// Resolves to {name: value} or null when cancelled.
+function ask(title, fields, okLabel = '확인') {
+  return new Promise(resolve => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'form';
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    form.appendChild(h);
+    const rows = document.createElement('div');
+    rows.className = 'rows';
+    const inputs = {};
+    for (const f of fields) {
+      const label = document.createElement('label');
+      label.className = 'field';
+      label.append(f.label);
+      let input;
+      if (f.type === 'choice') {
+        input = document.createElement('select');
+        for (const [value, text] of f.options) {
+          const o = document.createElement('option');
+          o.value = value;
+          o.textContent = text;
+          input.appendChild(o);
+        }
+        input.value = f.value;
+      } else {
+        input = document.createElement('input');
+        input.type = 'number';
+        input.min = f.min ?? 1;
+        input.max = f.max ?? 100;
+        input.value = f.value;
+      }
+      input.name = f.name;
+      inputs[f.name] = input;
+      label.appendChild(input);
+      rows.appendChild(label);
+    }
+    form.appendChild(rows);
+    const buttons = document.createElement('div');
+    buttons.className = 'buttons';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = '취소';
+    const ok = document.createElement('button');
+    ok.type = 'submit';
+    ok.className = 'primary';
+    ok.textContent = okLabel;
+    buttons.append(cancel, ok);
+    form.appendChild(buttons);
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+    let result = null;
+    cancel.addEventListener('click', () => dlg.close());
+    form.addEventListener('submit', () => {
+      result = {};
+      for (const f of fields) result[f.name] = f.type === 'choice' ? inputs[f.name].value : Number(inputs[f.name].value);
+    });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      editor.focus();
+      resolve(result);
+    });
+    dlg.showModal();
+    const first = Object.values(inputs)[0];
+    first.focus();
+    if (first.select) first.select();
+  });
+}
+
+async function tableDialog(name) {
+  if (name === 'insert') {
+    const r = await ask('표 만들기', [
+      { name: 'rows', label: '줄 개수', type: 'number', value: 2, min: 1, max: 100 },
+      { name: 'cols', label: '칸 개수', type: 'number', value: 2, min: 1, max: 40 },
+    ], '만들기');
+    if (r) editor.insertTable(r.rows, r.cols);
+  } else if (name === 'split') {
+    const r = await ask('셀 나누기', [
+      { name: 'rows', label: '줄 개수', type: 'number', value: 2, min: 1, max: 50 },
+      { name: 'cols', label: '칸 개수', type: 'number', value: 1, min: 1, max: 30 },
+    ], '나누기');
+    if (r && !editor.splitCell(r.rows, r.cols)) toast('나눌 수 없습니다. 셀 하나를 고르고 2 이상으로 나누세요.', 'error');
+  } else if (name === 'addrowcol') {
+    const r = await ask('줄/칸 추가', [
+      { name: 'where', label: '추가할 곳', type: 'choice', value: 'row-below',
+        options: [['row-below', '아래쪽에 줄'], ['row-above', '위쪽에 줄'], ['col-right', '오른쪽에 칸'], ['col-left', '왼쪽에 칸']] },
+      { name: 'count', label: '개수', type: 'number', value: 1, min: 1, max: 50 },
+    ], '추가');
+    if (!r) return;
+    if (r.where === 'row-below') editor.addRows(r.count, true);
+    else if (r.where === 'row-above') editor.addRows(r.count, false);
+    else if (r.where === 'col-right') editor.addColumns(r.count, true);
+    else editor.addColumns(r.count, false);
+  } else if (name === 'delrowcol') {
+    const r = await ask('줄/칸 지우기', [
+      { name: 'what', label: '지울 것', type: 'choice', value: 'row', options: [['row', '줄'], ['col', '칸']] },
+    ], '지우기');
+    if (!r) return;
+    if (r.what === 'row') editor.removeRows();
+    else editor.removeColumns();
+  }
+}
+
+const tableButtons = {
+  '#tb-insert': () => tableDialog('insert'),
+  '#tb-row-above': () => editor.addRow(false),
+  '#tb-row-below': () => editor.addRow(true),
+  '#tb-col-left': () => editor.addColumn(false),
+  '#tb-col-right': () => editor.addColumn(true),
+  '#tb-del-row': () => editor.removeRows(),
+  '#tb-del-col': () => editor.removeColumns(),
+  '#tb-del-table': () => editor.removeTable(),
+  '#tb-cellblock': () => editor.cycleCellSel(),
+  '#tb-merge': () => editor.mergeCells(),
+  '#tb-split': () => tableDialog('split'),
+  '#tb-nofill': () => editor.setCellFill(null),
+  '#tb-border-on': () => editor.setCellBorders(true),
+  '#tb-border-off': () => editor.setCellBorders(false),
+};
+for (const [id, run] of Object.entries(tableButtons)) {
+  $(id).addEventListener('mousedown', e => e.preventDefault());
+  $(id).addEventListener('click', () => { run(); if (!$('dialog.form')) editor.focus(); });
+}
+$('#tb-fill').addEventListener('input', e => { $('#tb-fill-bar').style.background = e.target.value; });
+$('#tb-fill').addEventListener('change', e => { editor.setCellFill(e.target.value.toUpperCase()); editor.focus(); });
+
+function refreshTableBar() {
+  const ts = editor.tableState();
+  for (const id of Object.keys(tableButtons)) if (id !== '#tb-insert') $(id).disabled = !ts.inTable;
+  $('#tb-fill').disabled = !ts.inTable;
+  $('#tb-merge').disabled = !ts.canMerge;
+  $('#tb-split').disabled = !ts.canSplit;
+  $('#tb-cellblock').setAttribute('aria-pressed', ts.block ? 'true' : 'false');
+}
 
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
