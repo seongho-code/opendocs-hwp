@@ -204,10 +204,10 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 
 ## 누름틀 (click-here 필드)
 
-- 모델: `fieldBegin` 항목 중 `fieldType == "CLICK_HERE"`는 `dirty`(사용자가 내용을 채웠는지)와 `guide`(command의 `Direction` 안내문)를
-  가집니다. 서버는 `dirty`의 false → true만 받아 쓰고(HWPX `dirty="1"`, HWP 5.0 필드 속성 bit 15), 안내문 변경·true → false·
-  누름틀이 아닌 항목의 `dirty`/`guide`는 `EditError`로 거부합니다. 파일의 현재 값과 비교하므로 저장 뒤 다시 보내도 됩니다. 문단을 다시
-  만들지 않고 속성만 바꿉니다.
+- 모델: `fieldBegin` 항목 중 `fieldType == "CLICK_HERE"`는 `dirty`(사용자가 내용을 채웠는지)와 `guide`(command의 `Direction` 안내문),
+  `memo`(`HelpState`)를 가집니다. 서버는 `dirty`의 false → true만 받아 쓰고(HWPX `dirty="1"`, HWP 5.0 필드 속성 bit 15), true → false·
+  누름틀이 아닌 항목의 `dirty`/`guide`는 `EditError`로 거부합니다. 안내문·메모·이름은 고칠 수 있습니다(아래 "하이퍼링크·책갈피·누름틀…" 절).
+  파일의 현재 값과 비교하므로 저장 뒤 다시 보내도 됩니다. 문단을 다시 만들지 않고 속성만 바꿉니다.
 - command 문자열은 `Clickhere:set:<길이>:Direction:wstring:<n>:<안내문> HelpState:wstring:<m>:<도움말> ` 꼴이고 `Direction`의 `<n>`은
   글자 수입니다.
 - [관찰] 안 건드린 누름틀의 내용은 안내문 그대로이고 안내문 글자 모양(빨강·기울임)이 따로 있습니다. 한글이 저장한 시험 파일에서 HWPX
@@ -336,3 +336,66 @@ SQUARE/TIGHT/THROUGH는 사각형으로 보고 줄이 그 사각형을 피해 �
 * [관찰] HWPX 도형은 `hp:sz` 다음 `hp:pos` 등 한글 순서를 지켜야 한다(`hwpx_element`가 그 순서로 만든다). 일부 샘플은 `curSz`가 0.
 * [스펙] 한글 기본 채움은 흰색, 선 굵기 0.12mm(33 단위), 검정.
 * 한계: 그라데이션/그림 채움은 편집하지 못한다. 도형은 본문 목록에만 만든다.
+
+## 하이퍼링크·책갈피·누름틀·숨은 설명·문자표·날짜
+
+서버는 `app/marks.py`, 화면은 `js/marks.js`(편집기 메서드와 대화상자)와 `js/charmap.js`(문자표·날짜 형식 자료). 도구 모음 "넣기" 줄
+(`#in-link` 등)과 단축키 Ctrl+K 다음 H(하이퍼링크)/B(책갈피)/E(누름틀)/D(날짜·시간), Ctrl+N 다음 H(숨은 설명), Ctrl+F10(문자표).
+
+### 모델과 새 컨트롤
+
+새 컨트롤 규약(`tmp`/`created`)을 그대로 따릅니다.
+
+* `fieldBegin {fieldType: "HYPERLINK", target, name}` 또는 `{fieldType: "CLICK_HERE", guide, memo, name, dirty}`와 같은 문단 뒤쪽의
+  `fieldEnd {begin: <fieldBegin의 tmp>}`. 둘 사이의 글이 링크/누름틀 내용입니다. 시작 없는 끝, 끝 없는 시작, 시작보다 앞선 끝, 다른 종류는 400.
+* `bookmark {name}`(점 책갈피), `comment {lists: [{paragraphs}]}`(숨은 설명; 안에 다른 숨은 설명은 못 둡니다).
+* 있는 컨트롤은 어댑터가 내보내는 같은 이름으로 고칩니다: 하이퍼링크 `target`, 누름틀 `guide`/`memo`/`name`(`dirty`는 false → true만),
+  책갈피 `name`. 파일과 다를 때만 command 문자열을 다시 쓰므로 안 고친 저장은 바이트 그대로이고, 그 밖의 필드(`dirty`를 하이퍼링크에
+  붙이는 것 등)는 `EditError`(400)입니다. 숨은 설명 안의 문단은 다른 목록처럼 `lists`로 고칩니다.
+* 검사: 책갈피 이름 1–255자, 제어 문자·앞뒤 빈칸·`;`·`\`·`|` 금지, 문서 안에서 유일(새로 만들거나 바꾼 것만 검사). 링크 대상 1–2000자,
+  `#책갈피`, `mailto:주소`(@ 필요), http/https/ftp 주소, 스킴 없는 주소(`www.daum.net`)만 허용하고 `javascript:` `data:` `file:` 같은 스킴은 거부.
+  누름틀 안내문·메모 0–1000자, 이름 0–255자.
+
+### 형식
+
+* [관찰] HWPX 하이퍼링크는 `hp:ctrl/hp:fieldBegin type="HYPERLINK" editable="0" dirty="0" fieldid="627600491"`(매개변수 `Prop` 0, `Command`,
+  `Path`, `Category`, `TargetType`, `DocOpenType`)와 `hp:ctrl/hp:fieldEnd beginIDRef fieldid`. 링크 글은 시작을 담은 런과 다른 런이고 그 글자 모양이
+  **글자색 #0000FF, 아래 밑줄(BOTTOM, 색 #0000FF)**입니다(`error_20240919_테스트문서.hwpx`의 charPr 7). 편집기는 같은 모양을
+  글자 모양 표에 새로 덧붙입니다(`derive`). 시작/끝 표지의 글자 모양은 링크 앞 글자의 것.
+* [관찰] command는 `<대상>;1;0;0;` 꼴(시험 파일 `…;1;0;1;`, 옛 파일 `www.daum.net|-;1;0;0`). 대상의 `\`, `:`, `?`는 `\`로 이스케이프합니다
+  (`http\://host/a\?b=c`). `;`도 이스케이프하는 것은 [추정]. 편집기는 `;1;0;0;`을 쓰고 고칠 때는 파일의 `;…` 꼬리를 보존합니다.
+* [추정] 전자 메일은 `mailto\:주소`, 문서 안 책갈피는 `#이름`으로 쓰고 Category를 `HWPHYPERLINK_TYPE_EMAIL` / `HWPHYPERLINK_TYPE_BOOKMARK`로 했습니다
+  (시험 파일에 두 종류는 없어 한글이 쓰는 값과 다를 수 있습니다. 읽을 때는 접두 `#`·`mailto:`로 구분하고 Category는 보지 않습니다).
+* [스펙] HWP 5.0 필드는 CTRL_HEADER(ctrl id `%hlk`/`%clk`, 속성, 기타 속성 1바이트, command, 문서 내 id)와 이름을 담은 CTRL_DATA, 필드 끝은
+  CTRL_HEADER 없는 인라인 컨트롤(코드 4). 새 필드는 `hwp5/writer.py`의 `field_begin`/`field_end`와 같은 바이트를 쓰고(누름틀 속성 1·기타 속성 9,
+  하이퍼링크 0), 문서 내 id는 파일에서 가장 큰 필드 id + 1부터 셉니다. HWPX → .hwp 변환은 writer가 같은 HWPX 요소를 읽어 처리합니다(시험).
+* [스펙] 책갈피 `bokm`은 CTRL_HEADER(ctrl id만)와 이름 CTRL_DATA(항목 0x4000), 숨은 설명 `tcmt`는 ctrl id만 있는 CTRL_HEADER와 LIST_HEADER +
+  문단들(코드 15). HWPX는 `hp:bookmark name`, `hp:hiddenComment/hp:subList`([추정]: 시험 파일에 HWPX 책갈피·숨은 설명이 없음).
+* [관찰] 누름틀 command는 `Clickhere:set:<길이>:Direction:wstring:<n>:<안내문> HelpState:wstring:<m>:<메모> ` + 빈칸 하나, `<길이>`는 `Direction…`
+  부터 끝 빈칸까지의 글자 수. 새 누름틀의 안내문 글자 모양은 빨강 기울임(문서 글자 모양 표에 덧붙임).
+
+### 편집기
+
+* 하이퍼링크: 글을 고른 채(한 문단 안, 글만) 또는 캐럿 자리에 표시할 글을 쓰고 넣습니다. 캐럿이 링크 안이면 같은 대화상자가 "고치기"이고
+  "링크 지우기"는 글을 남기고 링크 표지만 지웁니다(링크 모양은 링크 앞 글의 모양으로 되돌림). Ctrl(Mac은 ⌘)+클릭은 http/https/mailto를
+  새 탭으로 열고(`window.open`, noopener) `#책갈피`는 캐럿을 옮깁니다. 위에 마우스를 올리면 대상을 보여 줍니다(`#link-tip`).
+  링크 끝 바로 뒤에 치는 글은 링크 모양을 잇지 않습니다(`typingShape` → `linkOutsideShape`).
+* 책갈피: 캐럿(고른 글이 있으면 그 시작)에 점 책갈피. 목록에서 이동(두 번 눌러도 됨)/이름 바꾸기/지우기. 같은 이름은 거부.
+* 누름틀: 안내문을 고른 채로 만들어(바로 치면 내용이 되고 `dirty`) 저장합니다. 누름틀 안이면 "누름틀 고치기"가 되어 안 건드린 누름틀은 안내문 글도
+  함께 바꿉니다. 숨은 설명: 글 상자(줄 = 문단)로 넣고 고치며, 캐럿이 컨트롤 바로 앞뒤에 있으면 고치기가 됩니다.
+* 조판 부호 단추: 책갈피(이름), 숨은 설명, 하이퍼링크·누름틀의 시작/끝에 작은 이름표를 쪽 위에 덧그립니다(`markOverlay`; 배치는 바뀌지 않음).
+* 문자표: 기호, 도형, 원/괄호 문자, 로마 숫자, 화살표, 수학 기호, 단위, 그리스 문자, 라틴 확장, 한글 자모(호환·낱자), 일본어, 괘선, 한자 일부,
+  화폐, 문장 부호와 "최근 사용한 문자"(이 브라우저의 `localStorage`에만 저장). 누르면 아래 칸에 쌓이고 넣기 또는 두 번 누름으로 캐럿에 넣습니다.
+* 날짜/시간: 지금 시각을 15가지 모양(예: `2026년 12월 3일 목요일`, `2026-12-03`, `오후 3:05`)으로 보여 주고 고른 모양의 글을 넣습니다.
+  날짜 코드(자동으로 바뀌는 필드)가 아니라 보통 글입니다.
+* 오른쪽 단추 메뉴: 링크 안에서 하이퍼링크 열기/고치기/지우기, 누름틀 안에서 누름틀 고치기, 숨은 설명 옆에서 고치기/지우기(`marksContext`).
+
+### 한계
+
+* 블록 책갈피(`%bmk` 필드)는 만들지 않습니다. 선택 영역이 있어도 점 책갈피 하나입니다. 기존 파일의 블록 책갈피는 그대로 둡니다.
+* 하이퍼링크는 한 문단 안의 글에만 만들 수 있습니다(표·그림이 섞인 선택은 거부). "문서 안 책갈피" 링크는 `#이름`만 쓰고 다른 문서·쪽 링크는 못 만듭니다.
+* 링크·누름틀의 시작이나 끝만 지우는 선택 삭제는 막지 않아 짝이 맞지 않는 표지가 남을 수 있습니다(Backspace/Delete는 막음).
+* 숨은 설명의 글을 고치면 한 가지 글자 모양(첫 글자의 것)으로 다시 씁니다. 안에 표 같은 컨트롤을 넣지 못합니다.
+* 한글 뷰어에서 하이퍼링크 Category/TargetType, 메일·책갈피 링크의 command, HWPX 책갈피·숨은 설명 표시는 아직 확인하지 않았습니다.
+* 시험: `tests/test_editor_marks.py`(서버: 새 표지·고치기·거부·HWPX/HWP 바이트·변환), `tests/test_editor_marks_samples.py`(시험 파일의 하이퍼링크·책갈피·
+  숨은 설명·누름틀 고치기), `tests/test_editor_marks_e2e.py`(Chrome: 대화상자, 단축키, Ctrl+클릭, 마우스 올림, 조판 부호, 오른쪽 단추 메뉴).

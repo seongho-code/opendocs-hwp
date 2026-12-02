@@ -77,6 +77,12 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('furniture-del', around.item.kind === 'header' ? '머리말 지우기' : '꼬리말 지우기', () => editor.removeHeaderFooter());
   }
 
+  const mark = editor.marksContext?.() || []; // 하이퍼링크 / 누름틀 / 숨은 설명 (js/marks.js)
+  if (mark.length) {
+    sep();
+    for (const m of mark) add(m.id, m.label, m.run);
+  }
+
   sep();
   add('page', '편집 용지…', () => openPageSetupDialog(editor), { key: 'F7' });
   add('section', '구역 나누기', () => {

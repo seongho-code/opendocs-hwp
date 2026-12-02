@@ -8,6 +8,7 @@ import { installTableEditing } from './table-editor.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
 import { installFurniture } from './furniture.js';
+import { installMarks } from './marks.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -262,7 +263,7 @@ export class Editor {
       byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect${r.cell ? ' class="cell"' : ''} x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
     }
     this.pageEls.forEach((el, i) => {
-      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + (byPage.get(i) || '') + this.pictureHandles(i);
+      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + this.markOverlay(i) + (byPage.get(i) || '') + this.pictureHandles(i);
       const overlay = el.lastElementChild;
       if (overlay.dataset.html !== html) {
         overlay.innerHTML = html;
@@ -784,6 +785,8 @@ export class Editor {
     if (pd && pd.doc === doc && pd.pos.list === pos.list && pd.pos.para === pos.para && pd.pos.off === pos.off) return pd.cs;
     const inField = M.emptyFieldShape(M.paraAt(doc, pos), pos.off);
     if (inField !== null) return inField;
+    const afterLink = this.linkOutsideShape(doc, pos); // text after a hyperlink is not a link
+    if (afterLink !== null) return afterLink;
     return M.shapeAt(M.paraAt(doc, pos), pos.off);
   }
 
@@ -1082,6 +1085,7 @@ export class Editor {
   }
 
   onKeyDown(e) {
+    if (this.marksKey(e)) return;
     if (this.furnitureKey(e)) return;
     if (this.objectKey(e)) return;
     if (e.isComposing || e.keyCode === 229) return;
@@ -1278,3 +1282,4 @@ installTableEditing(Editor);
 installPictures(Editor);
 installObjects(Editor);
 installFurniture(Editor);
+installMarks(Editor);

@@ -132,9 +132,9 @@ def test_field_dirty_is_exposed_written_and_guarded(server, tmp_path, kind):
                  if r.tag == 71 and r.data[:4] == b"klc%"]
         assert attrs == [0x8001]
 
-    # a second save of the same model changes nothing; undoing dirty or changing the guide is refused
+    # a second save of the same model changes nothing; undoing dirty is refused (the guide text can be edited now: test_editor_marks.py)
     assert save(server, doc, touch(model, index, dirty=True))[0] == 200 and path.read_bytes() == data
-    for bad in (touch(model, index, dirty=False), touch(model, index, guide="x"), touch(model, index, dirty="yes")):
+    for bad in (touch(model, index, dirty=False), touch(model, index, dirty="yes")):
         status, err, _ = save(server, doc, bad)
         assert status == 400 and path.read_bytes() == data, err
     # the already-dirty field cannot go back to untouched

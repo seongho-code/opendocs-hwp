@@ -28,7 +28,7 @@ from . import objects as OBJ
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
-    color_hex, field_change, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
+    color_hex, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
     shallow, table_cells, table_struct,
 )
 

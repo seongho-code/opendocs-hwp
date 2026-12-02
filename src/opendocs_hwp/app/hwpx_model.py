@@ -18,7 +18,7 @@ from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_table, check_unique_keys, field_change,
+    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
     field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells,
     table_struct,
 )
