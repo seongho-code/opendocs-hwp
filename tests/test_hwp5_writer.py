@@ -246,8 +246,8 @@ def test_bullets_numbers_and_outline():
 
 def test_unknown_elements_raise_instead_of_being_dropped():
     writer = SectionWriter(None, {})  # type: ignore[arg-type]
-    for xml in (f'<hp:rect xmlns:hp="{ns.HP}"/>', f'<hp:ctrl xmlns:hp="{ns.HP}"><hp:newNum/></hp:ctrl>',
-                f'<hp:t xmlns:hp="{ns.HP}">a<hp:markpenBegin/></hp:t>'):
+    for xml in (f'<hp:ole xmlns:hp="{ns.HP}"/>', f'<hp:ctrl xmlns:hp="{ns.HP}"><hp:autoNumBogus/></hp:ctrl>',
+                f'<hp:t xmlns:hp="{ns.HP}">a<hp:insertBegin/></hp:t>'):
         with pytest.raises(R.HwpError):
             writer.run_child(_Para(), ET.fromstring(xml), 0)
 
@@ -275,7 +275,7 @@ def test_cli_convert(tmp_path, capsys):
 
 def hwpx_samples() -> list[Path]:
     folder = os.environ.get("OPENDOCS_HWP_SAMPLES")
-    return sorted(Path(folder).glob("*.hwpx")) if folder else []
+    return sorted(Path(folder).rglob("*.hwpx")) if folder else []
 
 
 @pytest.mark.parametrize("path", hwpx_samples(), ids=lambda p: p.name)
