@@ -105,10 +105,13 @@ def check_tables(model: dict, have_authors: list[dict], have_changes: list[dict]
             raise EditError(f"tracked change {old['id']} cannot be changed")
     top = max((c["id"] for c in have_changes), default=0)
     have_ids = {c["id"] for c in have_changes}
+    used = {it["tc"] for it in marker_items(model) if isinstance(it.get("tc"), int)}
     new_changes = []
     for c in changes:
         if c.get("id") in have_ids:
             continue
+        if _int(c.get("id"), 1, top) and c["id"] not in used:
+            continue  # a change the file no longer has (nothing referred to it when it was saved), still in the editor's table
         if not _int(c.get("id"), top + 1) or (new_changes and c["id"] <= new_changes[-1]["id"]):
             raise EditError(f"bad tracked change {c.get('id')}")
         if c.get("type") not in NEW_TYPES or not isinstance(c.get("date"), str) or not DATE_RE.match(c["date"]):
@@ -116,7 +119,6 @@ def check_tables(model: dict, have_authors: list[dict], have_changes: list[dict]
         if not _int(c.get("author"), 1, len(authors)):
             raise EditError(f"tracked change {c.get('id')} has no such author")
         new_changes.append({"id": c["id"], "type": c["type"], "date": c["date"], "author": c["author"], "hide": 0})
-    used = {it["tc"] for it in marker_items(model) if isinstance(it.get("tc"), int)}
     return new_authors, [c for c in new_changes if c["id"] in used], removed
 
 

@@ -141,18 +141,25 @@ class Session:
             raise ApiError("no such document", HTTPStatus.NOT_FOUND) from None
 
     def open(self, path: str) -> OpenDocument:
+        if "\x00" in path:
+            raise ApiError("bad file name")
         target = Path(path).expanduser()
         if not target.is_file():
             raise ApiError(f"no such file: {target}")
         for doc in self.docs.values():
             if doc.path and doc.path.resolve() == target.resolve():
                 return doc
-        raw = target.read_bytes()
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise ApiError(f"cannot read {target.name}: {exc.strerror or exc}") from None
         if is_hwp3(raw):
             return self._open_hwp3(target, raw)
         try:
             adapter = load(raw)
-        except (HwpError, ValueError, KeyError) as exc:
+        except ApiError:
+            raise
+        except Exception as exc:  # whatever a damaged file does to the parsers (zip, zlib, XML, struct ...) is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         self._remember(target)
         return self._add(adapter, target.resolve(), target.name, adapter.format)
@@ -162,7 +169,9 @@ class Session:
         try:
             data, warnings = hwp3_convert_ex(raw)
             adapter = HwpxAdapter(HwpxFile.open(data))
-        except (HwpError, ValueError, KeyError) as exc:
+        except ApiError:
+            raise
+        except Exception as exc:  # a damaged HWP 3.0 file: whatever the reader raises is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx")
         doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
@@ -190,6 +199,8 @@ class Session:
 
     def save(self, doc: OpenDocument, model: dict, path: str | None) -> dict:
         with doc.lock:
+            if path and "\x00" in path:
+                raise ApiError("bad file name")
             target = Path(path).expanduser() if path else doc.path
             if target is None:
                 raise ApiError("choose where to save the new document")
@@ -316,7 +327,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, value, status: int = HTTPStatus.OK) -> None:
-        self._send(status, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        try:
+            body = json.dumps(value, ensure_ascii=False).encode()
+        except UnicodeEncodeError:  # a lone surrogate (broken UTF-16 in a file): \u escapes carry it to the browser
+            body = json.dumps(value).encode()
+        self._send(status, body, "application/json; charset=utf-8")
 
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").lower()
@@ -332,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self._raw
         try:
             value = json.loads(raw or b"{}")
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, not UTF-8, or nested deeper than the parser allows
             raise ApiError("bad JSON") from None
         if not isinstance(value, dict):
             raise ApiError("expected a JSON object")
@@ -417,7 +432,15 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if not isinstance(body.get("path"), str):
                 raise ApiError("path is required")
-            self._json(session.payload(session.open(body["path"])))
+            known = set(session.docs)
+            doc = session.open(body["path"])
+            try:
+                payload = session.payload(doc)
+            except Exception as exc:  # the file parses but cannot be shown: do not keep it as an open document
+                if doc.id not in known:
+                    session.docs.pop(doc.id, None)
+                raise ApiError(f"cannot open {doc.name}: {exc}") from None
+            self._json(payload)
         elif method == "POST" and parts == ["new"]:
             self._json(session.payload(session.new()))
         elif method == "POST" and parts == ["fs"]:

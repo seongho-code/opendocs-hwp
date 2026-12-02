@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 import secrets
 import struct
 from typing import Any, Iterable
@@ -538,6 +539,18 @@ def _column_def(data: bytes) -> dict:
             "widths": widths, "gaps": gaps, "line": line}
 
 
+_SURROGATE_PAIR = re.compile("([\ud800-\udbff])([\udc00-\udfff])")
+
+
+def _whole_chars(item: dict) -> dict:
+    """Text read from UTF-16 code units has its surrogate pairs joined into characters (a model text must be
+    encodable as UTF-8 JSON, and the browser sends characters back whole, so unchanged text compares equal)."""
+    text = item.get("t")
+    if text is None or text.isascii() or not _SURROGATE_PAIR.search(text):
+        return item
+    return {**item, "t": _SURROGATE_PAIR.sub(lambda m: chr(0x10000 + ((ord(m[1]) - 0xD800) << 10) + ord(m[2]) - 0xDC00), text)}
+
+
 class Hwp5Adapter:
     format = "hwp"
 
@@ -545,6 +558,7 @@ class Hwp5Adapter:
         self.file = file
         self.reg = Registry("h")
         self.raw: dict[str, bytes] = {}  # control key → its 8 WCHARs in the text
+        self.inline_holders: dict[tuple[int, int], _Inline] = {}  # (paragraph node id, text position) → inline control
         self.baseline: dict[str, dict] = {}
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
@@ -742,7 +756,9 @@ class Hwp5Adapter:
                 items.append(self._control(ctrls[ci], tok.raw, cs))
                 ci += 1
             else:
-                holder = _Inline(tok.raw, tok.code)
+                holder = self.inline_holders.get((id(node), pos))
+                if holder is None or holder.raw != tok.raw:  # the same holder keeps its key through every export
+                    holder = self.inline_holders[(id(node), pos)] = _Inline(tok.raw, tok.code)
                 ckey = self.reg.key(holder)
                 self.raw[ckey] = tok.raw
                 kind = "fieldEnd" if tok.code == 4 else "marker"
@@ -753,7 +769,7 @@ class Hwp5Adapter:
                 items.append(item)
             pos += tok.width
         paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
-                     "ecs": ecs, "items": merged_items(items)}
+                     "ecs": ecs, "items": [_whole_chars(it) for it in merged_items(items)]}
         self.baseline[key] = shallow(paragraph)
         seg = node.child(R.TAG_PARA_LINE_SEG)
         if seg is not None and len(seg.rec.data) >= 36:
@@ -1956,10 +1972,15 @@ class Hwp5Adapter:
                 if len(recs[i].data) >= 4 and struct.unpack_from("<H", recs[i].data)[0] & 0xF != 0}
         index = len(where) + 1
         storage = index
-        while storage in used or any(f"BinData/BIN{storage:04X}.{e}" in self.file.cfb for e in ("png", "jpg", "gif", "bmp")):
+        while storage in used:
             storage += 1
         if storage > 0xFFFF:
             raise EditError("too many embedded images")
+        # a stream no BIN_DATA record refers to (left behind in some files) is replaced: the picture's reference is the
+        # record's index, and readers that take it for the storage id must find the same stream
+        for ext in ("png", "jpg", "gif", "bmp"):
+            if f"BinData/BIN{storage:04X}.{ext}" in self.file.cfb:
+                self.file.cfb.delete(f"BinData/BIN{storage:04X}.{ext}")
         mapping = next((i for i, r in enumerate(recs) if r.tag == R.TAG_ID_MAPPINGS), None)
         if mapping is None:
             raise EditError("this document has no ID_MAPPINGS record")

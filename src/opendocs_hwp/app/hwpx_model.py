@@ -567,8 +567,10 @@ class HwpxAdapter:
                             items.append(marker)
                         if sub.tail:
                             items.append({"t": sub.tail, "cs": cs})
-                elif name == "ctrl" and len(child) > 1:
-                    for inner in list(child):  # each child of the hp:ctrl is its own item
+                elif name == "ctrl" and (len(child) > 1 or (len(child) == 1 and self.reg.peek(child[0]) in self.split)):
+                    # each child of the hp:ctrl is its own item (a wrapper made for one of them by an earlier save
+                    # keeps that child's key)
+                    for inner in list(child):
                         items.append(self._control(child, cs, inner))
                 else:
                     items.append(self._control(child, cs))

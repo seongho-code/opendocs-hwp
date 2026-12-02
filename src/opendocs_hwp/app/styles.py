@@ -130,9 +130,9 @@ def plan_styles(model: dict, old: list[dict], para_ids: set[int], char_ids: set[
             raise EditError(f"bad English style name {e.get('engName')!r}")
         if not _int_in(e.get("next"), 0, 255) or e["next"] not in alive_ids:
             raise EditError(f"style {e['name']!r} has an unknown next style {e.get('next')!r}")
-        if e.get("paraShape") not in para_ids:
+        if not _int_in(e.get("paraShape"), 0, 65535) or e["paraShape"] not in para_ids:
             raise EditError(f"style {e['name']!r} has an unknown paragraph shape {e.get('paraShape')!r}")
-        if e.get("charShape") not in char_ids:
+        if not _int_in(e.get("charShape"), 0, 65535) or e["charShape"] not in char_ids:
             raise EditError(f"style {e['name']!r} has an unknown character shape {e.get('charShape')!r}")
     for e in alive:  # unchanged styles may not point at a deleted one either
         if e["next"] not in alive_ids:
