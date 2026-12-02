@@ -233,10 +233,25 @@ def check_unique_keys(model: dict) -> None:
 # ids): a copy of its base with the changed fields set.
 
 UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
+#: Underline / strikeout shapes (table 25 of the HWP 5.0 spec, 0 = solid).
+LINE_SHAPES = ("SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM", "SLIM_THICK",
+               "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE", "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS")
+OUTLINES = ("NONE", "SOLID", "DOT", "THICK", "DASH", "DASH_DOT", "DASH_DOT_DOT")
+SHADOWS = ("NONE", "DROP", "CONTINUOUS")
+SYM_MARKS = ("NONE", "DOT_ABOVE", "RING_ABOVE", "CARON", "TILDE", "SIDE", "COLON")
+BREAK_LATIN = ("KEEP_WORD", "HYPHENATION", "BREAK_WORD")
+BREAK_NON_LATIN = ("KEEP_WORD", "BREAK_WORD")
+V_ALIGN_PARA = ("BASELINE", "TOP", "CENTER", "BOTTOM")
+LINE_WRAPS = ("BREAK", "SQUEEZE", "KEEP")
+TAB_TYPES = ("LEFT", "RIGHT", "CENTER", "DECIMAL")
 CHAR_EDITABLE = ("faces", "size", "bold", "italic", "underline", "underlineColor", "strike", "strikeColor",
-                 "color", "shade", "sup", "sub", "ratio", "spacing", "borderFill")
+                 "color", "shade", "sup", "sub", "ratio", "spacing", "borderFill",
+                 "relSize", "offset", "outline", "shadow", "shadowColor", "shadowX", "shadowY", "emboss", "engrave",
+                 "underlineShape", "strikeShape", "symMark", "useFontSpace", "useKerning")
 PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue", "heading",
-                 "borderFill", "borderOffset", "borderConnect")
+                 "borderFill", "borderOffset", "borderConnect",
+                 "breakLatin", "breakNonLatin", "widowOrphan", "keepWithNext", "keepLines", "pageBreakBefore",
+                 "condense", "vAlign", "lineWrap", "snapToGrid", "tabDef")
 
 
 def _is_color(value: Any) -> bool:
@@ -264,6 +279,13 @@ _CHAR_CHECKS = {
     "shade": lambda v: v is None or _is_color(v),
     "ratio": lambda v: _per_lang(v, 50, 200), "spacing": lambda v: _per_lang(v, -50, 50),
     "borderFill": lambda v: _int_in(v, 0, 65535),
+    "relSize": lambda v: _per_lang(v, 10, 250), "offset": lambda v: _per_lang(v, -100, 100),
+    "outline": lambda v: v in OUTLINES, "shadow": lambda v: v in SHADOWS, "shadowColor": _is_color,
+    "shadowX": lambda v: _int_in(v, -100, 100), "shadowY": lambda v: _int_in(v, -100, 100),
+    "emboss": lambda v: isinstance(v, bool), "engrave": lambda v: isinstance(v, bool),
+    "underlineShape": lambda v: v in LINE_SHAPES, "strikeShape": lambda v: v in LINE_SHAPES,
+    "symMark": lambda v: v in SYM_MARKS,
+    "useFontSpace": lambda v: isinstance(v, bool), "useKerning": lambda v: isinstance(v, bool),
 }
 def _is_heading(v: Any) -> bool:
     return (isinstance(v, dict) and set(v) == {"type", "id", "level"} and v["type"] in HEADINGS
@@ -281,6 +303,12 @@ _PARA_CHECKS = {
     "borderFill": lambda v: _int_in(v, 0, 65535),
     "borderOffset": lambda v: isinstance(v, list) and len(v) == 4 and all(_int_in(x, 0, 20000) for x in v),
     "borderConnect": lambda v: isinstance(v, bool),
+    "breakLatin": lambda v: v in BREAK_LATIN, "breakNonLatin": lambda v: v in BREAK_NON_LATIN,
+    "widowOrphan": lambda v: isinstance(v, bool), "keepWithNext": lambda v: isinstance(v, bool),
+    "keepLines": lambda v: isinstance(v, bool), "pageBreakBefore": lambda v: isinstance(v, bool),
+    "condense": lambda v: _int_in(v, 0, 75), "vAlign": lambda v: v in V_ALIGN_PARA,
+    "lineWrap": lambda v: v in LINE_WRAPS, "snapToGrid": lambda v: isinstance(v, bool),
+    "tabDef": lambda v: _int_in(v, 0, 65535),
 }
 
 
@@ -308,6 +336,8 @@ def new_shapes(entries: Any, count: int, kind: str) -> list[tuple[int, int, dict
             if not checks[k](v):
                 raise EditError(f"bad value for {kind} shape field {k!r}: {v!r}")
             changes[k] = v
+        if kind == "char" and {**old, **changes}.get("emboss") and {**old, **changes}.get("engrave"):
+            raise EditError(f"character shape {i} is both embossed and engraved")
         if "lineType" in changes:  # a value only means something with its type
             changes["lineValue"] = e.get("lineValue", old.get("lineValue"))
         out.append((i, base, changes))
@@ -320,6 +350,53 @@ def check_border_refs(added: list[tuple[int, int, dict]], valid: set[int], kind:
         ref = changes.get("borderFill")
         if ref is not None and ref not in valid:
             raise EditError(f"{kind} shape {new_id} points at border fill {ref}, which does not exist")
+
+
+# -- tab definitions made in the editor ----------------------------------------
+#
+# ``model["tabDefs"]`` is a list indexed by id (a paragraph shape's ``tabDef``). Like the shapes it only grows: the
+# editor appends ``{"id", "autoLeft", "autoRight", "tabs": [{"pos", "type", "leader"}]}`` (pos in HWPUNIT from the
+# paragraph's left margin, type one of TAB_TYPES, leader a border line type; NONE = no fill) and saving adds every
+# entry past the document's own, in order.
+
+MAX_TABS = 64
+
+
+def new_tab_defs(entries: Any, count: int) -> list[tuple[int, dict]]:
+    """(id, definition) of the tab definitions the editor added after the document's ``count``, checked."""
+    if entries is None:
+        return []
+    if not isinstance(entries, list) or len(entries) < count:
+        raise EditError("the tab definition table is shorter than the document's")
+    out = []
+    for i in range(count, len(entries)):
+        e = entries[i]
+        if not isinstance(e, dict) or not isinstance(e.get("autoLeft"), bool) or not isinstance(e.get("autoRight"), bool):
+            raise EditError(f"bad tab definition {i}")
+        tabs = e.get("tabs")
+        if not isinstance(tabs, list) or len(tabs) > MAX_TABS:
+            raise EditError(f"bad tab list in tab definition {i}")
+        seen = set()
+        clean = []
+        for t in tabs:
+            if (not isinstance(t, dict) or not _int_in(t.get("pos"), 0, 2_000_000) or t.get("type") not in TAB_TYPES
+                    or t.get("leader") not in BORDER_TYPES):
+                raise EditError(f"bad tab stop in tab definition {i}: {t!r}")
+            if t["pos"] in seen:
+                raise EditError(f"tab definition {i} has two stops at {t['pos']}")
+            seen.add(t["pos"])
+            clean.append({"pos": t["pos"], "type": t["type"], "leader": t["leader"]})
+        clean.sort(key=lambda t: t["pos"])
+        out.append((i, {"autoLeft": e["autoLeft"], "autoRight": e["autoRight"], "tabs": clean}))
+    return out
+
+
+def check_tab_refs(added: list[tuple[int, int, dict]], total: int) -> None:
+    """New paragraph shapes may only point at tab definitions that exist (ids below ``total``)."""
+    for new_id, _base, changes in added:
+        ref = changes.get("tabDef")
+        if ref is not None and ref >= total:
+            raise EditError(f"paragraph shape {new_id} points at tab definition {ref}, which does not exist")
 
 
 # -- bullets and numberings made in the editor --------------------------------

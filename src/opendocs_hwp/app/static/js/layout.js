@@ -12,6 +12,8 @@ import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './tr
 // Text left out of the view of the tracked changes (변경 내용 표시: 최종본 / 원본) is laid out as zero-width
 // hidden atoms (`trk`), see atomsOf.
 const HIDDEN_TRACK = { kind: 'trackHidden' };
+import { tabWidth } from './tabs.js';
+import { splitAt, keepNeed } from './keeps.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
 export const options = { useStored: true };
@@ -89,7 +91,8 @@ export function makeEnv(doc, { binUrl = () => '', trackView = 'all' } = {}) {
     bf(id) { return doc.borderFills[id] || null; },
   };
   numberingPass(doc, env);
-  env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets].map(idOf).join('/') +
+  env.hyphenW = a => (a?.size || 1000) * 0.35;
+  env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets, doc.tabDefs].map(idOf).join('/') +
     `/${trackView}:${doc.track?.changes?.length ?? 0}:${doc.track?.authors?.length ?? 0}`;
   env.labelsKey = [...env.labels.values()].join(',');
   return env;
@@ -275,15 +278,30 @@ function atomsOf(p, env, width) {
     atoms.push(a);
     off += 1;
   }
+  if (env.ps(p.ps).breakLatin === 'HYPHENATION') {
+    // runs of Latin letters: a hyphenated word may break after its second letter and before its second to last
+    let from = -1;
+    for (let k = 0; k <= atoms.length; k++) {
+      const at = atoms[k];
+      if (at && at.type === 'ch' && !at.cjk && /\p{L}/u.test(at.ch)) {
+        if (from < 0) from = k;
+      } else if (from >= 0) {
+        for (let m = from; m < k; m++) { atoms[m].runIdx = m - from; atoms[m].runLen = k - from; }
+        from = -1;
+      }
+    }
+  }
   return atoms;
 }
 
+// true: the line may end between a and b; 'hy': only with a hyphen after a (breakLatin HYPHENATION).
 function canBreakBetween(a, b, ps) {
   if (!a || !b) return true;
   if (a.space || a.type === 'tab' || a.type === 'obj' || b.type === 'obj') return true;
   if (b.space) return false;
   if (a.type !== 'ch' || b.type !== 'ch') return false;
   if (NO_START.has(b.ch) || NO_END.has(a.ch)) return false;
+  if (a.runLen && a.runLen === b.runLen && b.runIdx === a.runIdx + 1 && a.runIdx >= 1 && b.runLen - b.runIdx >= 2) return 'hy';
   if (a.cjk || b.cjk) {
     if (ps.breakNonLatin === 'BREAK_WORD') return true;
     return false;
@@ -379,9 +397,10 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
       const at = atoms[m];
       let w = at.w;
       if (at.type === 'tab') {
-        const abs = x0 + x - ps.left;
-        w = (Math.floor(abs / sec) + 1) * sec - abs;
-        if (w < sec / 8) w += sec;
+        const t = tabWidth(atoms, m, x, x0, ps, env, x0 + avail, first);
+        w = t.w;
+        at.leader = t.leader;
+        at.custom = t.custom;
       } else if (at.type === 'br') {
         w = 0;
         forced = true;
@@ -465,12 +484,16 @@ function layoutLines(p, width, env, prefix, obs = null) {
   let yAcc = 0; // local y of the next row
   let lead = 0; // space above the first row: an object is in the way
   // One line from atom i into [x0, x0 + avail]; returns {j, forced, line}.
+  const single = ps.lineWrap === 'SQUEEZE' || ps.lineWrap === 'KEEP'; // 한 줄로 입력
+  const shrink = (ps.condense || 0) / 100; // 최소 공백: spaces may shrink by this share to fit one more word
   const fill = (x0, avail, isFirst) => {
     let x = isFirst && pre ? pre.w : 0;
     let j = i;
-    let lastBreak = -1;
     let forced = false;
+    let hyphen = false;
+    let spaces = 0;
     const widths = [];
+    const cands = []; // places the line may end: {j, x, hy}
     while (j < n) {
       const a = atoms[j];
       if (a.type === 'br') {
@@ -481,38 +504,65 @@ function layoutLines(p, width, env, prefix, obs = null) {
       }
       let w = a.w;
       if (a.type === 'tab') {
-        const abs = x0 + x - ps.left;
-        w = (Math.floor(abs / sec) + 1) * sec - abs;
-        if (w < sec / 8) w += sec;
+        const t = tabWidth(atoms, j, x, x0, ps, env, x0 + avail, isFirst);
+        w = t.w;
+        a.leader = t.leader;
+        a.custom = t.custom;
       }
-      if (x + w > avail && j > i && !a.space && a.type !== 'hidden' && a.type !== 'anchor') {
-        if (lastBreak > i) {
-          j = lastBreak;
+      if (!single && x + w > avail + spaces * shrink && j > i && !a.space && a.type !== 'hidden' && a.type !== 'anchor') {
+        // the last place the line may end (a hyphen needs room too)
+        for (let c = cands.length - 1; c >= 0; c--) {
+          const cand = cands[c];
+          if (cand.j <= i || (cand.hy && cand.x + env.hyphenW(atoms[cand.j - 1]) > avail)) continue;
+          j = cand.j;
           widths.length = j - i;
+          hyphen = cand.hy;
+          break;
         }
         break;
       }
       widths.push(w);
       x += w;
+      if (a.space) spaces += w;
       j += 1;
-      if (j < n && canBreakBetween(atoms[j - 1], atoms[j], ps)) lastBreak = j;
+      const cb = j < n ? canBreakBetween(atoms[j - 1], atoms[j], ps) : false;
+      if (cb) cands.push({ j, x, hy: cb === 'hy' });
     }
     while (j < n && (atoms[j].space || atoms[j].type === 'hidden' || atoms[j].type === 'anchor') && !forced) {
       widths.push(atoms[j].w);
       j += 1;
+    }
+    // spaces shrink (최소 공백) or, on a one-line paragraph, everything squeezes, when the line is too wide
+    let sq = 1;
+    let text = 0;
+    let gaps = 0;
+    for (let k = 0; k < widths.length; k++) if (!atoms[i + k].space && atoms[i + k].type !== 'hidden') text = k + 1;
+    let total = isFirst && pre ? pre.w : 0;
+    for (let k = 0; k < text; k++) {
+      total += widths[k];
+      if (atoms[i + k].space) gaps += widths[k];
+    }
+    if (total > avail + 0.5 && !hyphen) {
+      if (single && ps.lineWrap === 'SQUEEZE') {
+        sq = Math.max(avail / total, 0.4);
+        for (let k = 0; k < widths.length; k++) widths[k] *= sq;
+      } else if (shrink && gaps) {
+        const f = Math.max(1 - (total - avail) / gaps, 1 - shrink);
+        for (let k = 0; k < text; k++) if (atoms[i + k].space) widths[k] *= f;
+      }
     }
     const boxes = [];
     let bx = x0 + (isFirst && pre ? pre.w : 0);
     for (let k = i; k < j; k++) {
       const a = atoms[k];
       const w = widths[k - i] ?? 0;
-      boxes.push({ ...a, x: bx, w });
+      boxes.push(sq !== 1 ? { ...a, x: bx, w, sq } : { ...a, x: bx, w });
       bx += w;
     }
     const start = n ? (atoms[i]?.off ?? atoms[n - 1].off + atoms[n - 1].len) : 0;
     const end = j < n ? atoms[j].off : (n ? atoms[n - 1].off + atoms[n - 1].len : 0);
     const metrics = lineMetrics(boxes, p, env, ps);
-    return { j, forced, line: { start, end, x0, avail, boxes, forced, prefix: isFirst ? pre : null, ...metrics } };
+    return { j, forced, line: { start, end, x0, avail, boxes, forced, hyphen, prefix: isFirst ? pre : null, ...metrics } };
   };
   for (;;) {
     const x0 = first ? firstX : restX;
@@ -576,6 +626,7 @@ function align(line, ps) {
   else if (mode === 'RIGHT') shift(0, extra);
   else if (mode === 'JUSTIFY' || mode === 'DISTRIBUTE' || mode === 'DISTRIBUTE_SPACE') {
     if (mode === 'JUSTIFY' && (line.last || line.forced)) return;
+    if (boxes.some(b => b.type === 'tab' && b.custom)) return; // tab stops fix the positions
     const startIdx = line.prefix ? 0 : 0;
     const spaces = [];
     for (let k = startIdx; k < endIdx - 1; k++) if (boxes[k].space) spaces.push(k);
@@ -1264,6 +1315,11 @@ export function layoutDocument(doc, env) {
       else if (p.columnBreak && !empty) breakColumn();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
       if (!L.stored && !L.objectOnly) dirty = true;
+      // 다음 문단과 함께 (keeps.js): not for lines that keep 한글's own positions
+      if (!empty && !L.objectOnly && !(L.stored && !dirty) && L.ps.keepWithNext) {
+        const need = keepNeed(paragraphs, pi, q => (q === pi ? L : layoutParagraph(paragraphs[q], cw, env)));
+        if (need > 0 && y + need > bottom() && need <= g.body.h) advance();
+      }
       const paraTop = y;
       const paraPage = page;
       const applyControls = pageControls(p);
@@ -1315,7 +1371,10 @@ export function layoutDocument(doc, env) {
         if (at.page === page && at.cs === serial) y = Math.max(y, at.y + h);
         empty = false;
       }
+      // 과부/고아 줄 보호 and 문단 보호 (keeps.js): the first line that starts the next page
+      const breakAt = !L.objectOnly && !(L.stored && !dirty) ? splitAt(L, bottom() - y, g.body.h) : L.lines.length;
       if (!L.objectOnly) L.lines.forEach((line, li) => {
+        if (li === breakAt && !empty) advance();
         let snap = L.stored && !dirty;
         if (snap) {
           // 한글 started a new column or page where the stored position goes back

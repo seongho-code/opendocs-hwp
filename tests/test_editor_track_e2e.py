@@ -49,7 +49,8 @@ def test_changes_are_drawn_and_the_view_switches(server, chrome, tmp_path, hwp):
     assert chrome.js(DRAWN) == "안녕하세요가나세계끝둘째문단"
     svg = chrome.js("document.querySelector('.page svg.content').innerHTML")
     assert 'fill="#c0392b"' in svg and 'fill="#1f6fb2"' in svg  # the first and the second author's colours
-    assert chrome.js("document.querySelectorAll('.page svg.content rect[fill=\"#c0392b\"]').length") >= 2  # a strike and an underline
+    # a strike and an underline (lines since the 글자 모양 확장 renderer, rects before it)
+    assert chrome.js("document.querySelectorAll('.page svg.content rect[fill=\"#c0392b\"], .page svg.content line[stroke=\"#c0392b\"]').length") >= 2
 
     set_view(chrome, "final")
     chrome.wait(f"{DRAWN} === '안녕요가나세계둘째문단'")

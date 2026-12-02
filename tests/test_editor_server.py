@@ -380,7 +380,7 @@ def test_bad_new_shapes_are_refused(server, tmp_path):
     _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
     cs = doc["model"]["charShapes"]
     n = len(cs)
-    for bad, words in ((dict(cs[0], id=n, base=0, emboss=True), "emboss"),
+    for bad, words in ((dict(cs[0], id=n, base=0, blink=True), "blink"),
                        (dict(cs[0], id=n, base=0, size=0), "size"),
                        (dict(cs[0], id=n, base=0, color="red"), "color"),
                        (dict(cs[0], id=n, base=n + 5, bold=True), "base"),

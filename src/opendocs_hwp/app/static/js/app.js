@@ -12,11 +12,15 @@ import { installColumns, setupColumnsUi } from './columns.js';
 import { setupContextMenu } from './contextmenu.js';
 import { installStyles, setupStylesUi } from './styles.js';
 import { installBorders, openPageBorderDialog } from './borders.js';
+import { installFormat2 } from './format2.js';
+import { openTabDialog } from './tabdlg.js';
+import { setupRuler } from './ruler.js';
 
 installPageSetup(Editor);
 installColumns(Editor);
 installStyles(Editor);
 installBorders(Editor);
+installFormat2(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupDraw3Ui } from './draw3.js';
 import { setupEquationUi } from './equation.js';
@@ -88,6 +92,7 @@ function refreshStatus() {
   furnitureUi.refresh();
   pageUi.refresh();
   columnsUi.refresh();
+  ruler?.refresh();
 }
 
 // ---------------------------------------------------------- format bar --
@@ -219,6 +224,15 @@ $('#fmt-number-menu').addEventListener('click', e => popup(e.currentTarget, m =>
 }));
 $('#fmt-chardlg').addEventListener('click', () => openCharDialog(editor));
 $('#fmt-paradlg').addEventListener('click', () => openParaDialog(editor));
+$('#fmt-tabdlg').addEventListener('click', () => openTabDialog(editor, { def: editor.currentTabs() }));
+const ruler = setupRuler(editor, $('#ruler'));
+window.ruler = ruler;
+$('#fmt-ruler').addEventListener('click', e => {
+  const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+  e.currentTarget.setAttribute('aria-pressed', String(on));
+  ruler.show(on);
+  editor.focus();
+});
 $('#btn-find').addEventListener('click', () => finder.open());
 $('#btn-replace').addEventListener('click', () => finder.open({ replace: true }));
 $('#btn-print').addEventListener('click', () => printDocument(editor));
@@ -570,6 +584,7 @@ $('#zoom').addEventListener('change', e => {
   } else {
     editor.setZoom(Number(v) / 100);
   }
+  ruler.refresh();
   editor.focus();
 });
 for (const b of document.querySelectorAll('.toolbar button')) b.addEventListener('mousedown', e => e.preventDefault());
