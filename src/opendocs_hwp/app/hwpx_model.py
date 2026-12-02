@@ -17,7 +17,7 @@ from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from .common import (
     BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_unique_keys, line_list, merged_items,
-    new_definitions, new_shapes, shallow,
+    new_definitions, new_shapes, shallow, field_guide, field_change,
 )
 
 HP = "{%s}" % ns.HP
@@ -135,6 +135,7 @@ class HwpxAdapter:
         self.reg = Registry("x")
         self.baseline: dict[str, dict] = {}
         self.markers: set[str] = set()
+        self.split: dict[str, ET.Element] = {}  # key of a child of a multi-child hp:ctrl -> that hp:ctrl
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the paragraph made for it
 
     # -- header --
@@ -344,6 +345,9 @@ class HwpxAdapter:
                             items.append({"c": mkey, "cs": cs, "kind": "marker", "name": sub_name})
                         if sub.tail:
                             items.append({"t": sub.tail, "cs": cs})
+                elif name == "ctrl" and len(child) > 1:
+                    for inner in list(child):  # each child of the hp:ctrl is its own item
+                        items.append(self._control(child, cs, inner))
                 else:
                     items.append(self._control(child, cs))
         paragraph = {"key": key, "ps": _int(p.get("paraPrIDRef")), "st": _int(p.get("styleIDRef")),
@@ -387,15 +391,17 @@ class HwpxAdapter:
                 "line": {"type": ltype, "width": _width_mm(line.get("width")), "color": _color(line.get("color")) or "#000000"}
                 if line is not None and ltype != "NONE" else None}
 
-    def _control(self, el: ET.Element, cs: int) -> dict:
-        key = self.reg.key(el)
+    def _control(self, el: ET.Element, cs: int, only: ET.Element | None = None) -> dict:
+        key = self.reg.key(only if only is not None else el)
+        if only is not None:
+            self.split[key] = el
         name = _local(el.tag)
         item: dict = {"c": key, "cs": cs}
         if name == "secPr":
             item["kind"] = "secd"
             return item
         if name == "ctrl":
-            inner = el[0] if len(el) else None
+            inner = only if only is not None else (el[0] if len(el) else None)
             inner_name = _local(inner.tag) if inner is not None else ""
             kind = CTRL_KINDS.get(inner_name, "other")
             item["kind"] = kind
@@ -420,6 +426,8 @@ class HwpxAdapter:
                              "sideChar": inner.get("sideChar", ""), "prefix": "", "suffix": ""})
             elif kind == "fieldBegin":
                 item.update({"name": inner.get("name"), "fieldType": inner.get("type", "")})
+                if inner.get("type") == "CLICK_HERE":
+                    item.update({"dirty": inner.get("dirty") == "1", "guide": field_guide(self._command(inner))})
             return item
         kind = OBJECT_KINDS.get(name, "other")
         item["kind"] = kind
@@ -443,6 +451,31 @@ class HwpxAdapter:
             lists.append({"key": self.reg.key(sub), "caption": True, "vAlign": sub.get("vertAlign", "TOP"),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
         return item
+
+    @staticmethod
+    def _command(field: ET.Element) -> str:
+        for param in field.iter(HP + "stringParam"):
+            if param.get("name") == "Command":
+                return param.text or ""
+        return ""
+
+    def _apply_fields(self, pj: dict) -> bool:
+        """Write back ``dirty`` (false -> true only) of the click-here fields in a paragraph."""
+        changed = False
+        for it in pj["items"]:
+            if it.get("kind") != "fieldBegin" or "c" not in it:
+                continue
+            el = self.reg.get(it["c"])
+            field = el if isinstance(el, ET.Element) and el.tag == HP + "fieldBegin" else (
+                el.find(HP + "fieldBegin") if isinstance(el, ET.Element) else None)
+            if field is None or field.get("type") != "CLICK_HERE":
+                if "dirty" in it or "guide" in it:
+                    raise EditError(f"{it['c']} is not a click-here field")
+                continue
+            if field_change(it, field.get("dirty") == "1", field_guide(self._command(field))):
+                field.set("dirty", "1")
+                changed = True
+        return changed
 
     def _shape(self, el: ET.Element, lists: list[dict]) -> dict:
         """Geometry of a drawing object in its own (original size) coordinates,
@@ -787,6 +820,7 @@ class HwpxAdapter:
             elif shallow(pj) != self.baseline.get(pj["key"]):
                 self._rebuild(el, pj)
                 changed = True
+            changed |= self._apply_fields(pj)
             if self._apply_nested(pj):
                 for cache in el.findall(HP + "linesegarray"):
                     el.remove(cache)
@@ -888,6 +922,12 @@ class HwpxAdapter:
                     raise EditError(f"unknown control {it['c']!r}")
                 if it["c"] in self.markers:
                     add_child(el)
+                elif it["c"] in self.split:
+                    old = self.split[it["c"]]
+                    wrap = ET.Element(old.tag, dict(old.attrib))
+                    wrap.append(el)
+                    state["run"].append(wrap)
+                    state["t"] = state["last"] = None
                 else:
                     el.tail = None
                     state["run"].append(el)

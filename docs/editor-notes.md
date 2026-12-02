@@ -134,6 +134,29 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 - 인쇄(`print.js`): 쪽을 전부 그려 `#print-root`에 넣고(쪽은 화면에서 보일 때만 그리므로), 인쇄 스타일이 나머지를 숨깁니다.
   용지 크기는 `@page <이름> { size }`와 쪽마다 `page:` 속성으로 정합니다(구역마다 용지가 달라도 됩니다). 1 HWPUNIT = 1/7200 in.
 
+## 누름틀 (click-here 필드)
+
+- 모델: `fieldBegin` 항목 중 `fieldType == "CLICK_HERE"`는 `dirty`(사용자가 내용을 채웠는지)와 `guide`(command의 `Direction` 안내문)를
+  가집니다. 서버는 `dirty`의 false → true만 받아 쓰고(HWPX `dirty="1"`, HWP 5.0 필드 속성 bit 15), 안내문 변경·true → false·
+  누름틀이 아닌 항목의 `dirty`/`guide`는 `EditError`로 거부합니다. 파일의 현재 값과 비교하므로 저장 뒤 다시 보내도 됩니다. 문단을 다시
+  만들지 않고 속성만 바꿉니다.
+- command 문자열은 `Clickhere:set:<길이>:Direction:wstring:<n>:<안내문> HelpState:wstring:<m>:<도움말> ` 꼴이고 `Direction`의 `<n>`은
+  글자 수입니다.
+- [관찰] 안 건드린 누름틀의 내용은 안내문 그대로이고 안내문 글자 모양(빨강·기울임)이 따로 있습니다. 한글이 저장한 시험 파일에서 HWPX
+  `reader_writer_sample1.hwpx`는 `dirty="0"`, hwplib `setting-fields.hwp`의 안내문은 필드 속성 0x1(글자 모양 7), 값을 채워 저장한
+  `basic_필드-누름틀.hwp`·`getting_clickhere_text.hwp`·`finding-all-field.hwp`는 0x8001(내용은 보통 글자 모양 0)이었습니다.
+- [스펙] HWP 5.0 필드 컨트롤(표 152·153): ctrl id(4), 속성 u32(bit 0 읽기 전용에서도 수정 가능, bit 11–14 하이퍼링크, **bit 15 내용이
+  수정되었는지**), 기타 속성 1, command 길이 u16, command(WCHAR), 문서 내 id u32. 위 시험 파일로 bit 15를 확인했습니다.
+- [관찰] HWPX `reader_writer_sample1.hwpx`는 한 `hp:ctrl` 안에 `hp:colPr`, `hp:newNum`, `hp:fieldBegin`이 함께 있습니다. 어댑터는 자식
+  하나마다 항목을 하나씩 내보냅니다(키는 자식의 키). 문단이 그대로면 파일은 그대로이고, 고친 문단은 자식마다 `hp:ctrl`을 따로 만들어 씁니다.
+- 편집기: 캐럿이 안 건드린 누름틀 밖에서 안으로 들어오거나(클릭·방향키), 문서를 열 때 캐럿이 거기 있으면 안내문 전체를 선택합니다. 입력·
+  한글 조합·붙여넣기·지우기는 선택 영역을 바꾸는 보통 경로로 안내문을 지우고, 그 필드를 `dirty: true`로 표시합니다(되돌리기 한 단계가 안내문과
+  `dirty: false`를 되돌립니다). 빈 필드에 쓰는 글자는 안내문이 아니라 `fieldBegin` 항목의 글자 모양을 씁니다. 채운 필드의 내용을 모두 지워도
+  `fieldBegin`/`fieldEnd`가 남고 untouched로 돌아가지 않습니다. 필드 시작·끝 표시는 Backspace/Delete가 넘지 않습니다.
+- 저장 뒤 되돌리기로 안내문까지 돌아가도 파일에서는 `dirty`를 되돌리지 않으므로, 편집기는 파일에 `dirty`로 있는 필드를 계속 true로 보냅니다.
+- 한계: 시작과 끝이 다른 문단에 있는 누름틀(여러 줄 누름틀)은 안 건드린 필드로 선택하지 않습니다. 필드 윤곽·배경 표시는 아직 없습니다.
+  시험 `tests/test_editor_fields.py`(서버, Chrome, `OPENDOCS_HWP_SAMPLES`의 `hwpxlib/`·`hwplib/` 시험 파일은 있을 때만).
+
 ## 시험
 
 - `tests/test_editor_server.py`: 토큰·Host 검사, 정적 파일 경로, keep-alive 연결, HWPX/HWP 열기·수정·저장(바뀌지 않은 저장은
