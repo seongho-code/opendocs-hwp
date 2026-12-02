@@ -27,6 +27,8 @@ from . import marks
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import shapes3 as S3
+from ..hwp5 import shape_ext as SX
 from . import equations as EQ
 from . import styles
 from .common import (
@@ -348,7 +350,7 @@ class DocInfo:
 
 
 SHAPE_TYPES = {"$rec": "rect", "$ell": "ellipse", "$lin": "line", "$pol": "polygon", "$cur": "curve", "$arc": "arc",
-               "$con": "container", "$pic": "pic", "$ole": "ole", "$tat": "textart"}
+               "$con": "container", "$pic": "pic", "$ole": "ole", "$tat": "textart", "$col": "connectLine"}
 GRADIENT_TYPES = {1: "LINEAR", 2: "RADIAL", 3: "CONICAL", 4: "SQUARE"}
 IMAGE_MODES = ["TILE", "TILE_HORZ_TOP", "TILE_HORZ_BOTTOM", "TILE_VERT_LEFT", "TILE_VERT_RIGHT", "TOTAL", "CENTER",
                "CENTER_TOP", "CENTER_BOTTOM", "LEFT_CENTER", "LEFT_TOP", "LEFT_BOTTOM", "RIGHT_CENTER", "RIGHT_TOP",
@@ -407,6 +409,14 @@ def object_common(data: bytes) -> dict:
                 "textFlow": ["BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY"][attr >> 24 & 3]},
         "outMargin": [ml, mr, mt, mb],
     }
+
+
+SX_ARC_TYPES = ("NORMAL", "PIE", "CHORD")
+
+
+def _oid(data: bytes) -> int:
+    """The instance id of a drawing object (CTRL_HEADER offset 36), which connect lines refer to."""
+    return struct.unpack_from("<I", data, 36)[0] if len(data) >= 40 else 0
 
 
 class _Inline:
@@ -657,6 +667,8 @@ class Hwp5Adapter:
                     item.update(xf)
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
+                if item.get("shape", {}).get("type") in OBJ.DRAWN:
+                    item["oid"] = _oid(data)  # connect lines refer to it
         elif kind == "equation":
             item.update(object_common(data))
             rec = node.child(R.TAG_EQEDIT)
@@ -767,6 +779,9 @@ class Hwp5Adapter:
                 fill = {}
             if fill:
                 shape["fill"] = fill
+            shadow = SX.parse_shadow(d, pos)
+            if shadow:
+                shape["shadow"] = shadow
         geo = {c.rec.tag: c.rec.data for c in comp.children}
         if R.TAG_SHAPE_COMPONENT_RECTANGLE in geo and len(geo[R.TAG_SHAPE_COMPONENT_RECTANGLE]) >= 33:
             g = geo[R.TAG_SHAPE_COMPONENT_RECTANGLE]
@@ -783,7 +798,18 @@ class Hwp5Adapter:
                     rx = ((a1x - cx) ** 2 + (a1y - cy) ** 2) ** 0.5
                     ry = ((a2x - cx) ** 2 + (a2y - cy) ** 2) ** 0.5
                     shape["ellipse"] = [cx, cy, rx or ow / 2, ry or oh / 2]
-        if R.TAG_SHAPE_COMPONENT_LINE in geo and len(geo[R.TAG_SHAPE_COMPONENT_LINE]) >= 16:
+                    if tag == R.TAG_SHAPE_COMPONENT_ARC:
+                        shape["arc"] = [cx, cy, a1x, a1y, a2x, a2y]
+                        shape["arcType"] = SX_ARC_TYPES[g[0]] if at == 1 and g[0] < 3 else "NORMAL"
+        if kind == "connectLine":
+            conn = SX.parse_connect(geo.get(R.TAG_SHAPE_COMPONENT_LINE, b""))
+            if conn:
+                shape.update(conn)
+        elif kind == "textart":
+            ta = SX.parse_textart(geo.get(R.TAG_SHAPE_COMPONENT_TEXTART, b""))
+            if ta:
+                shape["textart"] = ta
+        elif R.TAG_SHAPE_COMPONENT_LINE in geo and len(geo[R.TAG_SHAPE_COMPONENT_LINE]) >= 16:
             x1, y1, x2, y2 = struct.unpack_from("<4i", geo[R.TAG_SHAPE_COMPONENT_LINE])
             shape["points"] = [[x1, y1], [x2, y2]]
         for tag in (R.TAG_SHAPE_COMPONENT_POLYGON, R.TAG_SHAPE_COMPONENT_CURVE):
@@ -793,6 +819,9 @@ class Hwp5Adapter:
                 if 0 < n < 100000 and len(g) >= 4 + 8 * n:
                     shape["points"] = [list(struct.unpack_from("<2i", g, 4 + 8 * k)) for k in range(n)]
                     shape["closed"] = tag == R.TAG_SHAPE_COMPONENT_POLYGON
+                    if tag == R.TAG_SHAPE_COMPONENT_CURVE:
+                        kinds = g[4 + 8 * n:4 + 8 * n + n - 1]
+                        shape["segs"] = [1 if v else 0 for v in kinds] + [1] * (n - 1 - len(kinds))
         if kind == "container":
             shape["children"] = [self._shape(c, lists) for c in comp.children if c.rec.tag == R.TAG_SHAPE_COMPONENT]
         if kind == "pic":
@@ -1573,11 +1602,17 @@ class Hwp5Adapter:
         ctx._next_z = 1000 + len(self.created)
         el = _to_et(OBJ.hwpx_element(spec, ctx))
         writer = SectionWriter(None, {})
-        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
-        comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin", "polygon": "$pol"}[spec["type"]])
-        comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1,
-                             writer.shape_component(el, comp_id) + OBJ.hwp5_shape_tail(spec)))
-        ctrl.children.append(comp)
+        if spec["type"] in S3.NEW_TYPES:
+            # arcs, curves, connect lines, text art and groups: the records the HWPX -> HWP writer makes
+            ctrl = build_tree(writer.drawing_object(el))[0]
+            relevel(ctrl, level)
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        else:
+            ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
+            comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin", "polygon": "$pol"}[spec["type"]])
+            comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1,
+                                 writer.shape_component(el, comp_id) + OBJ.hwp5_shape_tail(spec)))
+            ctrl.children.append(comp)
         if spec["text"]:
             lst = it["lists"][0]
             lh = Node(R.Record(R.TAG_LIST_HEADER, level + 2, OBJ.hwp5_list_header(
@@ -1588,8 +1623,9 @@ class Hwp5Adapter:
             paras = self._apply_list(lst["paragraphs"], level + 2, lh)
             lh.rec.data = struct.pack("<H", len(paras)) + lh.rec.data[2:]
             comp.children += [lh] + paras
-        tag, data = OBJ.hwp5_geometry(spec)
-        comp.children.append(Node(R.Record(tag, level + 2, data)))
+        if spec["type"] not in S3.NEW_TYPES:
+            tag, data = OBJ.hwp5_geometry(spec)
+            comp.children.append(Node(R.Record(tag, level + 2, data)))
         raw = _ctrl_chars(11, _cid("gso "))
         key = self.reg.key(ctrl)
         self.raw[key] = raw
@@ -1619,6 +1655,11 @@ class Hwp5Adapter:
             if comp is None:
                 raise EditError(f"{it['c']} has no shape component")
             comp.rec.data = OBJ.hwp5_apply_style(comp.rec.data, ch["style"])
+        if "shadow" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            if comp is None:
+                raise EditError(f"{it['c']} has no shape component")
+            comp.rec.data = OBJ.hwp5_apply_shadow(comp.rec.data, ch["shadow"]["value"])
         if "rot" in ch:
             comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
             if comp is None:

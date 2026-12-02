@@ -23,6 +23,7 @@ from typing import BinaryIO, Iterable
 from ..hwpx import namespaces as ns
 from ..hwpx.archive import HwpxPackage
 from . import records as R
+from . import shape_ext as SX
 from .cfb import CompoundFile
 
 HH = "{%s}" % ns.HH
@@ -525,11 +526,13 @@ class _Para:
 
 
 SHAPES = {HP + k: v for k, v in {"rect": "$rec", "ellipse": "$ell", "line": "$lin", "polygon": "$pol", "arc": "$arc",
-                                 "curve": "$cur", "container": "$con"}.items()}
+                                 "curve": "$cur", "container": "$con", "connectLine": "$col",
+                                 "textart": "$tat"}.items()}
 
 
 # SHAPE_COMPONENT_* record offset from SHAPE_COMPONENT_LINE
-SHAPE_GEOMETRY = {"line": 0, "rect": 1, "ellipse": 2, "arc": 3, "polygon": 4, "curve": 5}
+SHAPE_GEOMETRY = {"line": 0, "rect": 1, "ellipse": 2, "arc": 3, "polygon": 4, "curve": 5, "connectLine": 0,
+                  "textart": 12}
 
 
 class SectionWriter:
@@ -971,13 +974,15 @@ class SectionWriter:
             data = struct.pack("<IiIB", 0, 0, 0, 0)
         data += fill_bytes(el.find(HC + "fillBrush"), self.bin_index)
         shadow = el.find(HP + "shadow")
-        kind = shadow.get("type", "NONE") if shadow is not None else "NONE"
-        if kind != "NONE":
+        if shadow is None:
+            return data + SX.shadow_bytes(None)
+        kind = shadow.get("type", "NONE")
+        if kind not in SX.SHADOW_TYPES:
             raise R.HwpError(f"cannot write shape shadow {kind} to HWP 5.0")
-        # type, colour, offsets, then six bytes that were zero in every file we have
-        offsets = (_int(shadow.get("offsetX")), _int(shadow.get("offsetY"))) if shadow is not None else (0, 0)
-        colour = color(shadow.get("color", "#B2B2B2")) if shadow is not None else 0xB2B2B2
-        return data + struct.pack("<IIii", 0, colour, *offsets) + b"\x00" * 6
+        c = shadow.get("color", "#B2B2B2")
+        return data + SX.shadow_bytes({"type": kind, "color": c if len(c) == 7 and c[0] == "#" else "#B2B2B2",
+                                       "offsetX": _int(shadow.get("offsetX")), "offsetY": _int(shadow.get("offsetY")),
+                                       "alpha": _int(shadow.get("alpha"))})
 
     def caption(self, el: ET.Element) -> list[R.Record]:
         """캡션: a LIST_HEADER (level 1) right after the CTRL_HEADER and before the object's own records.
@@ -1076,6 +1081,15 @@ class SectionWriter:
                 kinds.append(1 if seg.get("type", "CURVE") == "CURVE" else 0)
             data = struct.pack("<i", len(points)) + b"".join(struct.pack("<ii", *p) for p in points)
             return data + bytes(kinds) + b"\x00" * 4
+        if name == "connectLine":
+            return SX.connect_record(SX.connect_from_element(el))
+        if name == "textart":
+            cur = el.find(HP + "curSz")
+            size = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
+            ta = SX.textart_from_element(el)
+            if not ta["text"] or ta["fontStyle"] not in SX.TEXTART_STYLES:
+                raise R.HwpError("cannot write this text art to HWP 5.0")
+            return SX.textart_record(ta, size)
         raise R.HwpError(f"cannot write {name} to HWP 5.0 yet")
 
     def equation(self, eq: ET.Element) -> list[R.Record]:
