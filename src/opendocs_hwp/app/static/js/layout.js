@@ -1017,9 +1017,12 @@ function pickFurniture(active, number) {
 // pages after it are taken over. The result is exactly what a full layout gives (tests/test_editor_perf.py checks it).
 // The old layout is consumed: its pages are edited in place.
 
+// The master pages are laid out when a page is drawn (flatten), never while the body flows: the shell ignores them
+// (pageKey notices a changed master page instead).
+const shellKeys = o => Object.keys(o).filter(k => k !== 'masterPages');
 const sameShell = (a, b) => {
-  const ka = Object.keys(a);
-  if (ka.length !== Object.keys(b).length) return false;
+  const ka = shellKeys(a);
+  if (ka.length !== shellKeys(b).length) return false;
   for (const k of ka) if (k !== 'paragraphs' && a[k] !== b[k]) return false;
   return true;
 };
@@ -1714,8 +1717,12 @@ function firstMasterPage(L) {
 }
 
 // What besides the document makes the display list of a page differ (a cached list is used only for the same key).
+const midMap = new WeakMap();
+let midCount = 0;
+const mid = o => { let n = midMap.get(o); if (!n) { n = ++midCount; midMap.set(o, n); } return n; };
 export function pageKey(page, env) {
   let k = '';
+  for (const m of mastersOn(env.doc, page, env)) k += `M${mid(m.mp)}`;
   if (env.masterEdit) k += `E${env.masterEdit.si}:${env.masterEdit.k}:${env.masterFirst === page.index ? 1 : 0}`;
   if (hasExtended(env.doc, page.si)) k += env.lastPages?.get(page.si) === page ? 'L' : '';
   return k;

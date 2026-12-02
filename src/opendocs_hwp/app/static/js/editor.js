@@ -12,6 +12,7 @@ import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
 import { installDraw3 } from './draw3.js';
 import { installFurniture } from './furniture.js';
+import { installMasterPages } from './masterpage.js';
 import { installEquations } from './equation.js';
 import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
@@ -170,6 +171,7 @@ export class Editor {
   // -------------------------------------------------------------- layout --
 
   update({ scroll = true } = {}) {
+    this.syncMasterEdit?.(); // 바탕쪽 편집 follows the caret (js/masterpage.js)
     this.env = makeEnv(this.doc, { binUrl: this.binUrl, trackView: this.trackView || 'all' });
     this.env.masterEdit = this.masterEdit || null; // 바탕쪽 편집 (js/masterpage.js)
     this.layout = layoutDocument(this.doc, this.env, this.layout);
@@ -1343,3 +1345,4 @@ installMarks(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
+installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

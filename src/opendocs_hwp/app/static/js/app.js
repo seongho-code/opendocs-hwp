@@ -5,6 +5,7 @@ import * as Lists from './lists.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { Finder } from './find.js';
 import { setupFurnitureUi } from './furniture.js';
+import { setupMasterUi } from './masterpage.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
@@ -79,11 +80,13 @@ window.printApi = { preparePrint: () => preparePrint(editor), cleanupPrint };
 registry.init({
   editor, finder, toast: m => toast(m),
   ruler: () => ruler, autosave: () => autosaveUi,
+  ask: (...a) => ask(...a), saveFormat: () => state.info?.saveFormat,
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
 defineBuiltins(registry, registry.app);
 const ribbonUi = buildRibbon({ registry, ribbon: $('#ribbon'), formatRow: $('#formatbar') });
 const menubarUi = buildMenubar({ registry, bar: $('#menubar') });
+setupMasterUi({ editor, registry });
 window.registry = registry;
 window.ribbonUi = ribbonUi;
 window.menubarUi = menubarUi;
@@ -99,7 +102,7 @@ function toast(message, kind = 'info') {
 function refreshStatus() {
   if (!state.info || !editor.layout) return;
   const st = editor.status();
-  const zones = { header: '머리말', footer: '꼬리말', footnote: '각주', endnote: '미주', body: '' };
+  const zones = { header: '머리말', footer: '꼬리말', footnote: '각주', endnote: '미주', master: '바탕쪽', body: '' };
   $('#st-page').textContent = `${st.page}/${st.pages} 쪽`;
   $('#st-prev').disabled = st.page <= 1;
   $('#st-next').disabled = st.page >= st.pages;

@@ -28,7 +28,8 @@ export const MENUS = [
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
   { label: '쪽', items: [
     'page.setup', 'page.border', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
-    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide'] },
+    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', '-',
+    'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'file.recover'] },
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
@@ -81,6 +82,11 @@ export const RIBBON_TABS = [
     { label: '다단', items: ['page.columns'] },
     { label: '머리말/꼬리말', items: [{ html: APPLY }, 'page.header', 'page.footer', 'page.furnitureDel'] },
     { label: '번호', items: ['page.number', 'page.newnum'] },
+    { label: '바탕쪽', items: ['page.master', 'page.masterParent'] },
+  ] },
+  { id: 'master', label: '바탕쪽', context: 'master', groups: [
+    { label: '바탕쪽', items: ['page.masterClose', 'page.masterDel', 'page.master', 'page.masterParent'] },
+    { label: '넣기', items: ['insert.table', 'insert.picture', 'insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox'] },
   ] },
   { id: 'review', label: '검토', groups: [
     { label: '변경 내용 기록', items: ['review.record', { html: TRACK_VIEW }, 'review.author'] },

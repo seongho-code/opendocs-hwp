@@ -9,7 +9,7 @@ import { geometry } from './layout.js';
 
 // Controls that lead the first paragraph of a section: new ones go after them.
 const LEAD = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'newNum', 'pageHiding', 'pageOddEven']);
-const NOTE_ZONES = new Set(['header', 'footer', 'footnote', 'endnote']);
+const NOTE_ZONES = new Set(['header', 'footer', 'footnote', 'endnote', 'master']);
 const NOTE_AREA_KINDS = new Set(['header', 'footer', 'footnote', 'endnote']);
 export const PAGE_TYPES = [['BOTH', '양쪽'], ['ODD', '홀수쪽'], ['EVEN', '짝수쪽']];
 export const NUMBER_POSITIONS = [
