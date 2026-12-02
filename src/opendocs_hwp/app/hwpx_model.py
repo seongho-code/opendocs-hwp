@@ -18,7 +18,7 @@ from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys, field_change,
+    BORDER_TYPES, LANGS, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
     field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells,
     table_struct,
 )
@@ -27,6 +27,7 @@ from . import objects as OBJ
 from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
+from . import marks
 from . import sections as secs
 from . import columns as COLS
 from . import styles
@@ -348,6 +349,7 @@ class HwpxAdapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.mark_names = {}
         self.page_base = {}
         self.obj_base = {}
         self.cols_base = {}
@@ -501,8 +503,17 @@ class HwpxAdapter:
                 item["hide"] = {name: inner.get(attr) == "1" for name, attr, _ in secs.HIDE_FIELDS}
             elif kind == "fieldBegin":
                 item.update({"name": inner.get("name"), "fieldType": inner.get("type", "")})
+                command = self._command(inner)
                 if inner.get("type") == "CLICK_HERE":
-                    item.update({"dirty": inner.get("dirty") == "1", "guide": field_guide(self._command(inner))})
+                    item.update({"dirty": inner.get("dirty") == "1", "guide": field_guide(command),
+                                 "memo": marks.command_param(command, "HelpState")})
+                elif inner.get("type") == "HYPERLINK":
+                    item["target"] = marks.link_target(command)
+            elif kind == "bookmark":
+                item["name"] = inner.get("name", "")
+                self.mark_names[key] = item["name"]
+            elif kind == "comment":
+                item["lists"] = self._lists(inner)
             return item
         kind = OBJECT_KINDS.get(name, "other")
         item["kind"] = kind
@@ -543,21 +554,12 @@ class HwpxAdapter:
         return ""
 
     def _apply_fields(self, pj: dict) -> bool:
-        """Write back ``dirty`` (false -> true only) of the click-here fields in a paragraph."""
+        """Write back what the editor changed in the fields and bookmarks of a paragraph (app/marks.py)."""
         changed = False
         for it in pj["items"]:
-            if it.get("kind") != "fieldBegin" or "c" not in it:
+            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark"):
                 continue
-            el = self.reg.get(it["c"])
-            field = el if isinstance(el, ET.Element) and el.tag == HP + "fieldBegin" else (
-                el.find(HP + "fieldBegin") if isinstance(el, ET.Element) else None)
-            if field is None or field.get("type") != "CLICK_HERE":
-                if "dirty" in it or "guide" in it:
-                    raise EditError(f"{it['c']} is not a click-here field")
-                continue
-            if field_change(it, field.get("dirty") == "1", field_guide(self._command(field))):
-                field.set("dirty", "1")
-                changed = True
+            changed |= marks.hwpx_edit(self, it, self.reg.get(it["c"]))
         return changed
 
     def _shape(self, el: ET.Element, lists: list[dict]) -> dict:
@@ -702,6 +704,7 @@ class HwpxAdapter:
         self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
+        marks.check_model(model, self.mark_names)
         secs.check_model(model, self.page_base)
         secs.check_refs(model, self, lambda o: isinstance(o, ET.Element) and o.tag == HP + "secPr",
                         lambda o: isinstance(o, ET.Element) and (o.tag == HP + "colPr" or o.find(HP + "colPr") is not None))
@@ -1171,6 +1174,8 @@ class HwpxAdapter:
             return build_hwpx(self, it)
         if it.get("kind") in secs.SECTION_KINDS:
             return secs.hwpx_build(self, it)
+        if it.get("kind") in marks.MARK_KINDS:
+            return marks.build_hwpx(self, it)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     def _build_table(self, it: dict) -> ET.Element:

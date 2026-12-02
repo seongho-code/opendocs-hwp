@@ -23,8 +23,11 @@ display information: not part of ``shallow()`` and never sent back. Control item
 ``same``, ``gap``, ``widths``, ``gaps``, ``line``).
 
 Click-here fields (``kind == "fieldBegin"``, ``fieldType == "CLICK_HERE"``) also carry
-``"dirty"`` (the user has filled the field in) and ``"guide"`` (the guide text from the field's
-command). The editor may change ``dirty`` from false to true; any other change is refused.
+``"dirty"`` (the user has filled the field in), ``"guide"`` and ``"memo"`` (the guide and help text from
+the field's command). The editor may change ``dirty`` from false to true and edit ``guide``, ``memo`` and
+``name``. Hyperlinks (``fieldType == "HYPERLINK"``) carry ``"target"``, bookmarks (``kind == "bookmark"``) a
+``"name"`` and hidden comments (``kind == "comment"``) their paragraph ``"lists"``; the new ones and the
+rules for editing these are in app/marks.py. Anything else that differs from the file is refused.
 
 Keys name the original objects (paragraph elements or records) so that saving
 writes back only what changed and moves controls instead of re-creating them.
@@ -96,19 +99,6 @@ def field_guide(command: str) -> str:
     if colon < 0 or not command[pos:colon].isdigit():
         return ""
     return command[colon + 1: colon + 1 + int(command[pos:colon])]
-
-
-def field_change(item: dict, dirty: bool, guide: str) -> bool:
-    """Check the editor's ``dirty``/``guide`` of a click-here item against what the file holds
-    now; True when ``dirty`` goes from false to true. Anything else that differs is refused."""
-    new = item.get("dirty", dirty)
-    if not isinstance(new, bool):
-        raise EditError("field dirty must be true or false")
-    if item.get("guide", guide) != guide:
-        raise EditError("the guide text of a field cannot be changed")
-    if dirty and not new:
-        raise EditError("a field cannot become untouched again")
-    return new and not dirty
 
 
 class EditError(ValueError):

@@ -19,6 +19,7 @@ installStyles(Editor);
 installBorders(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupEquationUi } from './equation.js';
+import { setupMarksUi } from './marks.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -629,6 +630,7 @@ $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 setupObjectUi(editor, { toast });
 setupEquationUi(editor);
+setupMarksUi({ editor, toast, $ });
 
 // ------------------------------------------------------------------ start --
 

@@ -23,6 +23,7 @@ from ..hwpx.section import WriteContext
 from . import sections as secs
 from . import columns as COLS
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
+from . import marks
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
@@ -31,7 +32,7 @@ from . import styles
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
-    color_hex, field_change, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
+    color_hex, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
     shallow, table_cells, table_struct,
 )
 
@@ -476,6 +477,7 @@ class Hwp5Adapter:
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
+        self.mark_names = {}
         self.page_base = {}
         self.obj_base = {}
         self.cols_base = {}
@@ -602,7 +604,15 @@ class Hwp5Adapter:
             item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid, cid)
             if cid == "%clk" and len(data) >= 11:
                 item.update({"dirty": bool(struct.unpack_from("<I", data, 4)[0] & FIELD_DIRTY),
-                             "guide": field_guide(_field_command(data))})
+                             "guide": field_guide(_field_command(data)),
+                             "memo": marks.command_param(_field_command(data), "HelpState")})
+            elif cid == "%hlk" and len(data) >= 11:
+                item["target"] = marks.link_target(_field_command(data))
+        elif kind == "bookmark":
+            item["name"] = marks.hwp5_name(node) or ""
+            self.mark_names[key] = item["name"]
+        elif kind == "comment":
+            item["lists"] = self._lists(node)
         elif kind == "table":
             item.update(self._table(node))
             self.table_base[key] = table_struct(item)
@@ -854,6 +864,7 @@ class Hwp5Adapter:
         self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
+        marks.check_model(model, self.mark_names)
         secs.check_model(model, self.page_base)
         secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
                         lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
@@ -1193,19 +1204,11 @@ class Hwp5Adapter:
         return out
 
     def _apply_fields(self, pj: dict) -> None:
-        """Write back ``dirty`` (false -> true only) of the click-here fields in a paragraph."""
+        """Write back what the editor changed in the fields and bookmarks of a paragraph (app/marks.py)."""
         for it in pj["items"]:
-            if it.get("kind") != "fieldBegin" or "c" not in it:
+            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark"):
                 continue
-            node = self.reg.get(it["c"])
-            data = node.rec.data if isinstance(node, Node) and node.rec.tag == R.TAG_CTRL_HEADER else b""
-            if _ctrl_id(data) != "%clk" or len(data) < 11:
-                if "dirty" in it or "guide" in it:
-                    raise EditError(f"{it['c']} is not a click-here field")
-                continue
-            (attr,) = struct.unpack_from("<I", data, 4)
-            if field_change(it, bool(attr & FIELD_DIRTY), field_guide(_field_command(data))):
-                node.rec.data = data[:4] + struct.pack("<I", attr | FIELD_DIRTY) + data[8:]
+            if marks.hwp5_edit(self, it, self.reg.get(it["c"])):
                 self._changed = True
 
     @staticmethod
@@ -1372,6 +1375,8 @@ class Hwp5Adapter:
             return build_hwp5(self, it, level)
         if it.get("kind") in secs.SECTION_KINDS:
             return secs.hwp5_build(self, it, level)
+        if it.get("kind") in marks.MARK_KINDS:
+            return marks.build_hwp5(self, it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     # -- pictures --
@@ -1601,7 +1606,8 @@ class Hwp5Adapter:
                 raw, obj = self._build_control(it, level + 1)
                 toks.append(_Tok(struct.unpack_from("<H", raw)[0], "", raw))
                 pos += len(raw) // 2
-                ctrl_nodes.append(obj)
+                if obj is not None:  # a field end is an inline control with no record
+                    ctrl_nodes.append(obj)
             else:
                 raw = self.raw.get(it["c"])
                 obj = self.reg.get(it["c"])

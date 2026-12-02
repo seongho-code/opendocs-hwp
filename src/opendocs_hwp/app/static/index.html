@@ -169,6 +169,22 @@
     <button id="sb-props" title="개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)"><svg viewBox="0 0 20 20"><path d="M4 3h9l3 3v11H4z M7 9h6 M7 12h6" /></svg><span>개체 속성</span></button>
   </div>
 </nav>
+<!-- marks: hyperlinks, bookmarks, click-here fields, hidden comments, special characters, dates (js/marks.js) -->
+<nav class="toolbar insertbar" aria-label="넣기 도구 모음">
+  <div class="group">
+    <button id="in-link" title="하이퍼링크 (Ctrl+K, H)"><svg viewBox="0 0 20 20"><path d="M8 12l4-4 M7 9L5 11a3 3 0 004 4l2-2 M13 11l2-2a3 3 0 00-4-4L9 7" /></svg><span>하이퍼링크</span></button>
+    <button id="in-bookmark" title="책갈피 (Ctrl+K, B)"><svg viewBox="0 0 20 20"><path d="M5 2h10v16l-5-4-5 4z" /></svg><span>책갈피</span></button>
+    <button id="in-click" title="누름틀 만들기/고치기 (Ctrl+K, E)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z M6 10h6 M13 8l3 3-3 1" /></svg><span>누름틀</span></button>
+    <button id="in-comment" title="숨은 설명 (Ctrl+N, H)"><svg viewBox="0 0 20 20"><path d="M3 4h14v9H9l-4 3v-3H3z M6 7h8 M6 10h5" /></svg><span>숨은 설명</span></button>
+  </div>
+  <div class="group">
+    <button id="in-charmap" title="문자표 (Ctrl+F10)"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M3 8h14 M3 13h14 M8 3v14 M13 3v14" /></svg><span>문자표</span></button>
+    <button id="in-date" title="날짜/시간 넣기 (Ctrl+K, D)"><svg viewBox="0 0 20 20"><path d="M3 5h14v12H3z M3 9h14 M7 3v4 M13 3v4" /></svg><span>날짜/시간</span></button>
+  </div>
+  <div class="group">
+    <button id="in-marks" aria-pressed="false" title="조판 부호 (책갈피·숨은 설명·하이퍼링크·누름틀 표시)"><svg viewBox="0 0 20 20"><path d="M4 4h12 M10 4v13 M7 4v13" /></svg><span>조판 부호</span></button>
+  </div>
+</nav>
 <main id="workspace" tabindex="-1"></main>
 <footer class="statusbar">
   <span id="st-page"></span>
