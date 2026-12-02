@@ -246,7 +246,7 @@ export class Editor {
       byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
     }
     this.pageEls.forEach((el, i) => {
-      const html = byPage.get(i) || '';
+      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + (byPage.get(i) || '');
       const overlay = el.lastElementChild;
       if (overlay.dataset.html !== html) {
         overlay.innerHTML = html;
@@ -268,8 +268,8 @@ export class Editor {
     overlay.dataset.html = '';
   }
 
-  selectionRects() {
-    const [s, e] = M.orderedSel(this.sel);
+  selectionRects(sel = this.sel) {
+    const [s, e] = M.orderedSel(sel);
     const { byPara, cells } = indexLines(this.layout);
     const out = [];
     const ctrls = new Set();

@@ -14,9 +14,10 @@ import copy
 
 from ..hwpx import namespaces as ns
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
-from ..hwpx.header import Font
+from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_unique_keys, merged_items, new_shapes, shallow,
+    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_unique_keys, merged_items, new_definitions,
+    new_shapes, shallow,
 )
 
 HP = "{%s}" % ns.HP
@@ -546,6 +547,7 @@ class HwpxAdapter:
         sections = self.file.sections
         if len(model["sections"]) != len(sections):
             raise EditError("sections cannot be added or removed yet")
+        self._add_definitions(model)
         self._add_shapes(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
@@ -554,6 +556,40 @@ class HwpxAdapter:
             if self._apply_container(section.root, sec["paragraphs"]):
                 self.file.package.mark_dirty(section.name)
                 self.file._sections_changed = True
+
+    # -- new bullets and numberings --
+
+    def _add_definitions(self, model: dict) -> None:
+        header = self.file._header()
+        ref = header.ref_list
+        ids = {}
+        for kind, tag, child in (("numbering", "numberings", "numbering"), ("bullet", "bullets", "bullet")):
+            container = ref.find(HH + tag)
+            items = container.findall(HH + child) if container is not None else []
+            have = {_int(el.get("id")) for el in items}
+            added = new_definitions(model.get(tag), max(have, default=0), kind)
+            if added and container is None:
+                container = ET.Element(HH + tag, {"itemCnt": "0"})
+                # refList order: ... tabProperties, numberings, bullets, paraProperties ...
+                later = ("bullets", "paraProperties") if tag == "numberings" else ("paraProperties",)
+                index = next((i for i, c in enumerate(ref) if c.tag in {HH + t for t in later}), len(ref))
+                ref.insert(index, container)
+            for d in added:
+                if kind == "bullet":
+                    el = Bullet(char=d["char"]).to_element(d["id"])
+                else:
+                    heads = tuple(ParaHead(h["level"], h["numFormat"], h["format"] or None, start=h["start"],
+                                           align=h["align"], text_offset_type="PERCENT" if h["textOffsetPercent"] else "HWPUNIT",
+                                           text_offset=h["textOffset"], checkable=h["numFormat"].startswith("CIRCLED"))
+                                  for h in d["levels"])
+                    el = Numbering(start=d["start"], heads=heads).to_element(d["id"])
+                container.append(_to_et(el))
+                have.add(d["id"])
+            if added:
+                container.set("itemCnt", str(len(container.findall(HH + child))))
+                header._dirty()
+            ids[kind] = have
+        self._ref_ids = ids
 
     # -- new character / paragraph shapes --
 
@@ -564,6 +600,8 @@ class HwpxAdapter:
             by_id = {_int(el.get("id")): el for el in container.findall(HH + child)}
             count = max(by_id) + 1 if by_id else 0
             added = new_shapes(model.get("charShapes" if kind == "char" else "paraShapes"), count, kind)
+            if kind == "para":
+                check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
             for new_id, base, changes in added:
                 # ids missing from the document were shown as the first shape (see char_shapes)
                 el = copy.deepcopy(by_id.get(base, next(iter(by_id.values()))))
@@ -661,6 +699,17 @@ class HwpxAdapter:
                 align = ET.Element(HH + "align", {"horizontal": "JUSTIFY", "vertical": "BASELINE"})
                 el.insert(0, align)
             align.set("horizontal", changes["align"])
+        if "heading" in changes:
+            h = changes["heading"]
+            headings = list(el.iter(HH + "heading"))
+            if not headings:
+                at = 1 if el.find(HH + "align") is not None else 0
+                el.insert(at, ET.Element(HH + "heading", {"type": "NONE", "idRef": "0", "level": "0"}))
+                headings = [el.find(HH + "heading")]
+            for heading in headings:
+                heading.set("type", h["type"])
+                heading.set("idRef", str(h["id"]))
+                heading.set("level", str(h["level"]))
         names = {"left": "left", "right": "right", "indent": "intent", "before": "prev", "after": "next"}
         for margin in el.iter(HH + "margin"):
             factor = 1 if id(margin) in cases else 2

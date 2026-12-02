@@ -27,6 +27,11 @@
   <div class="group">
     <button id="btn-pagebreak" title="쪽 나누기 (⌘Enter / Ctrl+Enter)"><svg viewBox="0 0 20 20"><path d="M4 2v5h12V2 M4 18v-5h12v5 M2 10h3 M7 10h2 M11 10h2 M15 10h3" /></svg><span>쪽 나누기</span></button>
   </div>
+  <div class="group">
+    <button id="btn-find" title="찾기 (⌘F / Ctrl+F)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5" /><path d="M12.5 12.5L17 17" /></svg><span>찾기</span></button>
+    <button id="btn-replace" title="바꾸기 (⌘H / Ctrl+H)"><svg viewBox="0 0 20 20"><path d="M3 7h11l-3-3 M17 13H6l3 3" /></svg><span>바꾸기</span></button>
+    <button id="btn-print" title="인쇄 (⌘P / Ctrl+P)"><svg viewBox="0 0 20 20"><path d="M6 8V3h8v5 M6 14H3V8h14v6h-3 M6 11h8v6H6z" /></svg><span>인쇄</span></button>
+  </div>
   <div class="group right">
     <label class="zoom">배율
       <select id="zoom">
@@ -68,6 +73,18 @@
     <button id="fmt-center" class="fmt" data-align="CENTER" aria-pressed="false" title="가운데 정렬 (⇧⌘C / Ctrl+Shift+C)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M5.5 8h9 M3 12h14 M5.5 16h9" /></svg></button>
     <button id="fmt-right" class="fmt" data-align="RIGHT" aria-pressed="false" title="오른쪽 정렬 (⇧⌘R / Ctrl+Shift+R)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M8 8h9 M3 12h14 M8 16h9" /></svg></button>
     <button id="fmt-distribute" class="fmt" data-align="DISTRIBUTE" aria-pressed="false" title="배분 정렬 (⇧⌘T / Ctrl+Shift+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h14 M3 12h14 M3 16h2 M9 16h2 M15 16h2" /></svg></button>
+  </div>
+  <div class="group">
+    <button id="fmt-bullet" class="fmt" aria-pressed="false" title="글머리표"><svg viewBox="0 0 20 20"><circle cx="4" cy="5" r="1.2" /><circle cx="4" cy="10" r="1.2" /><circle cx="4" cy="15" r="1.2" /><path d="M8 5h9 M8 10h9 M8 15h9" /></svg></button>
+    <button id="fmt-bullet-menu" class="fmt narrow" title="글머리표 모양">▾</button>
+    <button id="fmt-number" class="fmt" aria-pressed="false" title="문단 번호"><svg viewBox="0 0 20 20"><path d="M3 3.5h2v4 M3 7.5h3 M3 11.5h3l-3 4h3 M8 5h9 M8 10h9 M8 15h9" /></svg></button>
+    <button id="fmt-number-menu" class="fmt narrow" title="문단 번호 모양">▾</button>
+    <button id="fmt-level-down" class="fmt" title="한 수준 감소 (⌘NumPad− / Ctrl+NumPad−)"><svg viewBox="0 0 20 20"><path d="M7 6L3 10l4 4 M3 10h5 M11 5h6 M11 10h6 M11 15h6" /></svg></button>
+    <button id="fmt-level-up" class="fmt" title="한 수준 증가 (⌘NumPad+ / Ctrl+NumPad+)"><svg viewBox="0 0 20 20"><path d="M3 6l4 4-4 4 M8 10H3 M11 5h6 M11 10h6 M11 15h6" /></svg></button>
+  </div>
+  <div class="group">
+    <button id="fmt-chardlg" class="fmt" title="글자 모양 (Alt+L)"><span class="glyph">가…</span></button>
+    <button id="fmt-paradlg" class="fmt" title="문단 모양 (Alt+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M9 8h8 M9 12h8 M3 16h14 M3 7l3 2-3 2z" /></svg></button>
   </div>
   <div class="group">
     <label class="inline-label" title="줄 간격">줄 간격

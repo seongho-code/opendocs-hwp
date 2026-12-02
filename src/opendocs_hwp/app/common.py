@@ -140,7 +140,7 @@ def check_unique_keys(model: dict) -> None:
 UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
 CHAR_EDITABLE = ("faces", "size", "bold", "italic", "underline", "underlineColor", "strike", "strikeColor",
                  "color", "shade", "sup", "sub", "ratio", "spacing")
-PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue")
+PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue", "heading")
 
 
 def _is_color(value: Any) -> bool:
@@ -168,7 +168,14 @@ _CHAR_CHECKS = {
     "shade": lambda v: v is None or _is_color(v),
     "ratio": lambda v: _per_lang(v, 50, 200), "spacing": lambda v: _per_lang(v, -50, 50),
 }
+def _is_heading(v: Any) -> bool:
+    return (isinstance(v, dict) and set(v) == {"type", "id", "level"} and v["type"] in HEADINGS
+            and _int_in(v["id"], 0, 65535) and _int_in(v["level"], 0, 9)
+            and (v["type"] in ("NONE", "OUTLINE") or v["level"] <= 6))
+
+
 _PARA_CHECKS = {
+    "heading": _is_heading,
     "align": lambda v: v in ALIGNS,
     "left": lambda v: _int_in(v, -1000000, 1000000), "right": lambda v: _int_in(v, -1000000, 1000000),
     "indent": lambda v: _int_in(v, -1000000, 1000000),
@@ -205,6 +212,77 @@ def new_shapes(entries: Any, count: int, kind: str) -> list[tuple[int, int, dict
             changes["lineValue"] = e.get("lineValue", old.get("lineValue"))
         out.append((i, base, changes))
     return out
+
+
+# -- bullets and numberings made in the editor --------------------------------
+#
+# Like shapes, definitions only grow: the client adds ``bullets[id]`` /
+# ``numberings[id]`` (ids continue the document's own, 1-based) and a paragraph
+# shape's ``heading`` points at them. Saving appends every id past the
+# document's highest as a full definition:
+#   bullet    {"id", "char"}
+#   numbering {"id", "start", "levels": [{"level", "start", "align", "numFormat",
+#              "format" ("^1." style), "textOffset", "textOffsetPercent", "charShape": None}]}
+
+_ALIGN3 = ("LEFT", "CENTER", "RIGHT")
+
+
+def _check_level(h: Any, k: int) -> dict:
+    ok = (isinstance(h, dict) and h.get("level") == k + 1 and _int_in(h.get("start"), 0, 65535)
+          and h.get("align") in _ALIGN3 and h.get("numFormat") in NUM_FORMATS
+          and isinstance(h.get("format"), str) and len(h["format"]) <= 40
+          and _int_in(h.get("textOffset"), 0, 1000) and isinstance(h.get("textOffsetPercent"), bool)
+          and h.get("charShape") is None)
+    if not ok:
+        raise EditError(f"bad numbering level {k + 1}: {h!r}")
+    return h
+
+
+def new_definitions(entries: Any, top: int, kind: str) -> list[dict]:
+    """The numberings/bullets (``kind``: "numbering" or "bullet") the editor
+    added with ids above ``top``, in order and checked. ``entries`` is the
+    model's id → definition dict (JSON turns the ids into strings)."""
+    if entries is None:
+        return []
+    if not isinstance(entries, dict):
+        raise EditError(f"bad {kind} table")
+    by_id = {}
+    for k, e in entries.items():
+        if not str(k).isdigit():
+            raise EditError(f"bad {kind} id {k!r}")
+        by_id[int(k)] = e
+    out = []
+    for i in sorted(by_id):
+        if i <= top:
+            continue
+        e = by_id[i]
+        if i != top + len(out) + 1:
+            raise EditError(f"new {kind} ids must continue the document's ({top + len(out) + 1}, not {i})")
+        if not isinstance(e, dict):
+            raise EditError(f"bad {kind} {i}")
+        if kind == "bullet":
+            ch = e.get("char")
+            if not (isinstance(ch, str) and len(ch) == 1 and 0x20 <= ord(ch) <= 0xFFFF):
+                raise EditError(f"bad bullet character {ch!r}")
+            out.append({"id": i, "char": ch})
+        else:
+            levels = e.get("levels")
+            if not (isinstance(levels, list) and 1 <= len(levels) <= 10 and _int_in(e.get("start"), 0, 65535)):
+                raise EditError(f"bad numbering {i}")
+            out.append({"id": i, "start": e["start"], "levels": [_check_level(h, k) for k, h in enumerate(levels)]})
+    return out
+
+
+def check_heading_refs(added: list[tuple[int, int, dict]], numberings: set[int], bullets: set[int]) -> None:
+    """New paragraph shapes may only point at numberings/bullets that exist (ids in the given sets)."""
+    for _id, _base, changes in added:
+        h = changes.get("heading")
+        if not h:
+            continue
+        if h["type"] == "NUMBER" and h["id"] not in numberings:
+            raise EditError(f"paragraph shape points at numbering {h['id']}, which does not exist")
+        if h["type"] == "BULLET" and h["id"] not in bullets:
+            raise EditError(f"paragraph shape points at bullet {h['id']}, which does not exist")
 
 
 def snapshot(value: Any) -> Any:

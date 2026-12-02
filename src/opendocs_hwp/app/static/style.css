@@ -222,3 +222,45 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 dialog .buttons button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
 dialog .buttons button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .formatbar i.glyph { display: inline-block; transform: skewX(-12deg); font-style: normal; }
+
+/* -- stage 4: lists, format dialogs, find bar, print -- */
+[hidden] { display: none !important; }
+.formatbar button.fmt.narrow { min-width: 14px; padding: 2px 1px; font-size: 10px; }
+.menu {
+  position: fixed; z-index: 20; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); max-width: 260px;
+}
+.menu .chars { display: grid; grid-template-columns: repeat(6, 34px); gap: 2px; }
+.menu button, .menu .chars button {
+  font: inherit; border: 1px solid transparent; background: transparent; border-radius: 5px; cursor: pointer; padding: 4px 6px; text-align: left;
+}
+.menu .chars button { text-align: center; height: 32px; font-size: 16px; }
+.menu button:hover { background: #eef2fb; border-color: #dbe3f5; }
+.menu button[aria-pressed="true"] { background: #dbe6fd; border-color: #b9cdf6; }
+.menu .list { display: flex; flex-direction: column; min-width: 190px; }
+dialog.fmt-dialog { width: min(440px, calc(100vw - 32px)); }
+dialog.fmt-dialog .grid { display: grid; gap: 8px; }
+dialog.fmt-dialog .row { display: grid; grid-template-columns: 120px 1fr auto; align-items: center; gap: 8px; }
+dialog.fmt-dialog .row .lbl { color: var(--muted); }
+dialog.fmt-dialog input:not([type="checkbox"]):not([type="color"]), dialog.fmt-dialog select {
+  font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; min-width: 0;
+}
+dialog.fmt-dialog input[type="color"] { width: 44px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 5px; }
+dialog.fmt-dialog .inline { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; white-space: nowrap; }
+dialog.fmt-dialog .preview { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; min-height: 52px; background: #fff; }
+dialog.fmt-dialog .buttons { margin-top: 10px; }
+#findbar {
+  position: fixed; right: 28px; top: 120px; z-index: 12; width: 340px; padding: 8px; background: #fff;
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  display: flex; flex-direction: column; gap: 6px;
+}
+#findbar .row { display: flex; align-items: center; gap: 4px; }
+#findbar input[type="text"], #findbar input:not([type]) { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; }
+#findbar input.none { border-color: #d92d20; background: #fef3f2; }
+#findbar button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 5px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
+#findbar button:hover { background: #eef2fb; }
+#findbar .count { color: var(--muted); font-size: 12px; min-width: 44px; text-align: right; }
+#findbar .opts { color: var(--muted); gap: 12px; font-size: 12px; }
+#findbar .opts label { display: inline-flex; align-items: center; gap: 3px; }
+.page svg.overlay rect.find { fill: rgba(250, 204, 21, 0.45); }
+dialog.fmt-dialog .checks { display: flex; flex-wrap: wrap; grid-column: 2 / 4; }

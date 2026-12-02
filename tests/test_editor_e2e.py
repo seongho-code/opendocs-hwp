@@ -123,7 +123,7 @@ def test_typing_ime_undo_and_save_hwpx(server, chrome, tmp_path):
     page = Page(chrome, server, path)
     assert page.texts()[:2] == ["첫 문단", "둘째 문단"]
     assert chrome.js("document.querySelectorAll('.page').length") == 1
-    assert "첫" in chrome.js("document.querySelector('.page svg.content').textContent")
+    chrome.wait("document.querySelector('.page svg.content').textContent.includes('첫')")  # pages paint lazily
 
     page.click(*page.line_point("s0", 0))
     page.key("End")
