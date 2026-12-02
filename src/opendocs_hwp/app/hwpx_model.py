@@ -18,7 +18,7 @@ from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_table, check_unique_keys, field_change,
+    BORDER_TYPES, LANGS, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys, field_change,
     field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells,
     table_struct,
 )
@@ -27,6 +27,7 @@ from . import objects as OBJ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import sections as secs
+from . import styles
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -280,6 +281,9 @@ class HwpxAdapter:
                 "pageBreakBefore": brk is not None and brk.get("pageBreakBefore") == "1",
                 "tabDef": _int(pp.get("tabPrIDRef")),
                 "borderFill": _int(border.get("borderFillIDRef")) if border is not None else 0,
+                "borderOffset": [_int(border.get(k)) if border is not None else 0
+                                 for k in ("offsetLeft", "offsetRight", "offsetTop", "offsetBottom")],
+                "borderConnect": border is not None and border.get("connect") == "1",
             }
         if not shapes:
             return []
@@ -685,6 +689,7 @@ class HwpxAdapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
         secs.check_model(model, self.page_base)
@@ -694,12 +699,15 @@ class HwpxAdapter:
         keys = secs.assign_keys(self, len(sections))
         plan = secs.plan_sections(keys, model["sections"])
         self._add_definitions(model)
-        self._add_shapes(model)
         self._add_border_fills(model)
+        self._add_shapes(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
-        self.style_ids = {_int(st.get("id")) for st in self._ref("styles")}
         self.border_ids = {_int(bf.get("id")) for bf in self._ref("borderFills")}
+        style_plan = styles.plan_styles(model, self.styles(), self.para_ids, self.char_ids)
+        if style_plan is not None:
+            styles.hwpx_apply_styles(self, style_plan)
+        self.style_ids = {_int(st.get("id")) for st in self._ref("styles")} - (style_plan.deleted if style_plan else set())
         # sections made in the editor become new parts (after the section before them)
         final: list[Section] = []
         new_keys: list[str] = []
@@ -722,6 +730,11 @@ class HwpxAdapter:
                     self.file._sections_changed = True
                 if "page" in sec and secs.hwpx_write_page(section.root, sec["page"]):
                     self.file.package.mark_dirty(section.name)
+                if "pageBorder" in sec and styles.hwpx_write_page_borders(
+                        secs.hwpx_sec_pr(section.root), sec["pageBorder"], self.border_ids):
+                    self.file.package.mark_dirty(section.name)
+            if style_plan is not None:
+                self._finish_styles(style_plan, final)
         except Exception:
             for name in added:  # no half-made sections stay behind
                 secs.hwpx_drop_section(self, name)
@@ -729,6 +742,30 @@ class HwpxAdapter:
         if added:
             self.file._sections_changed = True
         self.sec_keys = new_keys
+
+    def _finish_styles(self, plan, final: list) -> None:
+        """Remove deleted styles and renumber (the paragraphs of every part, also unchanged ones)."""
+        if plan.deleted:
+            self.style_map = dict(plan.map)
+        if not plan.deleted & set(range(plan.count_old)) and not plan.renumbers:
+            styles.hwpx_set_count(self)
+            return
+        pkg = self.file.package
+        names = [s.name for s in final]
+        for name in pkg.names():
+            if (name.startswith("Contents/") and name.endswith(".xml") and name != "Contents/header.xml"
+                    and name not in names):
+                names.append(name)
+        roots = []
+        for name in names:
+            before = ET.tostring(pkg.xml(name).root)
+            roots.append(pkg.xml(name).root)
+            styles.hwpx_renumber_part(pkg.xml(name).root, plan)
+            if ET.tostring(pkg.xml(name).root) != before:
+                pkg.mark_dirty(name)
+                if name in [s.name for s in final]:
+                    self.file._sections_changed = True
+        styles.hwpx_renumber(self, plan)
 
     # -- new bullets and numberings --
 
@@ -775,6 +812,7 @@ class HwpxAdapter:
             added = new_shapes(model.get("charShapes" if kind == "char" else "paraShapes"), count, kind)
             if kind == "para":
                 check_heading_refs(added, self._ref_ids["numbering"], self._ref_ids["bullet"])
+            check_border_refs(added, {_int(b.get("id")) for b in header._container("borderFills")}, kind)
             for new_id, base, changes in added:
                 # ids missing from the document were shown as the first shape (see char_shapes)
                 el = copy.deepcopy(by_id.get(base, next(iter(by_id.values()))))
@@ -861,6 +899,8 @@ class HwpxAdapter:
                 el.set("textColor", value.upper())
             elif key == "shade":
                 el.set("shadeColor", value.upper() if value else "none")
+            elif key == "borderFill":
+                el.set("borderFillIDRef", str(value))
             elif key in ("bold", "italic"):
                 flag(key, value)
             elif key == "sup":
@@ -911,6 +951,19 @@ class HwpxAdapter:
                 heading.set("type", h["type"])
                 heading.set("idRef", str(h["id"]))
                 heading.set("level", str(h["level"]))
+        if {"borderFill", "borderOffset", "borderConnect"} & set(changes):
+            border = el.find(HH + "border")
+            if border is None:
+                border = ET.SubElement(el, HH + "border", {"borderFillIDRef": "2", "offsetLeft": "0", "offsetRight": "0",
+                                                           "offsetTop": "0", "offsetBottom": "0", "connect": "0",
+                                                           "ignoreMargin": "0"})
+            if "borderFill" in changes:
+                border.set("borderFillIDRef", str(changes["borderFill"]))
+            if "borderOffset" in changes:
+                for attr, v in zip(("offsetLeft", "offsetRight", "offsetTop", "offsetBottom"), changes["borderOffset"]):
+                    border.set(attr, str(v))
+            if "borderConnect" in changes:
+                border.set("connect", "1" if changes["borderConnect"] else "0")
         names = {"left": "left", "right": "right", "indent": "intent", "before": "prev", "after": "next"}
         for margin in el.iter(HH + "margin"):
             factor = 1 if id(margin) in cases else 2

@@ -336,3 +336,57 @@ SQUARE/TIGHT/THROUGH는 사각형으로 보고 줄이 그 사각형을 피해 �
 * [관찰] HWPX 도형은 `hp:sz` 다음 `hp:pos` 등 한글 순서를 지켜야 한다(`hwpx_element`가 그 순서로 만든다). 일부 샘플은 `curSz`가 0.
 * [스펙] 한글 기본 채움은 흰색, 선 굵기 0.12mm(33 단위), 검정.
 * 한계: 그라데이션/그림 채움은 편집하지 못한다. 도형은 본문 목록에만 만든다.
+
+## 스타일(F6)과 테두리/배경
+
+`src/opendocs_hwp/app/styles.py`(서버), `static/js/styles.js`·`borders.js`·`parabox.js`·`dlgkit.js`(편집기). [스펙] = 공개 스펙, [관찰] = 샘플/한글 동작, [추정] = 확인하지 못한 가정.
+
+### 모델과 규약
+
+* `doc.styles` = `[{id, name, engName, type PARA|CHAR, next, paraShape, charShape, deleted?}]`, `id == 인덱스`. 지운 스타일은 클라이언트 목록에 `deleted:true`로 남는다.
+* 저장 시 서버가 HWPX `hh:styles`(itemCnt)와 HWP5 DocInfo STYLE 레코드(ID_MAPPINGS 14번 칸)를 덧붙이거나 고친다. 건드리지 않은 스타일은 바이트가 그대로다.
+* 이름은 비어 있지 않고 중복 없이 60자 이하, 스타일은 최대 250개(HWP5 스타일 번호가 1바이트). 0번은 지울 수 없다. 잘못된 값은 400.
+* 스타일 편집은 문단/글자 모양을 새로 덧붙인다(기존 모양은 그대로).
+* 저장 계획은 멱등이다: 적용 시점에 문서에서 옛 값을 다시 읽으므로 저장이 실패해도 상태가 어긋나지 않는다.
+
+### 스타일을 고치면 문단이 따라가는가
+
+문단 스타일의 모양을 고치면 그 스타일을 쓰는 문단이 따라간다. 단 직접 서식을 준 부분은 건드리지 않는다:
+문단은 `ps`가 옛 스타일의 문단 모양과 같을 때, 런은 `cs`가 옛 글자 모양과 같을 때만 새 모양으로 바뀐다.
+글자 스타일은 런마다 저장되지 않으므로(문단 스타일의 글자 모양만 쓰임) 고치면 표만 바뀐다.
+
+### 스타일 삭제
+
+지우려면 대체 스타일을 골라야 한다. 저장 때 서버가 스타일을 제거하고 모든 문단(본문, 표 셀, 머리말 등)의 `styleIDRef`(HWPX) 또는
+PARA_HEADER의 스타일 바이트(HWP5, 오프셋 10)를 다시 매기고 `next`도 맞춘다. 응답에 `styleMap`(옛 id → 새 id)이 오면
+편집기는 문서를 다시 읽는다(되돌리기 기록이 지워진다).
+
+### 문단 테두리/배경
+
+* 문단 모양 필드: `borderFill`, `borderOffset [좌,우,위,아래]`(HWPUNIT), `borderConnect`.
+* [스펙] HWP5 PARA_SHAPE: 테두리/배경 ID u16 오프셋 32, 간격 4×i16 오프셋 34..42, 연결 = attr1 bit 28. HWPX `hh:border borderFillIDRef offsetLeft/Right/Top/Bottom connect`.
+* 연결이 켜져 있고 설정이 같은 이웃 문단은 하나의 상자로 합친다. 상자는 쪽마다 그리므로 쪽을 넘으면 쪽 경계에서 끊겼다 이어진다.
+* [추정] 상자는 본문 폭에서 간격만큼 바깥으로 넓어지고, 새로 배치하는 문단은 위/아래 간격을 앞뒤 여백에 더한다(저장된 줄 배치는 그대로).
+
+### 글자 테두리/음영
+
+글자 모양 `borderFill`(HWP5 CHAR_SHAPE 오프셋 68, HWPX `charPr@borderFillIDRef`)과 `shade`. 같은 모양이 이어진 글자를 하나의 상자로 그린다.
+
+### 쪽 테두리/배경
+
+* `sections[k].pageBorder = {BOTH|EVEN|ODD: {borderFill, textBorder PAPER|CONTENT, headerInside, footerInside, fillArea PAPER|PAGE|BORDER, offset[4]}}`.
+* [스펙] HWP5 PAGE_BORDER_FILL 3개(양쪽, 짝수, 홀수 순)가 `secd` 아래에 온다. attr bit0 종이 기준, bit1 머리말 포함, bit2 꼬리말 포함, bit3-4 채움 영역. HWPX는 `hp:pageBorderFill`.
+* 대화상자에서 "양쪽"은 세 항목을 모두 쓰고, 홀수/짝수는 해당 항목만 쓴다. 조판은 홀수/짝수 항목이 보이면 그것을, 아니면 양쪽을 쓴다.
+* [추정] "첫 쪽 포함 여부"는 파일 형식에 없다. 구역 첫 문단 앞에 `pageHiding {border, fill}`을 넣어 구현한다. 기존 감추기를 존중한다.
+
+### 시험
+
+`tests/test_editor_styles.py`(서버: 바이트 동일, 추가, 편집, 삭제와 재번호, 거절 값, 문단/글자/쪽 테두리, 두 형식),
+`tests/test_editor_styles_e2e.py`(Chrome: 스타일/문단 테두리/글자 테두리/쪽 테두리 대화상자).
+
+### 한계
+
+* 그라데이션/그림 채움, 대각선은 편집하지 못한다(있으면 보존).
+* HWP5 문서에 PAGE_BORDER_FILL이 없으면 항목 세 개를 모두 새로 쓴다.
+* 글자 스타일은 런 단위로 저장되지 않는다. 스타일 삭제는 되돌리기 기록을 지운다.
+* 문단 상자 geometry와 첫 쪽 제외는 [추정]이라 한글에서의 모양이 조금 다를 수 있다.
