@@ -9,13 +9,18 @@ subtrees, and every other record is written back as it was.
 from __future__ import annotations
 
 import difflib
+import secrets
 import struct
 from typing import Iterable
 
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars
+from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
+from ..hwpx.editor import _to_et
+from ..hwpx.picture import PictureNode
+from ..hwpx.section import WriteContext
 from .hwpx_model import mat_mul, table_shell
+from .pictures import UploadStore, check_new_picture, check_resize
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
@@ -439,6 +444,9 @@ class Hwp5Adapter:
         self.baseline: dict[str, dict] = {}
         self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
         self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
+        self.pic_base: dict[str, tuple[int, int]] = {}  # picture control key → (width, height) at export
+        self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
+        self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
         names.sort(key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
         self.streams = names
@@ -451,6 +459,7 @@ class Hwp5Adapter:
         self.info = info
         self.baseline = {}
         self.table_base = {}
+        self.pic_base = {}
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -584,6 +593,7 @@ class Hwp5Adapter:
             if pic is not None and len(pic.rec.data) >= 73:
                 item["kind"] = "picture"
                 item["src"] = str(struct.unpack_from("<H", pic.rec.data, 71)[0])
+                self.pic_base[key] = (item["width"], item["height"])
             else:
                 item["kind"] = "shape"
                 lists: list[dict] = []
@@ -780,6 +790,9 @@ class Hwp5Adapter:
     # -- binaries --
 
     def binary(self, key: str) -> tuple[bytes, str]:
+        up = self.uploads.get(key)
+        if up is not None:
+            return up.data, up.media_type
         info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
         try:
             bin_id = int(key)
@@ -1063,7 +1076,7 @@ class Hwp5Adapter:
             elif shallow(pj) != self.baseline.get(pj["key"]) or node.rec.level != level:
                 self._rebuild(node, pj, level, template)
             self._apply_fields(pj)
-            self._apply_nested(pj)
+            self._apply_nested(pj, node)
             self._set_last(node, k == len(paragraphs) - 1)
             out.append(node)
         return out
@@ -1096,13 +1109,15 @@ class Hwp5Adapter:
             node.rec.data = struct.pack("<I", want) + node.rec.data[4:]
             self._changed = True
 
-    def _apply_nested(self, pj: dict) -> None:
+    def _apply_nested(self, pj: dict, para: Node | None = None) -> None:
         for it in pj["items"]:
             if "c" not in it:
                 continue  # a new control was built (with its lists) by _rebuild
             ctrl = self.reg.get(it["c"])
             if not isinstance(ctrl, Node):
                 continue
+            if it.get("kind") == "picture" and it["c"] in self.pic_base and self._resize_picture(ctrl, it) and para:
+                self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             for lst in it.get("lists", ()):
@@ -1228,7 +1243,85 @@ class Hwp5Adapter:
         """The 8 WCHARs and the record tree (at ``level``) for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it, level)
+        if it.get("kind") == "picture":
+            return self._build_picture(it, level)
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
+
+    # -- pictures --
+
+    def _add_binary(self, up) -> int:
+        """Store an uploaded image as a BinData item (stream, BIN_DATA record, ID_MAPPINGS count); its 1-based index."""
+        if up.id in self.upload_bins:
+            return self.upload_bins[up.id]
+        recs = self.file.docinfo
+        where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BIN_DATA]
+        used = {struct.unpack_from("<H", recs[i].data, 2)[0] for i in where
+                if len(recs[i].data) >= 4 and struct.unpack_from("<H", recs[i].data)[0] & 0xF != 0}
+        index = len(where) + 1
+        storage = index
+        while storage in used or any(f"BinData/BIN{storage:04X}.{e}" in self.file.cfb for e in ("png", "jpg", "gif", "bmp")):
+            storage += 1
+        if storage > 0xFFFF:
+            raise EditError("too many embedded images")
+        mapping = next((i for i, r in enumerate(recs) if r.tag == R.TAG_ID_MAPPINGS), None)
+        if mapping is None:
+            raise EditError("this document has no ID_MAPPINGS record")
+        # EMBEDDING (type 1), default compression (follows the file), storage id, extension; as the writer does.
+        rec = R.Record(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0001, storage) + _wstr_out(up.format))
+        recs.insert(where[-1] + 1 if where else mapping + 1, rec)
+        self._bump_mapping(0)
+        data = R.compress(up.data) if self.file.header.compressed else up.data
+        self.file.cfb.write(f"BinData/BIN{storage:04X}.{up.format}", data)
+        self.file.mark_dirty("DocInfo")
+        self.upload_bins[up.id] = index
+        return index
+
+    def _build_picture(self, it: dict, level: int) -> tuple[bytes, Node]:
+        up, width, height = check_new_picture(it, self.uploads)
+        index = self._add_binary(up)
+        native_w, native_h = up.native
+        # The same element 한글 gets from HWPX; the writer turns it into the gso records (see hwp5/writer.py).
+        ctx = WriteContext()
+        ctx._next_id = 1_000_000_001 + secrets.randbelow(1_000_000_000)  # instance id: only has to be unlikely to clash
+        ctx._next_z = 1000 + len(self.created)
+        pic = _to_et(PictureNode("image", width, height, native_w, native_h).to_element(ctx))
+        records = SectionWriter(None, {"image": index}).picture(pic)
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (width, height)
+        return raw, ctrl
+
+    def _resize_picture(self, ctrl: Node, it: dict) -> bool:
+        """A known picture whose size changed: CTRL_HEADER size, SHAPE_COMPONENT current size, centre and scale matrix."""
+        width, height = check_resize(it)
+        old_w, old_h = self.pic_base[it["c"]]
+        if (width, height) == (old_w, old_h):
+            return False
+        comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        if len(ctrl.rec.data) < 24 or comp is None:
+            raise EditError(f"{it['c']} is not a picture")
+        ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
+        kw, kh = (width / old_w, height / old_h) if old_w and old_h else (1.0, 1.0)
+        d = bytearray(comp.rec.data)
+        # a top-level object repeats its control id (8 bytes), a child of a group has it once
+        base = 0 if bytes(d[:4]) == bytes(d[4:8]) else -4
+        if len(d) >= 148 + base:
+            # the current size (before rotation) and the scale matrix follow by the same factors as the object
+            cw, ch = struct.unpack_from("<II", d, 28 + base)
+            cw, ch = (round(cw * kw), round(ch * kh)) if cw and ch else (width, height)
+            struct.pack_into("<II", d, 28 + base, cw, ch)
+            struct.pack_into("<i", d, 42 + base, cw // 2)
+            struct.pack_into("<i", d, 46 + base, ch // 2)
+            for at, k in ((100, kw), (132, kh)):
+                (value,) = struct.unpack_from("<d", d, at + base)
+                struct.pack_into("<d", d, at + base, value * k)
+            comp.rec.data = bytes(d)
+        self.pic_base[it["c"]] = (width, height)
+        self._changed = True
+        return True
 
     def _build_table(self, it: dict, level: int) -> tuple[bytes, Node]:
         check_table(it)

@@ -175,6 +175,33 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
   모자라면 표 전체에 줄·칸을 더하고 다른 셀은 걸쳐 넓어짐), 셀 배경색, 테두리 모두/없음. 단축키: Ctrl/⌘+Enter(표 안에서 아래 줄 추가,
   표 밖에서는 쪽 나누기), Alt+Insert(줄/칸 추가 창), Alt+Delete(줄/칸 지우기 창; macOS에서는 블록일 때만).
 
+### 그림
+
+- 올리기: `POST /api/doc/<id>/bin`(토큰 필수, 본문은 PNG/JPEG/GIF/BMP 바이트 그대로, 20 MB까지)가 `{id: "u1", format, width, height}`
+  (픽셀)를 돌려줍니다. 형식은 `Content-Type`이 아니라 바이트 머리로 판단하고(`image_info`), 모르는 형식·빈 본문은 400,
+  `Content-Length`가 20 MB를 넘으면 본문을 읽지 않고 413(연결 닫음). 문서마다 올린 그림 합계는 256 MB까지. 올린 바이트는
+  어댑터(`adapter.uploads`)가 세션이 끝날 때까지 들고 있고 기존 `GET .../bin/<id>`로 그대로 내보내므로 저장 전에도 그릴 수 있습니다
+  (저장한 뒤에도 클라이언트 모델의 `src`는 `u1` 그대로 남아 계속 그려집니다).
+- 새 그림 항목(새 컨트롤 규약): `{tmp, c: "~tmp"(클라이언트만), cs, kind: "picture", src: "u1", inline: true, width, height,
+  zOrder, pos, outMargin}`. 글자처럼 취급(`inline`)만 만들 수 있고 아니면 `EditError`. 크기는 이미지 픽셀 × 75(96 dpi)를 캐럿 줄 폭·
+  쪽 본문 높이의 90%에 맞춰 비율 그대로 줄인 값. 원본 크기(`imgDim`)는 업로드한 이미지의 크기. `created`는 그림의 `tmp`를 키로 돌려줍니다.
+  - HWPX: `file._add_binary`(`BinData/imageN.ext`, `content.hpf` 항목, 같은 바이트는 한 번만)와 `PictureNode`(같은 라이브러리 쓰기 코드)
+    의 `hp:pic`. 새 `hp:pic` 뒤에 한글처럼 빈 `hp:t`를 둡니다.
+  - HWP5: `BIN_DATA` 레코드(EMBEDDING, 압축은 파일을 따름)를 마지막 `BIN_DATA` 뒤에 넣고 `ID_MAPPINGS` 0번 칸을 늘리며,
+    `BinData/BIN%04X.ext` 스트림(파일이 압축이면 압축)을 만들고, 레코드는 같은 `hp:pic` 요소를 `SectionWriter.picture`에
+    넣어 만든 `gso ` CTRL_HEADER / SHAPE_COMPONENT / SHAPE_COMPONENT_PICTURE입니다. 그림의 BinItem 참조값은 `BIN_DATA` 순서(1부터)이고
+    저장소 id도 같게 잡습니다(겹치면 다음 빈 번호). HWPX를 .hwp로 저장하는 길은 매니페스트의 `BinData`를 그대로 옮기므로 그대로 됩니다.
+- 이미 있는 그림 크기 바꾸기: 어댑터가 내보낼 때 `pic_base`(키 → 폭·높이)를 적어 두고, 저장할 때 항목의 폭·높이가 다르면 그 그림의 크기
+  필드만 고칩니다. 한글이 저장한 그림은 `orgSz`(넣을 때 크기) ≠ `curSz`(지금 크기)이고 `scaMatrix`가 그 비율입니다(예: orgSz
+  8460×6748, curSz 6329×7714, 배율 0.748/1.143로 확인). 그래서 `sz`/CTRL_HEADER 크기를 바꾸고, `curSz`와 배율 행렬의 e1·e5(HWP5는
+  SHAPE_COMPONENT의 현재 크기, 회전 중심, 첫 배율 행렬)를 같은 비율로 곱합니다. 회전한 그림은 `sz`(바깥 상자)와 `curSz`(회전 전)가
+  다르므로 값을 똑같이 맞추지 않고 비율로 곱합니다. 문단의 캐시된 줄 배치는 지웁니다(HWPX `linesegarray` 삭제, HWP5는 한 줄 자리표시로 초기화).
+  바뀌지 않은 그림은 바이트까지 그대로입니다.
+- 클라이언트(`js/pictures.js`): 그림 단추와 파일 선택, 붙여넣기(글 없이 이미지 파일만 있을 때), 쪽 위에 끌어놓기. 그림을 고르면 선택
+  영역이 그 항목 하나(`[off, off+1)`)가 되므로 Delete/Backspace·글자 입력·방향키·잘라내기·되돌리기가 일반 글자처럼 동작합니다. 고른 그림은
+  오버레이에 테두리와 네 모서리 손잡이를 그리고, 모서리를 끌면 비율을 지키며(Shift는 자유 비율) 윤곽선으로 미리 보여 주다가 놓을 때
+  한 번에 확정(되돌리기 한 번)합니다. 아직 지원하지 않는 것: 글자처럼 취급 안 함 배치(위치 이동), 변 가운데 손잡이, 자르기, 회전, 캡션 넣기.
+
 ## 누름틀 (click-here 필드)
 
 - 모델: `fieldBegin` 항목 중 `fieldType == "CLICK_HERE"`는 `dirty`(사용자가 내용을 채웠는지)와 `guide`(command의 `Direction` 안내문)를
@@ -210,5 +237,8 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 
 - `tests/test_editor_tables.py`: 새 컨트롤·표(저장 → 키로 다시 저장), 줄·칸·병합·나누기, 새 테두리/배경, 거부되는 구조.
   `tests/test_editor_tables_e2e.py`: 셀 블록(F5·마우스·Shift+방향키), 서식 일괄 적용, 줄·칸 추가·삭제, 표 만들기 창, 저장 후 읽기.
+- `tests/test_editor_pictures.py`: 올리기 엔드포인트(토큰, 잘못된 바이트, 20 MB 초과 413), 새 그림(본문·셀, 두 형식, 키로 다시 저장은 바이트 동일),
+  HWPX → .hwp, 잘못된 그림 거부, 기존 그림 크기 바꾸기(크기 필드만, 실제 한글 파일은 `OPENDOCS_SAMPLES`가 있을 때).
+  `tests/test_editor_pictures_e2e.py`(Chrome): 파일 입력·붙여넣기·끌어놓기로 넣기, 손잡이로 크기 바꾸기, Delete, 되돌리기, 저장 후 읽기.
 - 저장소 밖 시험 파일(HWPX 저장본·hwplib .hwp)로는 전부 열기(자바스크립트 오류 없음), 캡션·글상자 편집 후 저장,
   한글 뷰어 표시 비교를 했습니다.

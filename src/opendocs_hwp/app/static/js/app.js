@@ -5,6 +5,7 @@ import * as Lists from './lists.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { Finder } from './find.js';
 import { printDocument, preparePrint, cleanupPrint } from './print.js';
+import { setupPictureUi } from './pictures.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -576,6 +577,23 @@ function guardUnload(on) {
 }
 window.addEventListener('pagehide', () => guardUnload(false));
 window.addEventListener('pageshow', () => guardUnload(editor.dirty));
+
+// --------------------------------------------------------------- pictures --
+
+async function uploadImage(blob) {
+  if (!state.info) throw new Error('문서가 열려 있지 않습니다.');
+  const res = await fetch(`/api/doc/${state.info.id}/bin`, {
+    method: 'POST',
+    headers: { 'X-OpenDocs-Token': token || '', 'Content-Type': blob.type || 'application/octet-stream' },
+    body: blob,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = null; }
+  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+$('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
+setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 
 // ------------------------------------------------------------------ start --
 
