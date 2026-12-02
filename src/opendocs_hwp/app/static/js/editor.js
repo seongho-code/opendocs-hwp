@@ -4,6 +4,7 @@
 import * as M from './model.js';
 import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
 import { renderPage, renderGuides } from './render.js';
+import { installTableEditing } from './table-editor.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -29,11 +30,13 @@ function flatText(p) {
 const wordChar = ch => /[\p{L}\p{N}_]/u.test(ch);
 
 export class Editor {
-  constructor(scroller, { binUrl, onChange, onSaveRequest }) {
+  constructor(scroller, { binUrl, onChange, onSaveRequest, onDialog }) {
     this.scroller = scroller;
     this.binUrl = binUrl;
     this.onChange = onChange || (() => {});
     this.onSaveRequest = onSaveRequest || (() => {});
+    this.onDialog = onDialog || (() => {});
+    this.cellSel = null; // a block of table cells: {ctrl, a: {row, col}, f: {row, col}}
     this.zoom = 1;
     this.pagesEl = document.createElement('div');
     this.pagesEl.className = 'pages';
@@ -72,6 +75,7 @@ export class Editor {
     this.undoStack = [];
     this.redoStack = [];
     this.lastEdit = null;
+    this.cellSel = null;
     const pos = this.firstPos('s0');
     this.sel = { anchor: pos, focus: pos };
     this.goalX = null;
@@ -103,6 +107,7 @@ export class Editor {
     this.redoStack = [];
     this.doc = doc;
     this.sel = sel;
+    this.cellSel = null;
     this.lastEdit = merge ? { kind: merge, time: now, doc } : null;
     this.goalX = null;
     this.update();
@@ -114,6 +119,7 @@ export class Editor {
     this.redoStack.push({ doc: this.doc, sel: this.sel });
     this.doc = step.doc;
     this.sel = step.sel;
+    this.cellSel = null;
     this.lastEdit = null;
     this.update();
   }
@@ -124,6 +130,7 @@ export class Editor {
     this.undoStack.push({ doc: this.doc, sel: this.sel });
     this.doc = step.doc;
     this.sel = step.sel;
+    this.cellSel = null;
     this.lastEdit = null;
     this.update();
   }
@@ -236,15 +243,15 @@ export class Editor {
       this.input.style.height = `${box.height}px`;
       this.input.style.fontSize = `${Math.max(box.height * 0.8, 8)}px`;
     }
-    this.caretEl.style.display = box && collapsed ? '' : 'none';
+    this.caretEl.style.display = box && collapsed && !this.cellSel ? '' : 'none';
     this.caretEl.classList.remove('blink');
     void this.caretEl.offsetWidth;
     this.caretEl.classList.add('blink');
-    const rects = collapsed ? [] : this.selectionRects();
+    const rects = this.cellSel ? this.cellSelRects() : collapsed ? [] : this.selectionRects();
     const byPage = new Map();
     for (const r of rects) {
       if (!byPage.has(r.pageIndex)) byPage.set(r.pageIndex, '');
-      byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
+      byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect${r.cell ? ' class="cell"' : ''} x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
     }
     this.pageEls.forEach((el, i) => {
       const html = (this.overlayExtra ? this.overlayExtra(i) : '') + (byPage.get(i) || '');
@@ -316,6 +323,7 @@ export class Editor {
 
   setSel(anchor, focus = anchor, { keepGoal = false } = {}) {
     this.sel = { anchor, focus };
+    this.cellSel = null;
     this.pending = null;
     if (!keepGoal) this.goalX = null;
     this.lastEdit = null;
@@ -772,14 +780,20 @@ export class Editor {
       }
       return memo.get(cs);
     };
-    if (M.collapsed(this.sel)) {
+    if (!this.cellSel && M.collapsed(this.sel)) {
       const pos = this.strip(this.sel.focus);
       this.pending = { doc: this.doc, pos, cs: conv(this.typingShape(this.doc, pos)) };
       this.onChange(this);
       return;
     }
-    const [s, e] = M.orderedSel(this.sel);
-    const paras = M.paragraphsOf(this.doc, s.list).slice();
+    let doc = this.doc;
+    for (const { s, e } of this.formatTargets()) doc = this.formatCharsIn(doc, s, e, conv);
+    if (doc !== this.doc) this.commitKeepBlock(doc);
+  }
+
+  // `doc` with the characters from s to e (one list) converted by conv(shape id).
+  formatCharsIn(doc, s, e, conv) {
+    const paras = M.paragraphsOf(doc, s.list).slice();
     let changed = false;
     for (let pi = s.para; pi <= e.para; pi++) {
       const p = paras[pi];
@@ -813,7 +827,7 @@ export class Editor {
         changed = true;
       }
     }
-    if (changed) this.commit(M.withList(this.doc, s.list, paras), this.sel);
+    return changed ? M.withList(doc, s.list, paras) : doc;
   }
 
   toggleChar(field) {
@@ -845,8 +859,13 @@ export class Editor {
   formatParas(fn) {
     const table = this.doc.paraShapes;
     const memo = new Map();
-    const { list, from, to } = this.selectedParas();
-    const paras = M.paragraphsOf(this.doc, list).slice();
+    let doc = this.doc;
+    for (const { s, e } of this.formatTargets()) doc = this.formatParasIn(doc, s.list, s.para, e.para, memo, fn, table);
+    if (doc !== this.doc) this.commitKeepBlock(doc);
+  }
+
+  formatParasIn(doc, list, from, to, memo, fn, table) {
+    const paras = M.paragraphsOf(doc, list).slice();
     let changed = false;
     for (let pi = from; pi <= to; pi++) {
       const p = paras[pi];
@@ -860,7 +879,7 @@ export class Editor {
         changed = true;
       }
     }
-    if (changed) this.commit(M.withList(this.doc, list, paras), this.sel);
+    return changed ? M.withList(doc, list, paras) : doc;
   }
 
   setPara(changes) {
@@ -1006,7 +1025,7 @@ export class Editor {
       this.selectParagraph(pos);
       return;
     }
-    if (e.shiftKey) this.setSel(this.sel.anchor, this.clamp(pos));
+    if (e.shiftKey) this.extendTo(pos);
     else this.setSel(pos, pos);
     this.dragging = true;
     window.addEventListener('mousemove', this.onMove);
@@ -1016,7 +1035,7 @@ export class Editor {
   onMouseMove(e) {
     if (!this.dragging) return;
     const pos = this.hit(e.clientX, e.clientY);
-    if (pos) this.setSel(this.sel.anchor, this.clamp(pos));
+    if (pos) this.extendTo(pos);
   }
 
   onKeyDown(e) {
@@ -1024,6 +1043,7 @@ export class Editor {
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const wordMod = isMac ? e.altKey : e.ctrlKey;
     const k = e.key;
+    if (this.tableKey(e)) return;
     if (mod && e.shiftKey && !e.altKey) {
       const align = { l: 'LEFT', c: 'CENTER', r: 'RIGHT', m: 'JUSTIFY', j: 'JUSTIFY', t: 'DISTRIBUTE' }[k.toLowerCase()];
       if (align) { e.preventDefault(); this.setPara({ align }); return; }
@@ -1179,3 +1199,5 @@ export class Editor {
     };
   }
 }
+
+installTableEditing(Editor);

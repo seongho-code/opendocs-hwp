@@ -11,13 +11,14 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 import copy
+import secrets
 
 from ..hwpx import namespaces as ns
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
 from ..hwpx.header import Bullet, Font, Numbering, ParaHead
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_unique_keys, line_list, merged_items,
-    new_definitions, new_shapes, shallow,
+    BORDER_TYPES, LANGS, EditError, Registry, check_heading_refs, check_table, check_unique_keys, line_list,
+    merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells, table_struct,
 )
 
 HP = "{%s}" % ns.HP
@@ -127,6 +128,49 @@ def _branch(parent: ET.Element, tag: str) -> tuple[ET.Element | None, int]:
     return el, 2
 
 
+POS_ENUMS = {"vertRelTo": ("PAPER", "PAGE", "PARA"), "horzRelTo": ("PAPER", "PAGE", "COLUMN", "PARA"),
+             "vertAlign": ("TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE"),
+             "horzAlign": ("LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE"),
+             "textWrap": ("SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT", "TIGHT", "THROUGH")}
+
+
+def table_shell(item: dict) -> ET.Element:
+    """An ``hp:tbl`` for a table made in the editor: attributes, size, position,
+    margins; no rows (the adapters add rows/cells or records themselves)."""
+    pos = item.get("pos") or {}
+    for k, allowed in POS_ENUMS.items():
+        if pos.get(k, allowed[0] if k != "textWrap" else "TOP_AND_BOTTOM") not in allowed:
+            raise EditError(f"bad table position field {k}")
+    out_margin = item.get("outMargin") or [283, 283, 283, 283]
+    in_margin = item.get("inMargin") or [510, 510, 141, 141]
+    for m in (out_margin, in_margin):
+        if not (isinstance(m, list) and len(m) == 4 and all(isinstance(v, int) and 0 <= v <= 65535 for v in m)):
+            raise EditError("bad table margins")
+    if item.get("pageBreak", "CELL") not in ("CELL", "TABLE", "NONE"):
+        raise EditError("bad table page break")
+    for k in ("vertOffset", "horzOffset"):
+        if not isinstance(pos.get(k, 0), int):
+            raise EditError(f"bad table position field {k}")
+    tbl = ET.Element(HP + "tbl", {
+        "id": str(secrets.randbelow(2 ** 31 - 2) + 1), "zOrder": str(int(item.get("zOrder") or 0)),
+        "numberingType": "TABLE", "textWrap": pos.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": "BOTH_SIDES",
+        "lock": "0", "dropcapstyle": "None", "pageBreak": item.get("pageBreak", "CELL"),
+        "repeatHeader": "1" if item.get("repeatHeader") else "0", "rowCnt": str(item["rows"]),
+        "colCnt": str(item["cols"]), "cellSpacing": str(int(item.get("cellSpacing") or 0)),
+        "borderFillIDRef": str(item["borderFill"]), "noAdjust": "0"})
+    ET.SubElement(tbl, HP + "sz", {"width": str(item["width"]), "widthRelTo": "ABSOLUTE",
+                                    "height": str(item["height"]), "heightRelTo": "ABSOLUTE", "protect": "0"})
+    ET.SubElement(tbl, HP + "pos", {
+        "treatAsChar": "1" if item.get("inline") else "0", "affectLSpacing": "0",
+        "flowWithText": "1" if pos.get("flowWithText", True) else "0", "allowOverlap": "0", "holdAnchorAndSO": "0",
+        "vertRelTo": pos.get("vertRelTo", "PARA"), "horzRelTo": pos.get("horzRelTo", "COLUMN"),
+        "vertAlign": pos.get("vertAlign", "TOP"), "horzAlign": pos.get("horzAlign", "LEFT"),
+        "vertOffset": str(pos.get("vertOffset", 0)), "horzOffset": str(pos.get("horzOffset", 0))})
+    ET.SubElement(tbl, HP + "outMargin", dict(zip(("left", "right", "top", "bottom"), map(str, out_margin))))
+    ET.SubElement(tbl, HP + "inMargin", dict(zip(("left", "right", "top", "bottom"), map(str, in_margin))))
+    return tbl
+
+
 class HwpxAdapter:
     format = "hwpx"
 
@@ -135,7 +179,8 @@ class HwpxAdapter:
         self.reg = Registry("x")
         self.baseline: dict[str, dict] = {}
         self.markers: set[str] = set()
-        self.created: dict[str, str] = {}  # editor "tmp" id → key of the paragraph made for it
+        self.created: dict[str, str] = {}  # editor "tmp" id → key of the object made for it
+        self.table_base: dict[str, dict] = {}  # table control key → table_struct at export
 
     # -- header --
 
@@ -278,6 +323,7 @@ class HwpxAdapter:
 
     def export(self) -> dict:
         self.baseline = {}
+        self.table_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
@@ -426,6 +472,7 @@ class HwpxAdapter:
         item.update(self._object_common(el))
         if kind == "table":
             item.update(self._table(el))
+            self.table_base[key] = table_struct(item)
         elif kind == "picture":
             img = el.find(HC + "img")
             item["src"] = img.get("binaryItemIDRef") if img is not None else None
@@ -586,9 +633,11 @@ class HwpxAdapter:
             raise EditError("sections cannot be added or removed yet")
         self._add_definitions(model)
         self._add_shapes(model)
+        self._add_border_fills(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
         self.style_ids = {_int(st.get("id")) for st in self._ref("styles")}
+        self.border_ids = {_int(bf.get("id")) for bf in self._ref("borderFills")}
         for section, sec in zip(sections, model["sections"]):
             if self._apply_container(section.root, sec["paragraphs"]):
                 self.file.package.mark_dirty(section.name)
@@ -652,6 +701,34 @@ class HwpxAdapter:
             if added:
                 container.set("itemCnt", str(len(container.findall(HH + child))))
                 header._dirty()
+
+    def _add_border_fills(self, model: dict) -> None:
+        header = self.file._header()
+        container = header._container("borderFills")
+        by_id = {_int(el.get("id")): el for el in container.findall(HH + "borderFill")}
+        added = new_border_fills(model.get("borderFills"), max(by_id, default=0))
+        for new_id, base, entry in added:
+            el = copy.deepcopy(by_id[base])
+            el.set("id", str(new_id))
+            for side, tag in (("left", "leftBorder"), ("right", "rightBorder"), ("top", "topBorder"),
+                              ("bottom", "bottomBorder"), ("diagonal", "diagonal")):
+                line = el.find(HH + tag)
+                if line is None:
+                    line = ET.SubElement(el, HH + tag)
+                s = entry["sides"][side]
+                line.set("type", s["type"])
+                line.set("width", f"{s['width']:g} mm")
+                line.set("color", s["color"])
+            for brush in el.findall(HC + "fillBrush"):
+                el.remove(brush)
+            if entry.get("fill"):
+                brush = ET.SubElement(el, HC + "fillBrush")
+                ET.SubElement(brush, HC + "winBrush", {"faceColor": entry["fill"], "hatchColor": "#999999", "alpha": "0"})
+            container.append(el)
+            by_id[new_id] = el
+        if added:
+            container.set("itemCnt", str(len(container.findall(HH + "borderFill"))))
+            header._dirty()
 
     def _font_id(self, lang: int, face: str) -> int:
         header = self.file._header()
@@ -805,12 +882,135 @@ class HwpxAdapter:
     def _apply_nested(self, pj: dict) -> bool:
         changed = False
         for it in pj["items"]:
-            for lst in it.get("lists", ()) if "c" in it else ():
+            if "c" not in it:
+                continue  # a new control was built (with its lists) by _runs
+            if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
+                self._apply_table(it)
+                changed = True
+            for lst in it.get("lists", ()):
                 sub = self.reg.get(lst["key"])
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
                     raise EditError(f"{lst['key']} is not a paragraph list")
                 changed |= self._apply_container(sub, lst["paragraphs"])
         return changed
+
+    # -- tables --
+
+    def _check_border(self, ref: object) -> str:
+        if not isinstance(ref, int) or ref not in self.border_ids:
+            raise EditError(f"unknown border fill {ref!r}")
+        return str(ref)
+
+    @staticmethod
+    def _new_tc() -> ET.Element:
+        tc = ET.Element(HP + "tc", {"name": "", "header": "0", "hasMargin": "0", "protect": "0", "editable": "0",
+                                    "dirty": "0", "borderFillIDRef": "1"})
+        ET.SubElement(tc, HP + "subList", {
+            "id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK", "vertAlign": "TOP", "linkListIDRef": "0",
+            "linkListNextIDRef": "0", "textWidth": "0", "textHeight": "0", "hasTextRef": "0", "hasNumRef": "0"})
+        return tc
+
+    def _set_tc(self, tc: ET.Element, cell: dict, table: dict) -> bool:
+        """Cell attributes and geometry from the model. True if the width changed."""
+        sub = tc.find(HP + "subList")
+        margin = cell.get("margin")
+        tc.set("header", "1" if cell.get("header") else "0")
+        tc.set("hasMargin", "1" if margin else "0")
+        tc.set("borderFillIDRef", self._check_border(cell["borderFill"]))
+        sub.set("vertAlign", cell.get("vAlign", "TOP"))
+
+        def child(tag: str, attrs: dict) -> ET.Element:
+            el = tc.find(HP + tag)
+            if el is None:
+                el = ET.SubElement(tc, HP + tag)
+            for k, v in attrs.items():
+                el.set(k, str(v))
+            return el
+
+        child("cellAddr", {"colAddr": cell["col"], "rowAddr": cell["row"]})
+        child("cellSpan", {"colSpan": cell["colSpan"], "rowSpan": cell["rowSpan"]})
+        old = tc.find(HP + "cellSz")
+        resized = old is not None and _int(old.get("width")) != cell["width"]
+        child("cellSz", {"width": cell["width"], "height": cell["height"]})
+        old_margin = tc.find(HP + "cellMargin")
+        values = margin or ([_int(old_margin.get(k)) for k in ("left", "right", "top", "bottom")]
+                            if old_margin is not None else table.get("inMargin") or [510, 510, 141, 141])
+        child("cellMargin", dict(zip(("left", "right", "top", "bottom"), values)))
+        return resized
+
+    def _fill_table(self, tbl: ET.Element, it: dict, cells: list[tuple[dict, ET.Element]]) -> None:
+        """(Re)build the rows from the cells: one tr per row, cells in column order."""
+        rows = it["rows"]
+        trs = tbl.findall(HP + "tr")
+        at = list(tbl).index(trs[0]) if trs else len(tbl)
+        for tr in trs:
+            tbl.remove(tr)
+        for r in range(rows):
+            tr = trs[r] if r < len(trs) else ET.Element(HP + "tr")
+            for c in list(tr):
+                tr.remove(c)
+            for cell, tc in sorted((x for x in cells if x[0]["row"] == r), key=lambda x: x[0]["col"]):
+                tr.append(tc)
+            tbl.insert(at + r, tr)
+        tbl.set("rowCnt", str(rows))
+        tbl.set("colCnt", str(it["cols"]))
+        tbl.set("repeatHeader", "1" if it.get("repeatHeader") else "0")
+        tbl.set("borderFillIDRef", self._check_border(it["borderFill"]))
+        sz = tbl.find(HP + "sz")
+        if sz is None:
+            sz = ET.Element(HP + "sz", {"widthRelTo": "ABSOLUTE", "heightRelTo": "ABSOLUTE", "protect": "0"})
+            tbl.insert(0, sz)
+        sz.set("width", str(it["width"]))
+        sz.set("height", str(it["height"]))
+
+    def _apply_table(self, it: dict) -> None:
+        """A known table whose rows, columns or cells changed."""
+        tbl = self.reg.get(it["c"])
+        if not isinstance(tbl, ET.Element) or tbl.tag != HP + "tbl":
+            raise EditError(f"{it['c']} is not a table")
+        check_table(it)
+        owner = {id(tc.find(HP + "subList")): tc for tr in tbl.findall(HP + "tr") for tc in tr.findall(HP + "tc")
+                 if tc.find(HP + "subList") is not None}
+        cells = []
+        for lst in table_cells(it):
+            if lst.get("key"):
+                tc = owner.get(id(self.reg.get(lst["key"])))
+                if tc is None:
+                    raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
+            else:
+                tc = self._new_tc()
+                lst["key"] = self.reg.key(tc.find(HP + "subList"))
+                if lst.get("tmp"):
+                    self.created[str(lst["tmp"])] = lst["key"]
+            if self._set_tc(tc, lst, it):
+                for para in tc.find(HP + "subList").findall(HP + "p"):  # cached lines are for the old width
+                    for cache in para.findall(HP + "linesegarray"):
+                        para.remove(cache)
+            cells.append((lst, tc))
+        self._fill_table(tbl, it, cells)
+
+    def _build_control(self, it: dict) -> ET.Element:
+        """The element for a control made in the editor (see common.py)."""
+        if it.get("kind") == "table":
+            return self._build_table(it)
+        raise EditError(f"cannot create a {it.get('kind')!r} control yet")
+
+    def _build_table(self, it: dict) -> ET.Element:
+        check_table(it)
+        tbl = table_shell(it)
+        cells = []
+        for lst in table_cells(it):
+            tc = self._new_tc()
+            self._set_tc(tc, lst, it)
+            sub = tc.find(HP + "subList")
+            lst["key"] = self.reg.key(sub)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            self._apply_container(sub, lst["paragraphs"])
+            cells.append((lst, tc))
+        self._fill_table(tbl, it, cells)
+        self.created[str(it["tmp"])] = self.reg.key(tbl)
+        return tbl
 
     def _rebuild(self, p: ET.Element, pj: dict) -> None:
         for name, ids in (("ps", self.para_ids), ("st", self.style_ids)):
@@ -882,6 +1082,12 @@ class HwpxAdapter:
                     add_child(ET.Element(HP + name))
                 if buf:
                     add_text("".join(buf))
+            elif "c" not in it:
+                el = self._build_control(it)
+                el.tail = None
+                state["run"].append(el)
+                state["t"] = ET.SubElement(state["run"], HP + "t")  # Hancom closes a table's run with an empty hp:t
+                state["last"] = None
             else:
                 el = self.reg.get(it["c"])
                 if not isinstance(el, ET.Element):

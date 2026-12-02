@@ -24,6 +24,34 @@ display information: not part of ``shallow()`` and never sent back. Control item
 
 Keys name the original objects (paragraph elements or records) so that saving
 writes back only what changed and moves controls instead of re-creating them.
+
+New controls ("new control protocol")
+-------------------------------------
+A control made in the editor is an item without ``"c"``::
+
+    {"tmp": "<editor id>", "cs": <char shape>, "kind": "table" | ..., <kind fields>,
+     "lists": [{"tmp": "<editor id>", ..., "paragraphs": [{"tmp": ..., "ps", "st", "ecs", "items"}]}]}
+
+``kind`` and its fields are the same ones the adapters export for that kind of
+control (for a table: ``rows, cols, width, height, inline, pos, outMargin,
+inMargin, borderFill, pageBreak, repeatHeader`` and the cells as ``lists`` with
+``row, col, rowSpan, colSpan, width, height, margin, borderFill, vAlign,
+header``). Every list and paragraph inside carries a ``tmp`` (a paragraph or
+list that already has a ``key`` is moved, not created). On saving, the adapter
+builds the control in ``_build_control(item)`` (the one place that dispatches on
+``kind``; it raises EditError for kinds it cannot build) and ``created`` maps
+every tmp (control, list, paragraph) to the key of the object made for it.
+The client keeps that map and sends ``c``/``key`` instead of ``tmp`` from then
+on; those objects are then ordinary known ones. Paragraphs of known lists may
+likewise be new (``tmp``), and a known table may gain cells (lists with a
+``tmp`` and no ``key``), lose cells, or change row/column counts and spans: the
+adapter compares the table structure with what it exported (``table_struct``)
+and rewrites rows and cells only when it differs.
+
+Border fills made in the editor are appended to ``"borderFills"`` as
+``{"id", "base", "sides": {left,right,top,bottom,diagonal: {type, width, color}},
+"fill": color | None}`` (a copy of ``base`` with those sides and fill) with
+consecutive ids after the document's own; saving adds them in order.
 """
 
 from __future__ import annotations
@@ -95,7 +123,8 @@ def shallow(paragraph: dict) -> dict:
     """What the paragraph's own record/XML holds: its fields and items, not the
     paragraph lists of its controls (nor anything else the editor attaches)."""
     out = {k: paragraph.get(k) for k in PARAGRAPH_FIELDS}
-    out["items"] = [{"c": it["c"], "cs": it["cs"]} if "c" in it else {"t": it["t"], "cs": it["cs"]}
+    out["items"] = [{"c": it["c"], "cs": it["cs"]} if "c" in it else
+                    {"new": it.get("tmp"), "cs": it["cs"]} if "t" not in it else {"t": it["t"], "cs": it["cs"]}
                     for it in paragraph["items"]]
     return out
 
@@ -156,12 +185,20 @@ def check_unique_keys(model: dict) -> None:
                     raise EditError(f"paragraph {p['key']} appears twice")
                 seen.add(p["key"])
             for it in p["items"]:
+                if "t" in it:
+                    continue
                 if "c" in it:
                     if it["c"] in seen:
                         raise EditError(f"control {it['c']} appears twice")
                     seen.add(it["c"])
-                    for lst in it.get("lists", ()):
-                        visit_list(lst["paragraphs"])
+                elif not it.get("tmp") or not it.get("kind"):
+                    raise EditError("a new control needs a tmp id and a kind")
+                for lst in it.get("lists", ()):
+                    if lst.get("key"):
+                        if lst["key"] in seen:
+                            raise EditError(f"list {lst['key']} appears twice")
+                        seen.add(lst["key"])
+                    visit_list(lst["paragraphs"])
 
     for sec in model["sections"]:
         visit_list(sec["paragraphs"])
@@ -321,6 +358,109 @@ def check_heading_refs(added: list[tuple[int, int, dict]], numberings: set[int],
             raise EditError(f"paragraph shape points at numbering {h['id']}, which does not exist")
         if h["type"] == "BULLET" and h["id"] not in bullets:
             raise EditError(f"paragraph shape points at bullet {h['id']}, which does not exist")
+
+
+# -- border fills made in the editor -------------------------------------------
+
+BORDER_ENTRY_SIDES = ("left", "right", "top", "bottom", "diagonal")
+
+
+def new_border_fills(entries: Any, count: int) -> list[tuple[int, int, dict]]:
+    """(id, base id, entry) of the border fills the editor added after the
+    document's ``count`` (ids ``count + 1`` ...), checked."""
+    if entries is None:
+        return []
+    if not isinstance(entries, dict):
+        raise EditError("borderFills must be an object")
+    try:
+        ids = sorted(int(k) for k in entries)
+    except ValueError:
+        raise EditError("bad border fill id") from None
+    by_id = {int(k): v for k, v in entries.items()}
+    out = []
+    for new_id in ids:
+        if new_id <= count:
+            continue
+        if new_id != count + len(out) + 1:
+            raise EditError("new border fill ids must follow the document's")
+        e = by_id[new_id]
+        base = e.get("base") if isinstance(e, dict) else None
+        if not _int_in(base, 1, new_id - 1):
+            raise EditError(f"new border fill {new_id} has no base")
+        sides = e.get("sides")
+        if not isinstance(sides, dict) or set(sides) != set(BORDER_ENTRY_SIDES):
+            raise EditError("a border fill needs left, right, top, bottom and diagonal sides")
+        for name, side in sides.items():
+            if (not isinstance(side, dict) or side.get("type") not in BORDER_TYPES
+                    or side.get("width") not in BORDER_WIDTHS or not _is_color(side.get("color"))):
+                raise EditError(f"bad {name} border")
+        if e.get("fill") is not None and not _is_color(e["fill"]):
+            raise EditError("bad border fill color")
+        out.append((new_id, base, e))
+    return out
+
+
+# -- tables -----------------------------------------------------------------
+
+V_ALIGNS = ("TOP", "CENTER", "BOTTOM")
+MAX_ROWS, MAX_COLS = 1000, 256
+
+
+def table_cells(item: dict) -> list[dict]:
+    """The cell lists of a table item (captions are lists too, not cells)."""
+    return [lst for lst in item.get("lists", ()) if not lst.get("caption")]
+
+
+def table_struct(item: dict) -> dict:
+    """What a table's records/elements hold about its structure; compared with
+    the same summary taken at export to tell whether a table changed."""
+    return {
+        "rows": item.get("rows"), "cols": item.get("cols"), "width": item.get("width"),
+        "height": item.get("height"), "repeatHeader": bool(item.get("repeatHeader")),
+        "borderFill": item.get("borderFill"),
+        "cells": [[c.get("key") or c.get("tmp"), c.get("row"), c.get("col"), c.get("rowSpan"), c.get("colSpan"),
+                   c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"),
+                   bool(c.get("header"))] for c in table_cells(item)],
+    }
+
+
+def check_table(item: dict) -> None:
+    """The table's cells must tile rows × cols exactly (each position covered once)."""
+    rows, cols = item.get("rows"), item.get("cols")
+    if not _int_in(rows, 1, MAX_ROWS) or not _int_in(cols, 1, MAX_COLS):
+        raise EditError(f"bad table size {rows!r} x {cols!r}")
+    for k in ("width", "height"):
+        if not _int_in(item.get(k), 0, 0xFFFFFFF):
+            raise EditError(f"bad table {k}")
+    if not _int_in(item.get("borderFill"), 0, 65535):
+        raise EditError("bad table border fill")
+    cells = table_cells(item)
+    if not cells:
+        raise EditError("a table needs cells")
+    owner: set[tuple[int, int]] = set()
+    for c in cells:
+        row, col, rs, cs = c.get("row"), c.get("col"), c.get("rowSpan"), c.get("colSpan")
+        if not (_int_in(row, 0, rows - 1) and _int_in(col, 0, cols - 1) and _int_in(rs, 1, rows)
+                and _int_in(cs, 1, cols) and row + rs <= rows and col + cs <= cols):
+            raise EditError(f"cell ({row!r}, {col!r}) is outside the table")
+        if not _int_in(c.get("width"), 1, 0xFFFFFFF) or not _int_in(c.get("height"), 0, 0xFFFFFFF):
+            raise EditError("bad cell size")
+        if c.get("vAlign", "TOP") not in V_ALIGNS:
+            raise EditError("bad cell alignment")
+        if not _int_in(c.get("borderFill"), 0, 65535):
+            raise EditError("bad cell border fill")
+        m = c.get("margin")
+        if m is not None and not (isinstance(m, list) and len(m) == 4 and all(_int_in(v, 0, 65535) for v in m)):
+            raise EditError("bad cell margin")
+        if not c.get("paragraphs"):
+            raise EditError("a cell needs a paragraph")
+        for r in range(row, row + rs):
+            for q in range(col, col + cs):
+                if (r, q) in owner:
+                    raise EditError(f"table position ({r}, {q}) is covered twice")
+                owner.add((r, q))
+    if len(owner) != rows * cols:
+        raise EditError("the cells do not cover the whole table")
 
 
 def snapshot(value: Any) -> Any:

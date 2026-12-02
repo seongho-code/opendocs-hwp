@@ -204,6 +204,7 @@ class Chrome:
         "Enter": (13, "\r"), "Backspace": (8, ""), "Delete": (46, ""), "Tab": (9, ""), "Escape": (27, ""),
         "ArrowLeft": (37, ""), "ArrowUp": (38, ""), "ArrowRight": (39, ""), "ArrowDown": (40, ""),
         "Home": (36, ""), "End": (35, ""), "PageUp": (33, ""), "PageDown": (34, ""),
+        "Insert": (45, ""), "F5": (116, ""),
     }
 
     def key(self, key: str, *, shift: bool = False, meta: bool = False, ctrl: bool = False, alt: bool = False) -> None:

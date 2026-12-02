@@ -134,6 +134,47 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 - 인쇄(`print.js`): 쪽을 전부 그려 `#print-root`에 넣고(쪽은 화면에서 보일 때만 그리므로), 인쇄 스타일이 나머지를 숨깁니다.
   용지 크기는 `@page <이름> { size }`와 쪽마다 `page:` 속성으로 정합니다(구역마다 용지가 달라도 됩니다). 1 HWPUNIT = 1/7200 in.
 
+## 새 컨트롤과 표 편집
+
+### 새 컨트롤 규약 (표, 이후 그림·머리말·쪽 번호·각주도 같은 길)
+
+편집기에서 만든 컨트롤은 `c`(키)가 없고 `tmp`·`kind`·`cs`와 종류별 필드를 가진 항목입니다. 그 안의 목록(`lists`)과
+문단도 `tmp`를 가집니다(키가 이미 있는 문단·목록은 새로 만들지 않고 옮깁니다). 저장할 때 어댑터가 `_build_control(item)`
+한 곳에서 `kind`별로 만들고(못 만드는 종류는 `EditError`), `created`가 컨트롤·목록·문단의 tmp를 모두 새 키로 돌려줍니다.
+클라이언트는 그 대응표(`keyOfTmp`)로 다음 저장부터 `tmp` 대신 `c`/`key`를 보냅니다(`model.js`의 `serialize`).
+화면 안에서는 새 컨트롤도 레이아웃과 위치 id(`<c>:<k>`)를 위해 `c: "~<tmp>"`를 가지지만 서버로 보낼 때는 뺍니다.
+`shallow()`는 새 컨트롤을 `{new: tmp}`로 보므로 그 문단은 다시 만들어집니다.
+
+### 표
+
+- 표 항목: `rows, cols, width, height, inline, pos, outMargin, inMargin, borderFill, pageBreak, repeatHeader`와 셀 목록
+  (`row, col, rowSpan, colSpan, width, height, margin, borderFill, vAlign, header`). 셀은 `lists`에서 캡션 앞에 오고
+  `caption.list`는 그에 맞춰 갱신합니다.
+- 어댑터는 내보낼 때 표 구조 요약(`table_struct`)을 적어 두고, 저장할 때 다르면 그 표의 줄·셀만 다시 씁니다. 같으면 바이트까지
+  그대로입니다. 셀 목록의 순서가 곧 레코드/요소 순서(행 우선)입니다.
+  - HWPX: `hp:tr`을 줄 수에 맞춰 다시 짜고 `hp:tc`(`cellAddr`, `cellSpan`, `cellSz`, `cellMargin`, `hasMargin`, `header`,
+    `borderFillIDRef`, `subList@vertAlign`)를 맞춥니다. `rowCnt/colCnt`, `hp:sz`, `repeatHeader`도.
+  - HWP5: `TABLE` 레코드(줄·칸 수, 줄마다 셀 수, 제목 줄 반복 비트, 테두리 id)와 셀마다 `LIST_HEADER`(위치·병합·크기·여백·
+    테두리 id·세로 정렬·제목 셀)를 맞추고 `CTRL_HEADER`의 폭·높이를 고칩니다. 셀 폭이 바뀐 셀의 문단은 줄 배치 정보를 초기화합니다.
+  - 합친 셀은 글을 가진 문단을 (키를 유지한 채) 앞 셀로 옮깁니다. 셀 구조 검사(`check_table`): 모든 칸이 셀 하나에 정확히 덮여야 합니다.
+- 새 표의 기본값은 한글이 저장한 표를 따릅니다: 글자처럼 취급 안 함(`treatAsChar=0`, 위아래 배치, 문단 기준·단 기준),
+  바깥 여백 283, 안쪽 여백 510/510/141/141, 폭은 본문 폭에서 바깥 여백 566을 뺀 값(A4·여백 30mm에서 41954)을 칸 수로
+  나눔, 셀은 세로 가운데, 테두리 0.12mm 실선, 제목 줄 반복. 줄 높이는 비어 있는 셀 글이 차지하는 높이(레이아웃 값)입니다.
+  표는 자기 문단에 들어갑니다(커서가 글 가운데면 문단을 나눠 앞·표·뒤).
+- 테두리/배경: 새 `borderFills` 항목 `{id, base, sides, fill}`을 문서 것 뒤에 이어 붙이고(id는 연속), 저장할 때 HWPX는
+  `hh:borderFill`(base를 복사해 선·`fillBrush`만 바꿈), HWP5는 `BORDER_FILL` 레코드와 `ID_MAPPINGS` 8번 칸을 늘립니다.
+  base에 그러데이션·그림 채우기가 있으면 새 항목은 단색(또는 없음)이 됩니다.
+
+### 셀 블록 (한글의 F5)
+
+- `editor.cellSel = {ctrl, a, f}`(표 키와 두 모서리 셀). F5(셀 → 표 전체 → 해제), 마우스로 다른 셀까지 끌기, 셀 블록에서
+  Shift+방향키로 넓히기, 방향키로 옮기기, Esc로 끝내기. 병합 셀을 자르지 않도록 사각형을 넓힙니다(`expandRect`).
+  블록에서 M은 합치기, S는 나누기 창, Delete는 내용 지우기이고 다른 글쇠를 누르면 블록이 풀리며 입력은 기준 셀로 갑니다.
+- 글자·문단 서식(`formatChars`/`formatParas`)은 블록의 모든 셀의 글에 적용합니다(`formatTargets`).
+- 줄·칸 추가: 위/아래·왼쪽/오른쪽(칸을 넣으면 표 폭은 그대로, 다른 칸이 좁아집니다), 지우기, 합치기, 나누기(줄·칸 수;
+  모자라면 표 전체에 줄·칸을 더하고 다른 셀은 걸쳐 넓어짐), 셀 배경색, 테두리 모두/없음. 단축키: Ctrl/⌘+Enter(표 안에서 아래 줄 추가,
+  표 밖에서는 쪽 나누기), Alt+Insert(줄/칸 추가 창), Alt+Delete(줄/칸 지우기 창; macOS에서는 블록일 때만).
+
 ## 시험
 
 - `tests/test_editor_server.py`: 토큰·Host 검사, 정적 파일 경로, keep-alive 연결, HWPX/HWP 열기·수정·저장(바뀌지 않은 저장은
@@ -143,5 +184,8 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 - `tests/test_editor_format.py`(서버): heading·새 번호/글머리표 정의·대화상자 칸이 두 형식에서 저장되고 읽힘, 잘못된 값 거부.
   `tests/test_editor_stage4_e2e.py`(Chrome): 글머리표/번호 단추와 수준, 대화상자, 찾기·바꾸기·되돌리기, 찾기 입력칸의 한글 조합,
   `Page.printToPDF`로 쪽 수와 용지 크기(가로 구역 포함).
+
+- `tests/test_editor_tables.py`: 새 컨트롤·표(저장 → 키로 다시 저장), 줄·칸·병합·나누기, 새 테두리/배경, 거부되는 구조.
+  `tests/test_editor_tables_e2e.py`: 셀 블록(F5·마우스·Shift+방향키), 서식 일괄 적용, 줄·칸 추가·삭제, 표 만들기 창, 저장 후 읽기.
 - 저장소 밖 시험 파일(HWPX 저장본·hwplib .hwp)로는 전부 열기(자바스크립트 오류 없음), 캡션·글상자 편집 후 저장,
   한글 뷰어 표시 비교를 했습니다.
