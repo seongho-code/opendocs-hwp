@@ -36,6 +36,7 @@ from .. import ole as OLE
 from . import sections as secs
 from . import columns as COLS
 from . import styles
+from . import track as TRK
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -354,6 +355,86 @@ class HwpxAdapter:
                         "paraShape": _int(st.get("paraPrIDRef")), "charShape": _int(st.get("charPrIDRef"))})
         return out
 
+    # -- tracked changes (app/track.py) --
+
+    def track_tables(self) -> dict:
+        ref = self.file._header().ref_list
+        out = TRK.empty()
+        box = ref.find(HH + "trackChangeAuthors")
+        for a in box.findall(HH + "trackChangeAuthor") if box is not None else []:
+            out["authors"].append({"id": _int(a.get("id")), "name": a.get("name", ""), "mark": _int(a.get("mark"), 1)})
+        box = ref.find(HH + "trackChanges")
+        for c in box.findall(HH + "trackChange") if box is not None else []:
+            out["changes"].append({"id": _int(c.get("id")), "type": c.get("type", "Insert"), "date": c.get("date", ""),
+                                   "author": _int(c.get("authorID")), "hide": _int(c.get("hide"))})
+        config = self.file._header().part.root.find(HH + "trackchageConfig")
+        if config is not None:
+            out["flags"] = _int(config.get("flags"), 56)
+        return out
+
+    def _track_refs(self) -> set[int]:
+        """Ids of the tracked changes the section parts still refer to."""
+        refs = set()
+        for section in self.file.sections:
+            for el in section.root.iter():
+                if _local(el.tag) in TRK.MARK_NAMES:
+                    refs.add(_int(el.get("TcId")))
+        return refs
+
+    def _add_track(self, model: dict) -> None:
+        tables = self.track_tables()
+        authors, changes, removed = TRK.check_tables(model, tables["authors"], tables["changes"])
+        types = {c["id"]: c["type"] for c in tables["changes"] if c["id"] not in removed}
+        types |= {c["id"]: c["type"] for c in changes}
+        TRK.check_markers(model, types)
+        self.track_removed = removed
+        if not authors and not changes:
+            return
+        header = self.file._header()
+        ref = header.ref_list
+
+        def container(tag: str, before: tuple[str, ...]) -> ET.Element:
+            box = ref.find(HH + tag)
+            if box is None:
+                box = ET.Element(HH + tag, {"itemCnt": "0"})
+                # refList order: ... styles, memoProperties, trackChanges, trackChangeAuthors
+                at = next((i for i, c in enumerate(ref) if c.tag in {HH + t for t in before}), len(ref))
+                ref.insert(at, box)
+            return box
+
+        if changes:
+            box = container("trackChanges", ("trackChangeAuthors",))
+            for c in changes:
+                ET.SubElement(box, HH + "trackChange", {"type": c["type"], "date": c["date"],
+                                                         "authorID": str(c["author"]), "hide": "0", "id": str(c["id"])})
+            box.set("itemCnt", str(len(box.findall(HH + "trackChange"))))
+        if authors:
+            box = container("trackChangeAuthors", ())
+            for a in authors:
+                ET.SubElement(box, HH + "trackChangeAuthor", {"name": a["name"], "mark": "1", "id": str(a["id"])})
+            box.set("itemCnt", str(len(box.findall(HH + "trackChangeAuthor"))))
+        if self.file._header().part.root.find(HH + "trackchageConfig") is None:
+            ET.SubElement(self.file._header().part.root, HH + "trackchageConfig", {"flags": "56"})
+        header._dirty()
+
+    def _prune_track(self) -> None:
+        """Drop the table entries of changes whose marks are all gone (accepted or rejected in the editor)."""
+        gone = (self.track_base - self._track_refs()) | self.track_removed
+        if not gone:
+            return
+        header = self.file._header()
+        box = header.ref_list.find(HH + "trackChanges")
+        if box is None:
+            return
+        for c in box.findall(HH + "trackChange"):
+            if _int(c.get("id")) in gone:
+                box.remove(c)
+        if len(box):
+            box.set("itemCnt", str(len(box)))
+        else:
+            header.ref_list.remove(box)
+        header._dirty()
+
     # -- export --
 
     def export(self) -> dict:
@@ -369,7 +450,8 @@ class HwpxAdapter:
         self.cap_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
-                 "styles": self.styles(), "sections": []}
+                 "styles": self.styles(), "track": self.track_tables(), "sections": []}
+        self.track_base = self._track_refs()
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
         for key, section in zip(keys, sections):
@@ -427,7 +509,11 @@ class HwpxAdapter:
                         else:
                             mkey = self.reg.key(sub)
                             self.markers.add(mkey)
-                            items.append({"c": mkey, "cs": cs, "kind": "marker", "name": sub_name})
+                            marker = {"c": mkey, "cs": cs, "kind": "marker", "name": sub_name}
+                            if sub_name in TRK.MARK_NAMES:
+                                marker |= TRK.mark_fields(sub_name, _int(sub.get("TcId")), _int(sub.get("Id")),
+                                                          _int(sub.get("paraend")))
+                            items.append(marker)
                         if sub.tail:
                             items.append({"t": sub.tail, "cs": cs})
                 elif name == "ctrl" and len(child) > 1:
@@ -796,6 +882,7 @@ class HwpxAdapter:
         self._add_definitions(model)
         self._add_border_fills(model)
         self._add_shapes(model)
+        self._add_track(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
         self.border_ids = {_int(bf.get("id")) for bf in self._ref("borderFills")}
@@ -839,6 +926,7 @@ class HwpxAdapter:
             for name in added:  # no half-made sections stay behind
                 secs.hwpx_drop_section(self, name)
             raise
+        self._prune_track()
         if added:
             self.file._sections_changed = True
         self.sec_keys = new_keys
@@ -1683,6 +1771,14 @@ class HwpxAdapter:
                     add_child(ET.Element(HP + name))
                 if buf:
                     add_text("".join(buf))
+            elif "c" not in it and it.get("kind") == "marker":
+                el = ET.Element(HP + it["name"], {"Id": str(it["id"]), "TcId": str(it["tc"])})
+                if it["name"].endswith("End"):
+                    el.set("paraend", str(it.get("paraend", 0)))
+                key = self.reg.key(el)
+                self.markers.add(key)
+                self.created[str(it["tmp"])] = key
+                add_child(el)
             elif "c" not in it:
                 el = self._build_control(it)
                 el.tail = None

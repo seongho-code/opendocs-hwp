@@ -130,6 +130,12 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('furniture-del', around.item.kind === 'header' ? '머리말 지우기' : '꼬리말 지우기', () => editor.removeHeaderFooter());
   }
 
+  const track = editor.trackContext?.() || []; // 변경 내용 적용/취소 (js/track.js)
+  if (track.length) {
+    sep();
+    for (const m of track) add(m.id, m.label, m.run);
+  }
+
   const mark = editor.marksContext?.() || []; // 하이퍼링크 / 누름틀 / 숨은 설명 (js/marks.js)
   if (mark.length) {
     sep();

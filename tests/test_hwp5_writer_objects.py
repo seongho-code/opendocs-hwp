@@ -455,7 +455,7 @@ def test_picture_border_line():
 
 
 def test_still_unsupported_elements_raise():
-    for xml in ('<hp:ole/>', '<hp:ctrl><hp:unknownThing/></hp:ctrl>', "<hp:t>a<hp:insertBegin/></hp:t>"):
+    for xml in ('<hp:ole/>', '<hp:ctrl><hp:unknownThing/></hp:ctrl>', "<hp:t>a<hp:unknownMark/></hp:t>"):
         with pytest.raises(R.HwpError):
             convert(run(xml))
 

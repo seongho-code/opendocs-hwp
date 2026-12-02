@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import records as R
+from . import track as TRACK
 from .cfb import CompoundFile
 
 #: Control characters that occupy a single WCHAR (table 6); all other codes
@@ -187,9 +188,33 @@ class HwpParagraph:
 
     # -- reading --
 
+    def _kept(self, include_deleted: bool) -> list[_Tok]:
+        """The text tokens of the paragraph, without those inside a tracked deletion (marks: hwp5/track.py)."""
+        toks = self._tokens()
+        deleted = [False] * len(toks)
+        depth = 0
+        for k, t in enumerate(toks):
+            mark = TRACK.decode_mark(t.raw) if t.code in (TRACK.CODE_BEGIN, TRACK.CODE_END) else None
+            if mark is not None and mark["name"].startswith("delete"):
+                if mark["name"].endswith("Begin"):
+                    depth += 1
+                else:
+                    if depth == 0:
+                        for j in range(k):
+                            deleted[j] = True
+                    depth = max(depth - 1, 0)
+            deleted[k] = deleted[k] or depth > 0
+        return [t for t, gone in zip(toks, deleted) if include_deleted or not gone]
+
     @property
     def text(self) -> str:
-        return _join_units("".join(t.ch for t in self._tokens() if t.ch != _OBJECT))
+        """The text with every tracked change accepted (text inside a tracked deletion is left out)."""
+        return _join_units("".join(t.ch for t in self._kept(False) if t.ch != _OBJECT))
+
+    @property
+    def text_with_deleted(self) -> str:
+        """The text including what tracked changes mark as deleted."""
+        return _join_units("".join(t.ch for t in self._kept(True) if t.ch != _OBJECT))
 
     @property
     def controls(self) -> list[str]:

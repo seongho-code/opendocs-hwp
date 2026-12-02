@@ -415,3 +415,16 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay circle.poly-pt { fill: #fff; stroke: var(--accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .page svg.overlay circle.conn-pt { fill: #fff3bf; stroke: #d9480f; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .shapebar select { height: 26px; font-size: 12px; max-width: 110px; }
+
+/* tracked changes (js/track.js) */
+.trackbar { padding: 3px 8px; }
+.trackbar .group { align-items: center; }
+.trackbar button[aria-pressed="true"] { background: #fde2e0; border-color: #f2b8b2; }
+.trackbar select { font-size: 12px; margin-left: 4px; }
+#track-tip {
+  position: fixed; z-index: 70; max-width: 260px; padding: 4px 8px; background: #1f2329; color: #fff; border-radius: 5px;
+  font-size: 12px; pointer-events: none; white-space: pre-line;
+}
+#track-tip[hidden] { display: none; }
+#track-author-dialog label { display: block; margin: 8px 0; }
+#track-author-dialog input { width: 100%; box-sizing: border-box; }

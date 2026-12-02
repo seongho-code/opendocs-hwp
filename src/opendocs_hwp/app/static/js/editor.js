@@ -15,6 +15,7 @@ import { installFurniture } from './furniture.js';
 import { installEquations } from './equation.js';
 import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
+import { installTrack } from './track.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
@@ -83,6 +84,7 @@ export class Editor {
     this.saved = model;
     this.keyOfTmp = new Map();
     this.dirtyFields = M.dirtyFieldKeys(model);
+    this.trackKnown = new Set((model.track?.changes || []).map(ch => ch.id)); // the changes the file has (js/track.js)
     this.undoStack = [];
     this.redoStack = [];
     this.lastEdit = null;
@@ -110,7 +112,9 @@ export class Editor {
 
   para(pos, doc = this.doc) { return M.paraAt(doc, pos); }
 
-  commit(doc, sel, { merge = null } = {}) {
+  commit(doc, sel, { merge = null, noTrack = false } = {}) {
+    if (this.recording && !noTrack) ({ doc, sel } = this.recordEdit(doc, sel)); // 변경 내용 기록 (js/track.js)
+    this.trackDir = null;
     const now = Date.now();
     const canMerge = merge && this.lastEdit && this.lastEdit.kind === merge && now - this.lastEdit.time < 1500 &&
       this.lastEdit.doc === this.doc;
@@ -151,17 +155,18 @@ export class Editor {
     for (const [tmp, key] of Object.entries(created || {})) this.keyOfTmp.set(tmp, key);
     this.saved = doc;
     for (const k of M.dirtyFieldKeys(doc)) this.dirtyFields.add(k);
+    this.trackSaved(doc);
     this.onChange(this);
   }
 
   // `dirtyFields`: once the file holds a field as filled in, undoing back to the guide text must not
   // send it as untouched again (the file keeps the flag).
-  serialize() { return M.serialize(this.doc, this.keyOfTmp, this.dirtyFields); }
+  serialize() { return this.withTrack(M.serialize(this.doc, this.keyOfTmp, this.dirtyFields)); } // js/track.js
 
   // -------------------------------------------------------------- layout --
 
   update({ scroll = true } = {}) {
-    this.env = makeEnv(this.doc, { binUrl: this.binUrl });
+    this.env = makeEnv(this.doc, { binUrl: this.binUrl, trackView: this.trackView || 'all' });
     this.layout = layoutDocument(this.doc, this.env);
     this.syncPages();
     this.paintPages();
@@ -1091,6 +1096,7 @@ export class Editor {
   }
 
   onKeyDown(e) {
+    if (this.trackKey?.(e)) return;
     if (this.marksKey(e)) return;
     if (this.furnitureKey(e)) return;
     if (this.objectKey(e)) return;
@@ -1151,7 +1157,7 @@ export class Editor {
       case 'PageUp': e.preventDefault(); this.pageMove(-1, ext); return;
       case 'PageDown': e.preventDefault(); this.pageMove(1, ext); return;
       case 'Backspace': e.preventDefault(); this.backspace(wordMod); return;
-      case 'Delete': e.preventDefault(); this.deleteForward(wordMod); return;
+      case 'Delete': e.preventDefault(); this.trackDir = 'fwd'; this.deleteForward(wordMod); this.trackDir = null; return;
       case 'Enter':
         e.preventDefault();
         if (e.shiftKey) this.insertInline('\n', { merge: null });
@@ -1182,7 +1188,7 @@ export class Editor {
       case 'insertLineBreak': e.preventDefault(); this.insertInline('\n', { merge: null }); break;
       case 'insertParagraph': e.preventDefault(); this.splitParagraph(); break;
       case 'deleteContentBackward': e.preventDefault(); this.backspace(); break;
-      case 'deleteContentForward': e.preventDefault(); this.deleteForward(); break;
+      case 'deleteContentForward': e.preventDefault(); this.trackDir = 'fwd'; this.deleteForward(); this.trackDir = null; break;
       case 'insertFromPaste': case 'insertFromDrop': case 'deleteByCut': break;
       default: e.preventDefault(); break;
     }
@@ -1295,3 +1301,4 @@ installCharts(Editor);
 installMarks(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
+installTrack(Editor);

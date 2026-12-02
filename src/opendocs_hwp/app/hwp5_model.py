@@ -36,6 +36,8 @@ from . import shapes3 as S3
 from ..hwp5 import shape_ext as SX
 from . import equations as EQ
 from . import styles
+from . import track as TRK
+from ..hwp5 import track as HTRACK
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
@@ -513,13 +515,79 @@ class Hwp5Adapter:
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
             "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
-            "styles": info.styles(), "sections": [],
+            "styles": info.styles(), "track": self.track_tables(), "sections": [],
         }
+        self.track_base = self._track_refs()
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
             model["sections"].append(secs.keyed(self, key, self._section(roots, paragraphs)))
         return model
+
+    # -- tracked changes (app/track.py, layouts: hwp5/track.py) --
+
+    def track_tables(self) -> dict:
+        out = TRK.empty()
+        for r in self.file.docinfo:
+            if r.tag == R.TAG_TRACK_CHANGE_AUTHOR and len(r.data) >= 10:
+                out["authors"].append(HTRACK.decode_author(r.data))
+            elif r.tag == R.TAG_TRACK_CHANGE and len(r.data) >= 32:
+                out["changes"].append(HTRACK.decode_change(r.data))
+        return out
+
+    def _track_refs(self) -> set[int]:
+        """Ids of the tracked changes the sections still refer to."""
+        refs: set[int] = set()
+        for roots in self.trees:
+            for rec in flatten(roots):
+                if rec.tag != R.TAG_PARA_TEXT:
+                    continue
+                for tok in decode_text(rec.data):
+                    mark = HTRACK.decode_mark(tok.raw) if tok.code in (HTRACK.CODE_BEGIN, HTRACK.CODE_END) else None
+                    if mark is not None:
+                        refs.add(mark["tc"])
+        return refs
+
+    def _add_track(self, model: dict) -> None:
+        have = self.track_tables()
+        authors, changes, removed = TRK.check_tables(model, have["authors"], have["changes"])
+        types = {c["id"]: c["type"] for c in have["changes"] if c["id"] not in removed}
+        types |= {c["id"]: c["type"] for c in changes}
+        TRK.check_markers(model, types)
+        self.track_removed = removed
+        if not authors and not changes:
+            return
+        recs = self.file.docinfo
+        for tag, entries, encode, slot in (
+                (R.TAG_TRACK_CHANGE_AUTHOR, authors, lambda a: HTRACK.encode_author(a["id"], a["name"], a["mark"]), 17),
+                (R.TAG_TRACK_CHANGE, changes,
+                 lambda c: HTRACK.encode_change(c["id"], c["type"], c["date"], c["author"], c["hide"]), 16)):
+            for entry in entries:
+                last = max((i for i, r in enumerate(recs) if r.tag in (R.TAG_TRACK_CHANGE, R.TAG_TRACK_CHANGE_AUTHOR,
+                                                                      R.TAG_MEMO_SHAPE, R.TAG_STYLE)), default=None)
+                if last is None:
+                    raise EditError("this document's DocInfo has no place for tracked changes")
+                same = [i for i, r in enumerate(recs) if r.tag == tag]
+                at = (same[-1] if same else last) + 1
+                recs.insert(at, R.Record(tag, 1, encode(entry)))
+                self._bump_mapping(slot)
+        header = self.file.header
+        if not header.flags & R.FLAG_TRACK_CHANGES:
+            header.flags |= R.FLAG_TRACK_CHANGES
+            self.file.cfb.write("FileHeader", header.to_bytes())
+        self.file.mark_dirty("DocInfo")
+
+    def _prune_track(self) -> None:
+        """Drop the DocInfo records of changes whose marks are all gone (accepted or rejected in the editor)."""
+        gone = (self.track_base - self._track_refs()) | self.track_removed
+        if not gone:
+            return
+        recs = self.file.docinfo
+        for r in [r for r in recs if r.tag == R.TAG_TRACK_CHANGE and len(r.data) >= 32
+                  and HTRACK.decode_change(r.data)["id"] in gone]:
+            recs.remove(r)
+            self._bump_mapping(16, -1)
+        self.file.mark_dirty("DocInfo")
 
     def _section(self, roots: list[Node], paragraphs: list[dict]) -> dict:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
@@ -604,7 +672,11 @@ class Hwp5Adapter:
                 ckey = self.reg.key(holder)
                 self.raw[ckey] = tok.raw
                 kind = "fieldEnd" if tok.code == 4 else "marker"
-                items.append({"c": ckey, "cs": cs, "kind": kind})
+                item = {"c": ckey, "cs": cs, "kind": kind}
+                mark = HTRACK.decode_mark(tok.raw) if tok.code in (HTRACK.CODE_BEGIN, HTRACK.CODE_END) else None
+                if mark is not None:  # a tracked-change mark (hwp5/track.py)
+                    item |= TRK.mark_fields(mark["name"], mark["tc"], mark["id"], mark["paraend"])
+                items.append(item)
             pos += tok.width
         paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
                      "ecs": ecs, "items": merged_items(items)}
@@ -1084,6 +1156,7 @@ class Hwp5Adapter:
         self._add_definitions(model)
         self._add_border_fills(model)
         self._add_shapes(model)
+        self._add_track(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
@@ -1146,18 +1219,19 @@ class Hwp5Adapter:
             secs.hwp5_set_section_count(self.file, len(final))
         self.streams = names
         self.trees = [roots for _, roots, _ in final]
+        self._prune_track()
         self.sec_keys = new_keys
 
     # -- new character / paragraph shapes --
 
-    def _bump_mapping(self, index: int) -> None:
+    def _bump_mapping(self, index: int, by: int = 1) -> None:
         recs = self.file.docinfo
         rec = next(r for r in recs if r.tag == R.TAG_ID_MAPPINGS)
         data = bytearray(rec.data)
         if len(data) < 4 * (index + 1):
             raise EditError("this document's ID_MAPPINGS record is too old to add shapes")
         (n,) = struct.unpack_from("<i", data, 4 * index)
-        struct.pack_into("<i", data, 4 * index, n + 1)
+        struct.pack_into("<i", data, 4 * index, n + by)
         rec.data = bytes(data)
 
     def _set_mapping(self, index: int, value: int) -> None:
@@ -1660,6 +1734,12 @@ class Hwp5Adapter:
             return secs.hwp5_build(self, it, level)
         if it.get("kind") in marks.MARK_KINDS:
             return marks.build_hwp5(self, it, level)
+        if it.get("kind") == "marker":
+            raw = HTRACK.encode_mark(it["name"], it["tc"], it["id"], bool(it.get("paraend")))
+            key = self.reg.key(_Inline(raw, struct.unpack_from("<H", raw)[0]))
+            self.raw[key] = raw
+            self.created[str(it["tmp"])] = key
+            return raw, None
         raise EditError(f"cannot create a {it.get('kind')!r} control yet")
 
     # -- pictures --

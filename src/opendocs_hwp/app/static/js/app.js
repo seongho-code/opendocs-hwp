@@ -23,6 +23,7 @@ import { setupEquationUi } from './equation.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupTableResize } from './table-resize.js';
+import { setupTrackUi } from './track.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -666,6 +667,7 @@ function refreshTable2Bar() {
   for (const id of Object.keys(table2Buttons)) if (id !== '#tb-to-table') $(id).disabled = !ts.inTable;
   for (const id of ['#tb-sum', '#tb-avg', '#tb-prod', '#tb-sort', '#tb-equal-w', '#tb-equal-h']) $(id).disabled = !ts.block;
 }
+setupTrackUi({ editor, toast, $ });
 
 // ------------------------------------------------------------------ start --
 

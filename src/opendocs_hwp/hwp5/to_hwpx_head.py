@@ -13,6 +13,7 @@ import struct
 from ..hwpx import namespaces as ns
 from ..hwpx.xmlwriter import Element
 from . import records as R
+from . import track as TRACK
 from .writer import (ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, GRADIENT_TYPES, H_ALIGN, HEADING,
                      IMAGE_MODES, LANGS, LINE_SHAPES, LINE_SPACING, NUM_FORMATS, SYM_MARKS, WIDTHS, _LANG_ATTRS)
 
@@ -536,6 +537,15 @@ class Head:
         memos = [self._memo_pr(k, r.data) for k, r in enumerate(by.get(R.TAG_MEMO_SHAPE, []), start=1)]
         if memos:
             ref.sub("hh:memoProperties", {"itemCnt": len(memos)}, memos)
+        changes = [TRACK.decode_change(r.data) for r in by.get(R.TAG_TRACK_CHANGE, []) if len(r.data) >= 32]
+        if changes:
+            ref.sub("hh:trackChanges", {"itemCnt": len(changes)}, [
+                Element("hh:trackChange", {"type": c["type"], "date": c["date"], "authorID": c["author"],
+                                           "hide": c["hide"], "id": c["id"]}) for c in changes])
+        authors = [TRACK.decode_author(r.data) for r in by.get(R.TAG_TRACK_CHANGE_AUTHOR, []) if len(r.data) >= 10]
+        if authors:
+            ref.sub("hh:trackChangeAuthors", {"itemCnt": len(authors)}, [
+                Element("hh:trackChangeAuthor", {"name": a["name"], "mark": a["mark"], "id": a["id"]}) for a in authors])
         compat = by.get(R.TAG_COMPATIBLE_DOCUMENT)
         target = struct.unpack_from("<I", compat[0].data)[0] if compat and len(compat[0].data) >= 4 else 0
         root.sub("hh:compatibleDocument", {"targetProgram": ["HWP201X", "HWP200X", "MS_WORD"][min(target, 2)]},
