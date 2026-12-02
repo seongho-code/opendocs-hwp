@@ -6,265 +6,19 @@
 <title>opendocs-hwp</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="docfeat.css">
+<link rel="stylesheet" href="ribbon.css">
 <link rel="icon" href="data:,">
 </head>
 <body>
 <header class="titlebar">
   <span class="brand">opendocs<b>-hwp</b></span>
+  <nav id="menubar" class="menubar"></nav>
   <span class="docname"><span id="doc-name">…</span><span id="doc-dirty" class="dirty" hidden title="저장하지 않은 변경">●</span></span>
   <span class="local" title="문서는 이 컴퓨터 안에서만 읽고 씁니다">로컬 전용</span>
 </header>
-<nav class="toolbar" aria-label="도구 모음">
-  <div class="group">
-    <button id="btn-new" title="새 문서"><svg viewBox="0 0 20 20"><path d="M5 2h7l4 4v12H5z M12 2v4h4" /></svg><span>새 문서</span></button>
-    <button id="btn-open" title="열기 (⌘O / Ctrl+O)"><svg viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v10H2z" /></svg><span>열기</span></button>
-    <button id="btn-save" title="저장 (⌘S / Ctrl+S)"><svg viewBox="0 0 20 20"><path d="M3 3h11l3 3v11H3z M6 3v5h7V3 M6 17v-5h8v5" /></svg><span>저장</span></button>
-    <button id="btn-saveas" title="다른 이름으로 저장 (⇧⌘S / Shift+Ctrl+S)"><svg viewBox="0 0 20 20"><path d="M3 3h11l3 3v4 M3 3v14h6 M6 3v5h7V3 M12 17l1-3 5-5 2 2-5 5z" /></svg><span>다른 이름으로</span></button>
-  </div>
-  <div class="group">
-    <button id="btn-undo" title="되돌리기 (⌘Z / Ctrl+Z)"><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4 M3 8h9a5 5 0 010 10H8" /></svg><span>되돌리기</span></button>
-    <button id="btn-redo" title="다시 실행 (⇧⌘Z / Ctrl+Y)"><svg viewBox="0 0 20 20"><path d="M13 4l4 4-4 4 M17 8H8a5 5 0 000 10h4" /></svg><span>다시 실행</span></button>
-  </div>
-  <div class="group">
-    <button id="btn-pagebreak" title="쪽 나누기 (⌘Enter / Ctrl+Enter)"><svg viewBox="0 0 20 20"><path d="M4 2v5h12V2 M4 18v-5h12v5 M2 10h3 M7 10h2 M11 10h2 M15 10h3" /></svg><span>쪽 나누기</span></button>
-  </div>
-  <div class="group">
-    <button id="btn-find" title="찾기 (⌘F / Ctrl+F)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5" /><path d="M12.5 12.5L17 17" /></svg><span>찾기</span></button>
-    <button id="btn-replace" title="바꾸기 (⌘H / Ctrl+H)"><svg viewBox="0 0 20 20"><path d="M3 7h11l-3-3 M17 13H6l3 3" /></svg><span>바꾸기</span></button>
-    <button id="btn-print" title="인쇄 (⌘P / Ctrl+P)"><svg viewBox="0 0 20 20"><path d="M6 8V3h8v5 M6 14H3V8h14v6h-3 M6 11h8v6H6z" /></svg><span>인쇄</span></button>
-  </div>
-  <div class="group right">
-    <label class="zoom">배율
-      <select id="zoom">
-        <option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option>
-        <option value="125">125%</option><option value="150">150%</option><option value="200">200%</option>
-        <option value="page">쪽 맞춤</option><option value="fit">폭 맞춤</option>
-        <option value="two">두 쪽</option><option value="multi">여러 쪽</option>
-        <option value="custom" hidden></option>
-      </select>
-    </label>
-  </div>
-</nav>
-<nav class="toolbar formatbar" aria-label="서식 도구 모음">
-  <div class="group">
-    <select id="fmt-style" class="w-style" title="스타일"></select>
-    <button id="fmt-styledlg" class="fmt" title="스타일 (F6)"><span class="glyph">스…</span></button>
-  </div>
-  <div class="group">
-    <input id="fmt-face" class="w-face" list="fmt-faces" title="글꼴" spellcheck="false" autocomplete="off">
-    <datalist id="fmt-faces"></datalist>
-    <input id="fmt-size" class="w-size" type="number" min="1" max="4096" step="0.5" list="fmt-sizes" title="글자 크기(pt)">
-    <datalist id="fmt-sizes"><option value="8"><option value="9"><option value="10"><option value="11"><option value="12"><option value="14"><option value="16"><option value="18"><option value="20"><option value="24"><option value="28"><option value="32"><option value="36"><option value="48"><option value="72"></datalist>
-    <button id="fmt-bigger" class="fmt" title="글자 크게 (⌘] / Alt+Shift+E)"><span class="glyph">가<sup>+</sup></span></button>
-    <button id="fmt-smaller" class="fmt" title="글자 작게 (⌘[ / Alt+Shift+R)"><span class="glyph">가<sup>−</sup></span></button>
-  </div>
-  <div class="group">
-    <button id="fmt-bold" class="fmt" aria-pressed="false" title="진하게 (⌘B / Ctrl+B)"><b class="glyph">가</b></button>
-    <button id="fmt-italic" class="fmt" aria-pressed="false" title="기울임 (⌘I / Ctrl+I)"><i class="glyph">가</i></button>
-    <button id="fmt-underline" class="fmt" aria-pressed="false" title="밑줄 (⌘U / Ctrl+U)"><u class="glyph">가</u></button>
-    <button id="fmt-strike" class="fmt" aria-pressed="false" title="취소선"><s class="glyph">가</s></button>
-    <button id="fmt-sup" class="fmt" aria-pressed="false" title="위 첨자"><span class="glyph">x<sup>2</sup></span></button>
-    <button id="fmt-sub" class="fmt" aria-pressed="false" title="아래 첨자"><span class="glyph">x<sub>2</sub></span></button>
-  </div>
-  <div class="group">
-    <label class="swatch" title="글자 색"><span class="glyph">가</span><span class="bar" id="fmt-color-bar"></span><input type="color" id="fmt-color" value="#000000"></label>
-    <label class="swatch" title="형광펜"><svg viewBox="0 0 20 20"><path d="M4 15l2-5 7-7 3 3-7 7z M4 15l3 1" /></svg><span class="bar" id="fmt-shade-bar"></span><input type="color" id="fmt-shade" value="#ffff00"></label>
-    <button id="fmt-noshade" class="fmt" title="형광펜 지우기"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg></button>
-  </div>
-  <div class="group">
-    <button id="fmt-justify" class="fmt" data-align="JUSTIFY" aria-pressed="false" title="양쪽 정렬 (⇧⌘M / Ctrl+Shift+M)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h14 M3 12h14 M3 16h14" /></svg></button>
-    <button id="fmt-left" class="fmt" data-align="LEFT" aria-pressed="false" title="왼쪽 정렬 (⇧⌘L / Ctrl+Shift+L)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h9 M3 12h14 M3 16h9" /></svg></button>
-    <button id="fmt-center" class="fmt" data-align="CENTER" aria-pressed="false" title="가운데 정렬 (⇧⌘C / Ctrl+Shift+C)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M5.5 8h9 M3 12h14 M5.5 16h9" /></svg></button>
-    <button id="fmt-right" class="fmt" data-align="RIGHT" aria-pressed="false" title="오른쪽 정렬 (⇧⌘R / Ctrl+Shift+R)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M8 8h9 M3 12h14 M8 16h9" /></svg></button>
-    <button id="fmt-distribute" class="fmt" data-align="DISTRIBUTE" aria-pressed="false" title="배분 정렬 (⇧⌘T / Ctrl+Shift+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h14 M3 12h14 M3 16h2 M9 16h2 M15 16h2" /></svg></button>
-  </div>
-  <div class="group">
-    <button id="fmt-bullet" class="fmt" aria-pressed="false" title="글머리표"><svg viewBox="0 0 20 20"><circle cx="4" cy="5" r="1.2" /><circle cx="4" cy="10" r="1.2" /><circle cx="4" cy="15" r="1.2" /><path d="M8 5h9 M8 10h9 M8 15h9" /></svg></button>
-    <button id="fmt-bullet-menu" class="fmt narrow" title="글머리표 모양">▾</button>
-    <button id="fmt-number" class="fmt" aria-pressed="false" title="문단 번호"><svg viewBox="0 0 20 20"><path d="M3 3.5h2v4 M3 7.5h3 M3 11.5h3l-3 4h3 M8 5h9 M8 10h9 M8 15h9" /></svg></button>
-    <button id="fmt-number-menu" class="fmt narrow" title="문단 번호 모양">▾</button>
-    <button id="fmt-level-down" class="fmt" title="한 수준 감소 (⌘NumPad− / Ctrl+NumPad−)"><svg viewBox="0 0 20 20"><path d="M7 6L3 10l4 4 M3 10h5 M11 5h6 M11 10h6 M11 15h6" /></svg></button>
-    <button id="fmt-level-up" class="fmt" title="한 수준 증가 (⌘NumPad+ / Ctrl+NumPad+)"><svg viewBox="0 0 20 20"><path d="M3 6l4 4-4 4 M8 10H3 M11 5h6 M11 10h6 M11 15h6" /></svg></button>
-  </div>
-  <div class="group">
-    <button id="fmt-chardlg" class="fmt" title="글자 모양 (Alt+L)"><span class="glyph">가…</span></button>
-    <button id="fmt-paradlg" class="fmt" title="문단 모양 (Alt+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M9 8h8 M9 12h8 M3 16h14 M3 7l3 2-3 2z" /></svg></button>
-    <button id="fmt-tabdlg" class="fmt" title="탭 설정 (탭 위치·종류·채움)"><svg viewBox="0 0 20 20"><path d="M3 15h14 M6 15V9 M6 9h4 M13 15v-4 M10 11h6" /></svg></button>
-    <button id="fmt-ruler" class="fmt" aria-pressed="false" title="눈금자 보이기/감추기"><svg viewBox="0 0 20 20"><path d="M2 7h16v6H2z M5 7v3 M8 7v2 M11 7v3 M14 7v2" /></svg></button>
-  </div>
-  <div class="group">
-    <label class="inline-label" title="줄 간격">줄 간격
-      <select id="fmt-line">
-        <option value="100">100%</option><option value="130">130%</option><option value="150">150%</option>
-        <option value="160">160%</option><option value="180">180%</option><option value="200">200%</option>
-        <option value="250">250%</option><option value="300">300%</option>
-        <option value="other" hidden>기타</option>
-      </select>
-    </label>
-  </div>
-</nav>
-<nav class="toolbar tablebar" aria-label="표 도구 모음">
-  <div class="group">
-    <button id="tb-insert" title="표 만들기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M3 12h14 M8 4v12 M12 4v12" /></svg><span>표 만들기</span></button>
-  </div>
-  <div class="group">
-    <button id="tb-picture" title="그림 넣기 (PNG, JPEG, GIF, BMP; 붙여넣기·끌어놓기도 됩니다)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 14l4-5 3 3 3-4 4 6 M13.5 7.5h.01" /></svg><span>그림</span></button>
-    <input type="file" id="pic-file" accept="image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp" hidden>
-    <button id="tb-equation" title="수식 넣기 (Ctrl+N, M)"><svg viewBox="0 0 20 20"><path d="M15 4H6l5 6-5 6h9 M3 10h2" /></svg><span>수식</span></button>
-    <button id="tb-chart" title="차트 넣기 / 선택한 차트의 데이터 편집"><svg viewBox="0 0 20 20"><path d="M3 17h14 M5 17V10h3v7 M9 17V5h3v12 M13 17V8h3v9" /></svg><span>차트</span></button>
-  </div>
-  <div class="group">
-    <button id="tb-row-above" title="위에 줄 추가"><svg viewBox="0 0 20 20"><path d="M3 9h14v8H3z M3 13h14 M10 2v5 M7.5 4.5h5" /></svg><span>위 줄 추가</span></button>
-    <button id="tb-row-below" title="아래에 줄 추가 (Ctrl+Enter)"><svg viewBox="0 0 20 20"><path d="M3 3h14v8H3z M3 7h14 M10 13v5 M7.5 15.5h5" /></svg><span>아래 줄 추가</span></button>
-    <button id="tb-col-left" title="왼쪽에 칸 추가"><svg viewBox="0 0 20 20"><path d="M9 3h8v14H9z M13 3v14 M2 10h5 M4.5 7.5v5" /></svg><span>왼쪽 칸 추가</span></button>
-    <button id="tb-col-right" title="오른쪽에 칸 추가"><svg viewBox="0 0 20 20"><path d="M3 3h8v14H3z M7 3v14 M13 10h5 M15.5 7.5v5" /></svg><span>오른쪽 칸 추가</span></button>
-  </div>
-  <div class="group">
-    <button id="tb-del-row" title="줄 지우기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 10h14 M7 7l6 6 M13 7l-6 6" /></svg><span>줄 지우기</span></button>
-    <button id="tb-del-col" title="칸 지우기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M10 4v12 M7 7l6 6 M13 7l-6 6" /></svg><span>칸 지우기</span></button>
-    <button id="tb-del-table" title="표 지우기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M8 4v12 M5 18l10-16" /></svg><span>표 지우기</span></button>
-  </div>
-  <div class="group">
-    <button id="tb-cellblock" title="셀 블록 지정 (F5)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 10h14 M10 4v12 M3 4h7v6H3z" /></svg><span>셀 블록</span></button>
-    <button id="tb-merge" title="셀 합치기 (셀 블록에서 M)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M10 4v3 M10 13v3 M6 10h8 M8 8l-2 2 2 2 M12 8l2 2-2 2" /></svg><span>셀 합치기</span></button>
-    <button id="tb-split" title="셀 나누기 (S)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M10 4v12 M6 8l2 2-2 2 M14 8l-2 2 2 2" /></svg><span>셀 나누기</span></button>
-  </div>
-  <div class="group">
-    <label class="swatch" title="셀 배경색"><svg viewBox="0 0 20 20"><path d="M4 16h12 M6 12l4-8 4 8z" /></svg><span class="bar" id="tb-fill-bar"></span><input type="color" id="tb-fill" value="#ffff99"></label>
-    <button id="tb-nofill" class="fmt" title="셀 배경 지우기"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg></button>
-    <button id="tb-border-on" title="셀 테두리 모두 그리기"><svg viewBox="0 0 20 20"><path d="M4 4h12v12H4z" /></svg><span>테두리</span></button>
-    <button id="tb-border-off" title="셀 테두리 없애기"><svg viewBox="0 0 20 20"><path d="M4 4h12v12H4z" stroke-dasharray="1.5 2.5" /></svg><span>테두리 없음</span></button>
-  </div>
-</nav>
-<nav class="toolbar tablebar" aria-label="표 도구 모음 2">
-  <div class="group" aria-label="표 속성과 크기">
-    <button id="tb-props" title="표/셀 속성 (셀 블록에서 P)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M8 8v8 M11 11h4 M11 13.5h3" /></svg><span>표/셀 속성</span></button>
-    <button id="tb-equal-w" title="셀 너비를 같게 (셀 블록에서 W)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z M7.5 5v10 M12.5 5v10 M5 10h.01 M10 10h.01 M15 10h.01" /></svg><span>너비 같게</span></button>
-    <button id="tb-equal-h" title="셀 높이를 같게 (셀 블록에서 H)"><svg viewBox="0 0 20 20"><path d="M5 3h10v14H5z M5 7.5h10 M5 12.5h10" /></svg><span>높이 같게</span></button>
-    <button id="tb-grid" title="줄/칸 개수 정하기"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M3 8h14 M3 12h14 M8 4v12 M12 4v12 M17 2v4" /></svg><span>줄/칸 수</span></button>
-  </div>
-  <div class="group" aria-label="표 나누기와 계산">
-    <button id="tb-split-table" title="표 나누기 (Ctrl+N, A)"><svg viewBox="0 0 20 20"><path d="M3 3h14v5H3z M3 12h14v5H3z M1 10h18" /></svg><span>표 나누기</span></button>
-    <button id="tb-join-table" title="표 붙이기 (Ctrl+N, Z)"><svg viewBox="0 0 20 20"><path d="M3 3h14v5H3z M3 9h14v8H3z M10 6v6" /></svg><span>표 붙이기</span></button>
-    <button id="tb-sum" title="블록 합계 (셀 블록에서 Ctrl+Shift+S)"><svg viewBox="0 0 20 20"><path d="M15 4H6l5 6-5 6h9" /></svg><span>합계</span></button>
-    <button id="tb-avg" title="블록 평균 (셀 블록에서 Ctrl+Shift+A)"><svg viewBox="0 0 20 20"><path d="M4 14l3-8 3 8 M5 11.5h4 M13 8h4 M13 12h4" /></svg><span>평균</span></button>
-    <button id="tb-prod" title="블록 곱 (셀 블록에서 Ctrl+Shift+P)"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg><span>곱</span></button>
-    <button id="tb-sort" title="블록 정렬"><svg viewBox="0 0 20 20"><path d="M6 3v14 M3 14l3 3 3-3 M14 17V3 M11 6l3-3 3 3" /></svg><span>정렬</span></button>
-  </div>
-  <div class="group" aria-label="표와 글 바꾸기">
-    <button id="tb-to-table" title="문자열을 표로 (글을 블록으로 지정한 뒤)"><svg viewBox="0 0 20 20"><path d="M2 5h6 M2 10h6 M2 15h6 M11 4h7v12h-7z M11 10h7 M14.5 4v12" /></svg><span>글→표</span></button>
-    <button id="tb-to-text" title="표를 문자열로"><svg viewBox="0 0 20 20"><path d="M2 4h7v12H2z M2 10h7 M5.5 4v12 M12 5h6 M12 10h6 M12 15h6" /></svg><span>표→글</span></button>
-  </div>
-</nav>
-<nav class="toolbar furniturebar" aria-label="쪽 도구 모음">
-  <div class="group">
-    <label class="inline-label" title="머리말/꼬리말이 적용될 쪽">쪽 종류
-      <select id="fb-apply"><option value="BOTH">양쪽</option><option value="ODD">홀수쪽</option><option value="EVEN">짝수쪽</option></select>
-    </label>
-    <button id="fb-header" title="머리말 넣기/고치기 (쪽 → 머리말/꼬리말)"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M3 7h14 M6 5h5" /></svg><span>머리말</span></button>
-    <button id="fb-footer" title="꼬리말 넣기/고치기"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M3 13h14 M6 15h5" /></svg><span>꼬리말</span></button>
-    <button id="fb-remove" title="커서가 있는 머리말/꼬리말 지우기"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M3 7h14 M6 10l6 5 M12 10l-6 5" /></svg><span>머리말/꼬리말 지우기</span></button>
-  </div>
-  <div class="group">
-    <button id="fb-pagenum" title="쪽 번호 매기기"><svg viewBox="0 0 20 20"><path d="M4 2h12v16H4z M8 14h4 M10 11v6" /></svg><span>쪽 번호</span></button>
-  </div>
-  <div class="group">
-    <button id="pg-setup" title="편집 용지 (F7)"><svg viewBox="0 0 20 20"><path d="M5 2h8l3 3v13H5z M13 2v3h3 M8 9h5 M8 12h5"/></svg><span>편집 용지</span></button>
-    <button id="pg-border" title="쪽 테두리/배경"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M6 6h8v8H6z"/></svg><span>쪽 테두리</span></button>
-    <button id="pg-section" title="구역 나누기 (Alt+Shift+Enter)"><svg viewBox="0 0 20 20"><path d="M4 2h12v6H4z M4 12h12v6H4z M2 10h3 M7 10h2 M11 10h2 M15 10h3"/></svg><span>구역 나누기</span></button>
-    <button id="pg-columns" title="다단 설정 (단 개수·종류·너비·구분선)"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M10 3v14 M5.5 6.5h2.5 M5.5 9.5h2.5 M12 6.5h2.5 M12 9.5h2.5"/></svg><span>다단 설정</span></button>
-    <button id="pg-colbreak" title="단 나누기 (Ctrl+Shift+Enter)"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M10 3v5 M10 12v5 M7 10h2 M11 10h2"/></svg><span>단 나누기</span></button>
-    <button id="pg-colsplit" title="다단 나누기: 여기부터 새 다단 (Ctrl+Alt+Enter)"><svg viewBox="0 0 20 20"><path d="M3 3h14v6H3z M3 12h6v5H3z M11 12h6v5h-6z"/></svg><span>다단 나누기</span></button>
-    <button id="pg-newnum" title="새 번호로 시작"><svg viewBox="0 0 20 20"><path d="M4 3h12v14H4z M8 7l2-1v7 M7.5 13h5"/></svg><span>새 번호로</span></button>
-    <button id="pg-hide" title="감추기 (머리말·꼬리말·쪽 번호·테두리·배경)"><svg viewBox="0 0 20 20"><path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5z M3 17L17 3"/></svg><span>감추기</span></button>
-  </div>
-  <div class="group">
-    <button id="fb-footnote" title="각주 (Ctrl+N, N)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h10 M3 14h6 M12 13l2-1v5" /></svg><span>각주</span></button>
-    <button id="fb-endnote" title="미주 (Ctrl+N, E)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h10 M3 16h14 M12 12l2-1v5" /></svg><span>미주</span></button>
-  </div>
-</nav>
-<!-- objects: shape tools and properties (js/objects.js) -->
-<nav class="toolbar shapebar" aria-label="도형 도구 모음">
-  <div class="group">
-    <button id="sb-line" title="선 (끌어서 그리기)"><svg viewBox="0 0 20 20"><path d="M3 16L17 4" /></svg><span>선</span></button>
-    <button id="sb-rect" title="사각형 (끌어서 그리기)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z" /></svg><span>사각형</span></button>
-    <button id="sb-ellipse" title="타원 (끌어서 그리기)"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7.5" ry="5.5" /></svg><span>타원</span></button>
-    <button id="sb-textbox" title="글상자 (끌어서 그린 뒤 안에 글 입력)"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z M6 8h8 M6 11h5" /></svg><span>글상자</span></button>
-  </div>
-  <!-- drawing round 3 (js/draw3.js) -->
-  <div class="group">
-    <button id="sb-arc" title="호 (끌어서 상자를 그린 뒤 호·부채꼴·활 고르기)"><svg viewBox="0 0 20 20"><path d="M3 16A13 13 0 0116 3" /></svg><span>호</span></button>
-    <button id="sb-polygon" title="다각형 (점을 누르고, 두 번 누르거나 Enter로 끝, Esc로 취소)"><svg viewBox="0 0 20 20"><path d="M10 3l7 5-3 9H6L3 8z" /></svg><span>다각형</span></button>
-    <button id="sb-curve" title="곡선 (점을 누르고, 두 번 누르거나 Enter로 끝. Shift+누르기는 직선 구간)"><svg viewBox="0 0 20 20"><path d="M3 14C6 3 9 3 10 10S15 17 17 6" /></svg><span>곡선</span></button>
-    <button id="sb-textart" title="글맵시 (끌어서 상자를 그린 뒤 글·글꼴·모양 고르기)"><svg viewBox="0 0 20 20"><path d="M3 15C5 4 15 4 17 15 M7 14l3-6 3 6 M8 12h4" /></svg><span>글맵시</span></button>
-  </div>
-  <div class="group">
-    <button id="sb-connect" title="연결선 (한 개체의 연결점에서 다른 개체의 연결점까지 끌기)"><svg viewBox="0 0 20 20"><path d="M3 5h4v4H3z M13 12h4v4h-4z M7 7h3v7h3" /></svg><span>연결선</span></button>
-    <select id="sb-conn-type" title="연결선 종류" aria-label="연결선 종류"></select>
-  </div>
-  <div class="group">
-    <button id="sb-select" title="개체 선택 (끌어서 상자 안의 개체를 모두 고르기. Shift+누르기로도 여러 개 선택)"><svg viewBox="0 0 20 20"><path d="M3 3h10v10H3z M9 9l8 3-3 1-1 3z" /></svg><span>개체 선택</span></button>
-    <button id="sb-group" title="개체 묶기 (G)"><svg viewBox="0 0 20 20"><path d="M3 3h6v6H3z M11 11h6v6h-6z M6 12v5h5" /></svg><span>묶기</span></button>
-    <button id="sb-ungroup" title="개체 풀기 (U)"><svg viewBox="0 0 20 20"><path d="M3 3h6v6H3z M11 11h6v6h-6z" /></svg><span>풀기</span></button>
-  </div>
-  <div class="group">
-    <button id="sb-props" title="개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)"><svg viewBox="0 0 20 20"><path d="M4 3h9l3 3v11H4z M7 9h6 M7 12h6" /></svg><span>개체 속성</span></button>
-  </div>
-</nav>
-<!-- marks: hyperlinks, bookmarks, click-here fields, hidden comments, special characters, dates (js/marks.js) -->
-<nav class="toolbar insertbar" aria-label="넣기 도구 모음">
-  <div class="group">
-    <button id="in-link" title="하이퍼링크 (Ctrl+K, H)"><svg viewBox="0 0 20 20"><path d="M8 12l4-4 M7 9L5 11a3 3 0 004 4l2-2 M13 11l2-2a3 3 0 00-4-4L9 7" /></svg><span>하이퍼링크</span></button>
-    <button id="in-bookmark" title="책갈피 (Ctrl+K, B)"><svg viewBox="0 0 20 20"><path d="M5 2h10v16l-5-4-5 4z" /></svg><span>책갈피</span></button>
-    <button id="in-click" title="누름틀 만들기/고치기 (Ctrl+K, E)"><svg viewBox="0 0 20 20"><path d="M3 5h14v10H3z M6 10h6 M13 8l3 3-3 1" /></svg><span>누름틀</span></button>
-    <button id="in-comment" title="숨은 설명 (Ctrl+N, H)"><svg viewBox="0 0 20 20"><path d="M3 4h14v9H9l-4 3v-3H3z M6 7h8 M6 10h5" /></svg><span>숨은 설명</span></button>
-  </div>
-  <div class="group">
-    <button id="in-charmap" title="문자표 (Ctrl+F10)"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M3 8h14 M3 13h14 M8 3v14 M13 3v14" /></svg><span>문자표</span></button>
-    <button id="in-date" title="날짜/시간 넣기 (Ctrl+K, D)"><svg viewBox="0 0 20 20"><path d="M3 5h14v12H3z M3 9h14 M7 3v4 M13 3v4" /></svg><span>날짜/시간</span></button>
-  </div>
-  <div class="group">
-    <button id="in-marks" aria-pressed="false" title="조판 부호 (책갈피·숨은 설명·하이퍼링크·누름틀 표시)"><svg viewBox="0 0 20 20"><path d="M4 4h12 M10 4v13 M7 4v13" /></svg><span>조판 부호</span></button>
-  </div>
-</nav>
-<!-- tracked changes: 변경 내용 기록, 보기, 적용/취소 (js/track.js) -->
-<nav class="toolbar trackbar" aria-label="검토 도구 모음">
-  <div class="group">
-    <button id="tr-record" aria-pressed="false" title="변경 내용 기록 (Ctrl+Shift+E)"><svg viewBox="0 0 20 20"><path d="M3 15l1-4 9-9 3 3-9 9z M11 4l3 3" /></svg><span>변경 내용 기록</span></button>
-    <label class="zoom">변경 내용 표시
-      <select id="tr-view" title="변경 내용 표시">
-        <option value="all">최종본 및 변경 내용</option><option value="final">최종본</option><option value="original">원본</option>
-      </select>
-    </label>
-  </div>
-  <div class="group">
-    <button id="tr-accept" title="변경 내용 적용 (캐럿 또는 선택한 곳의 변경)"><svg viewBox="0 0 20 20"><path d="M4 10l4 4 8-9" /></svg><span>적용</span></button>
-    <button id="tr-reject" title="변경 내용 취소 (캐럿 또는 선택한 곳의 변경)"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg><span>취소</span></button>
-    <button id="tr-accept-all" title="모든 변경 내용 적용"><svg viewBox="0 0 20 20"><path d="M2 10l3 3 5-6 M9 13l2 2 7-9" /></svg><span>모두 적용</span></button>
-    <button id="tr-reject-all" title="모든 변경 내용 취소"><svg viewBox="0 0 20 20"><path d="M4 4l6 6 M10 4L4 10 M11 11l6 6 M17 11l-6 6" /></svg><span>모두 취소</span></button>
-  </div>
-  <div class="group">
-    <button id="tr-author" title="변경 내용 작성자">작성자…</button>
-  </div>
-</nav>
-<!-- document-level features: outline pane, table of contents, document information, view (js/outline.js, toc.js, docinfo.js, view.js) -->
-<nav class="toolbar viewbar" aria-label="문서 도구 모음">
-  <div class="group">
-    <button id="vw-pane" aria-pressed="false" title="개요 보기 / 쪽 목록 창"><svg viewBox="0 0 20 20"><path d="M3 3h14v14H3z M8 3v14 M4.5 6h2 M4.5 9h2 M4.5 12h2" /></svg><span>개요 보기</span></button>
-    <button id="vw-goto" title="찾아가기 (Alt+G): 쪽, 줄, 책갈피"><svg viewBox="0 0 20 20"><path d="M4 10h11 M11 5l5 5-5 5" /></svg><span>찾아가기</span></button>
-  </div>
-  <div class="group">
-    <button id="vw-toc" title="차례 만들기: 개요 수준이나 캡션으로 차례를 만들어 캐럿 자리에 넣습니다"><svg viewBox="0 0 20 20"><path d="M4 4h12 M4 8h8 M13 8h3 M4 12h10 M15 12h1 M4 16h6 M11 16h5" /></svg><span>차례 만들기</span></button>
-    <button id="vw-toc-refresh" title="차례 새로 고침: 제목과 쪽 번호를 다시 맞춥니다"><svg viewBox="0 0 20 20"><path d="M16 10a6 6 0 11-2-4.5 M16 3v4h-4" /></svg><span>차례 새로 고침</span></button>
-  </div>
-  <div class="group">
-    <button id="vw-docinfo" title="문서 정보: 제목, 지은이 등과 글자 수 같은 통계"><svg viewBox="0 0 20 20"><path d="M5 2h7l4 4v12H5z M12 2v4h4 M8 10h5 M8 13h5" /></svg><span>문서 정보</span></button>
-  </div>
-  <div class="group">
-    <button id="vw-pageoutline" aria-pressed="true" title="쪽 윤곽: 쪽의 여백과 쪽 사이를 보이거나 감춥니다"><svg viewBox="0 0 20 20"><path d="M4 2h12v16H4z M7 5h6v10H7z" /></svg><span>쪽 윤곽</span></button>
-    <button id="vw-reading" aria-pressed="false" title="전체 화면 읽기 (Esc로 끝냄)"><svg viewBox="0 0 20 20"><path d="M3 7V3h4 M13 3h4v4 M17 13v4h-4 M7 17H3v-4" /></svg><span>전체 화면</span></button>
-  </div>
-</nav>
+<!-- the ribbon (tabs and groups) and the format row are built by js/ribbon.js from js/cmd-layout.js and the command registry -->
+<div id="ribbon" class="ribbon" aria-label="리본 메뉴"></div>
+<nav id="formatbar" class="toolbar formatbar" aria-label="서식 도구 모음"></nav>
 <div id="ruler" class="ruler" hidden aria-label="눈금자"></div>
 <div id="mainrow">
 <aside id="sidepane" hidden aria-label="개요와 쪽 목록">
@@ -280,12 +34,28 @@
 </div>
 <button id="reading-exit" type="button" title="전체 화면 읽기를 끝냅니다 (Esc)">읽기 끝내기 (Esc)</button>
 <footer class="statusbar">
-  <span id="st-page"></span>
+  <span class="st-pagectl">
+    <button type="button" id="st-prev" class="st-btn" title="이전 쪽 (PageUp)" aria-label="이전 쪽">◂</button>
+    <button type="button" id="st-page" class="st-btn st-link" title="찾아가기 (Alt+G)"></button>
+    <button type="button" id="st-next" class="st-btn" title="다음 쪽 (PageDown)" aria-label="다음 쪽">▸</button>
+  </span>
   <span id="st-pos"></span>
   <span id="st-font"></span>
   <span class="spacer"></span>
   <span id="st-autosave" title="저장하지 않은 변경을 이 컴퓨터에 자동으로 보관한 시각"></span>
   <span id="st-format"></span>
+  <span class="st-zoom">
+    <button type="button" id="st-zoom-out" class="st-btn" title="축소" aria-label="축소">−</button>
+    <input type="range" id="st-zoomslider" min="25" max="400" step="5" value="100" title="확대/축소" aria-label="확대/축소">
+    <button type="button" id="st-zoom-in" class="st-btn" title="확대" aria-label="확대">+</button>
+    <select id="zoom" title="배율" aria-label="배율">
+      <option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option>
+      <option value="125">125%</option><option value="150">150%</option><option value="200">200%</option>
+      <option value="page">쪽 맞춤</option><option value="fit">폭 맞춤</option>
+      <option value="two">두 쪽</option><option value="multi">여러 쪽</option>
+      <option value="custom" hidden></option>
+    </select>
+  </span>
 </footer>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="file-dialog">

@@ -29,7 +29,7 @@ from typing import BinaryIO
 from . import namespaces as ns
 from .archive import HwpxPackage
 from .header import BorderFill, Font, WinBrush
-from .package import preview_text
+from .package import PREVIEW_TEXT_LIMIT, preview_text
 from .picture import HWPUNIT_PER_PIXEL_96DPI, PictureNode, image_info
 from .section import PageSetup, ParagraphNode, RunNode, WriteContext
 from .table import CellNode, TableNode
@@ -1084,7 +1084,14 @@ class HwpxFile:
 
     def to_bytes(self) -> bytes:
         if self._sections_changed and "Preview/PrvText.txt" in self.package:
-            lines = [p.text for p in self.iter_paragraphs()]
+            lines: list[str] = []
+            size = 0
+            for p in self.iter_paragraphs():
+                line = p.text
+                lines.append(line)
+                size += len(line) + 2
+                if size > PREVIEW_TEXT_LIMIT:  # only the beginning is kept
+                    break
             self.package.write("Preview/PrvText.txt", preview_text(lines))
         return self.package.to_bytes()
 

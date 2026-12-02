@@ -1,0 +1,256 @@
+// The built-in commands (see commands.js for the fields). Commands with `el` are the buttons that already existed:
+// a command with `run` is wired here (the ribbon builder attaches the click), a command without it is wired by the
+// feature module that owns the element and the registry only describes it (label, shortcut, placement, state).
+//
+// To add a feature: add its command here (or call registry.define from its own setup function), then list the id in
+// MENUS and in a ribbon group (cmd-layout.js). Nothing else needs the HTML.
+
+import * as Lists from './lists.js';
+import { openCharDialog, openParaDialog } from './dialogs.js';
+import { openTabDialog } from './tabdlg.js';
+import { printDocument } from './print.js';
+import { copySelection, pasteClipboard } from './contextmenu.js';
+import { gotoPageIndex } from './outline.js';
+import { formatShortcut } from './commands.js';
+import * as M from './model.js';
+
+const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
+const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
+const para = (ctx, key) => ctx.st?.paraShape?.[key];
+const heading = ctx => ctx.st?.paraShape?.heading || { type: 'NONE', level: 0 };
+
+export function defineBuiltins(registry, app) {
+  const { toast } = app;
+  const notice = r => { if (r !== true && r) toast(r, 'error'); };
+  const inTable = ctx => ctx.ts.inTable;
+  const block = ctx => !!ctx.ts.block;
+  const toggle = key => ({
+    run: ({ editor }) => editor.toggleChar(key),
+    checked: ctx => {
+      const cs = ctx.st?.charShape;
+      if (!cs) return false;
+      return key === 'underline' ? !!cs.underline && cs.underline !== 'NONE' : !!cs[key];
+    },
+  });
+  const align = (id, el, label, value, shortcut) => ({
+    id, el, label, shortcut,
+    run: ({ editor }) => editor.setPara({ align: value }),
+    checked: ctx => para(ctx, 'align') === value,
+  });
+
+  registry.define([
+    // ------------------------------------------------------------------ file
+    { id: 'file.new', el: 'btn-new', label: '새 문서', menuLabel: '새 문서', run: () => app.newDoc(), keepFocus: true },
+    { id: 'file.open', el: 'btn-open', label: '열기', menuLabel: '열기…', shortcut: 'Mod+O', run: () => app.openDialog('open'), keepFocus: true },
+    { id: 'file.save', el: 'btn-save', label: '저장', menuLabel: '저장하기', shortcut: 'Mod+S', run: () => app.save(), keepFocus: true },
+    { id: 'file.saveas', el: 'btn-saveas', label: '다른 이름으로', menuLabel: '다른 이름으로 저장하기…', tip: '다른 이름으로 저장', shortcut: 'Mod+Shift+S', run: () => app.saveAs(), keepFocus: true },
+    { id: 'file.print', el: 'btn-print', label: '인쇄', menuLabel: '인쇄…', shortcut: 'Mod+P', run: ({ editor }) => printDocument(editor) },
+    { id: 'file.docinfo', el: 'vw-docinfo', label: '문서 정보', menuLabel: '문서 정보…', tip: '문서 정보: 제목, 지은이 등과 글자 수 같은 통계' },
+    { id: 'file.recover', label: '자동 저장본 불러오기', menuLabel: '자동 저장본 불러오기…', icon: '<path d="M3 10a7 7 0 112 5 M3 16v-4h4 M10 6v4l3 2"/>', noRibbon: true,
+      run: async () => { if (!(await app.autosave().check())) toast('복구할 자동 저장본이 없습니다.'); }, keepFocus: true },
+
+    // ------------------------------------------------------------------ edit
+    { id: 'edit.undo', el: 'btn-undo', label: '되돌리기', shortcut: 'Mod+Z', run: ({ editor }) => editor.undo(), enabled: ctx => ctx.editor.undoStack.length > 0 },
+    { id: 'edit.redo', el: 'btn-redo', label: '다시 실행', shortcut: 'Mod+Shift+Z', run: ({ editor }) => editor.redo(), enabled: ctx => ctx.editor.redoStack.length > 0 },
+    { id: 'edit.cut', label: '오려 두기', menuLabel: '잘라내기', shortcut: 'Mod+X', icon: '<circle cx="6" cy="15" r="2.2"/><circle cx="14" cy="15" r="2.2"/><path d="M7 13L14 3 M13 13L6 3"/>',
+      run: ({ editor }) => copySelection(editor, true), enabled: ctx => !M.collapsed(ctx.editor.sel) },
+    { id: 'edit.copy', label: '복사하기', shortcut: 'Mod+C', icon: '<path d="M7 7h9v10H7z M4 13V3h9"/>',
+      run: ({ editor }) => copySelection(editor, false), enabled: ctx => !M.collapsed(ctx.editor.sel) },
+    { id: 'edit.paste', label: '붙이기', shortcut: 'Mod+V', icon: '<path d="M6 4h8v2H6z M5 5H4v12h12V5h-1 M8 10h5 M8 13h5"/>',
+      run: ({ editor }) => pasteClipboard(editor) },
+    { id: 'edit.selectall', label: '모두 선택', shortcut: 'Mod+A', icon: '<path d="M3 3h14v14H3z M6 7h8 M6 10h8 M6 13h5" stroke-dasharray="2 2"/>',
+      run: ({ editor }) => editor.selectAll() },
+    { id: 'edit.find', el: 'btn-find', label: '찾기', menuLabel: '찾기…', shortcut: 'Mod+F', run: ({ app: a }) => a.finder.open(), keepFocus: true },
+    { id: 'edit.replace', el: 'btn-replace', label: '바꾸기', menuLabel: '찾아 바꾸기…', shortcut: 'Mod+H', run: ({ app: a }) => a.finder.open({ replace: true }), keepFocus: true },
+    { id: 'edit.goto', el: 'vw-goto', label: '찾아가기', menuLabel: '찾아가기…', tip: '찾아가기: 쪽, 줄, 책갈피', shortcut: 'Alt+G' },
+
+    // ------------------------------------------------------------------ view
+    { id: 'view.pane', el: 'vw-pane', label: '개요 보기', tip: '개요 보기 / 쪽 목록 창' },
+    { id: 'view.pageoutline', el: 'vw-pageoutline', label: '쪽 윤곽', tip: '쪽 윤곽: 쪽의 여백과 쪽 사이를 보이거나 감춥니다' },
+    { id: 'view.reading', el: 'vw-reading', label: '전체 화면', tip: '전체 화면 읽기 (Esc로 끝냄)' },
+    { id: 'view.ruler', el: 'fmt-ruler', label: '눈금자', menuLabel: '눈금자', tip: '눈금자 보이기/감추기',
+      run: ({ app: a }) => { app.rulerOn = !app.rulerOn; a.ruler().show(app.rulerOn); },
+      checked: () => !!app.rulerOn },
+    { id: 'view.marks', el: 'in-marks', label: '조판 부호', tip: '조판 부호 (책갈피·숨은 설명·하이퍼링크·누름틀 표시)' },
+    ...[['100', '100%', 'M5 5h10v10H5z'], ['page', '쪽 맞춤', 'M6 3h8v14H6z'], ['fit', '폭 맞춤', 'M3 6h14v8H3z M6 10h8'], ['two', '두 쪽', 'M3 5h6v10H3z M11 5h6v10h-6z'], ['multi', '여러 쪽', 'M3 3h5v6H3z M12 3h5v6h-5z M3 11h5v6H3z M12 11h5v6h-5z']]
+      .map(([mode, label, d]) => ({
+        id: `view.zoom.${mode}`, label, menuLabel: mode === '100' ? '100%' : label, icon: `<path d="${d}"/>`,
+        run: ({ editor }) => editor.viewUi.setMode(mode),
+        checked: () => document.getElementById('zoom')?.value === mode,
+      })),
+    ...['50', '75', '125', '150', '200'].map(pct => ({
+      id: `view.zoom.${pct}`, label: `${pct}%`, noRibbon: true,
+      run: ({ editor }) => editor.viewUi.setMode(pct),
+      checked: () => document.getElementById('zoom')?.value === pct,
+    })),
+
+    // ---------------------------------------------------------------- insert
+    { id: 'insert.table', el: 'tb-insert', label: '표 만들기', menuLabel: '표 만들기…', run: () => app.tableDialog('insert'), keepFocus: true },
+    { id: 'insert.picture', el: 'tb-picture', label: '그림', menuLabel: '그림 넣기…', tip: '그림 넣기 (PNG, JPEG, GIF, BMP; 붙여넣기·끌어놓기도 됩니다)' },
+    { id: 'insert.equation', el: 'tb-equation', label: '수식', menuLabel: '수식 넣기…', tip: '수식 넣기', shortcut: 'Ctrl+N, M' },
+    { id: 'insert.chart', el: 'tb-chart', label: '차트', menuLabel: '차트 넣기…', tip: '차트 넣기 / 선택한 차트의 데이터 편집' },
+    { id: 'insert.line', el: 'sb-line', label: '선', tip: '선 (끌어서 그리기)' },
+    { id: 'insert.rect', el: 'sb-rect', label: '사각형', tip: '사각형 (끌어서 그리기)' },
+    { id: 'insert.ellipse', el: 'sb-ellipse', label: '타원', tip: '타원 (끌어서 그리기)' },
+    { id: 'insert.textbox', el: 'sb-textbox', label: '글상자', tip: '글상자 (끌어서 그린 뒤 안에 글 입력)' },
+    { id: 'insert.arc', el: 'sb-arc', label: '호', tip: '호 (끌어서 상자를 그린 뒤 호·부채꼴·활 고르기)' },
+    { id: 'insert.polygon', el: 'sb-polygon', label: '다각형', tip: '다각형 (점을 누르고, 두 번 누르거나 Enter로 끝, Esc로 취소)' },
+    { id: 'insert.curve', el: 'sb-curve', label: '곡선', tip: '곡선 (점을 누르고, 두 번 누르거나 Enter로 끝. Shift+누르기는 직선 구간)' },
+    { id: 'insert.textart', el: 'sb-textart', label: '글맵시', tip: '글맵시 (끌어서 상자를 그린 뒤 글·글꼴·모양 고르기)' },
+    { id: 'insert.connect', el: 'sb-connect', label: '연결선', tip: '연결선 (한 개체의 연결점에서 다른 개체의 연결점까지 끌기)' },
+    { id: 'insert.link', el: 'in-link', label: '하이퍼링크', menuLabel: '하이퍼링크…', shortcut: 'Ctrl+K, H' },
+    { id: 'insert.bookmark', el: 'in-bookmark', label: '책갈피', menuLabel: '책갈피…', shortcut: 'Ctrl+K, B' },
+    { id: 'insert.click', el: 'in-click', label: '누름틀', menuLabel: '누름틀 만들기/고치기…', tip: '누름틀 만들기/고치기', shortcut: 'Ctrl+K, E' },
+    { id: 'insert.comment', el: 'in-comment', label: '숨은 설명', menuLabel: '숨은 설명…', shortcut: 'Ctrl+N, H' },
+    { id: 'insert.charmap', el: 'in-charmap', label: '문자표', menuLabel: '문자표…', shortcut: 'Ctrl+F10' },
+    { id: 'insert.date', el: 'in-date', label: '날짜/시간', menuLabel: '날짜/시간 넣기…', tip: '날짜/시간 넣기', shortcut: 'Ctrl+K, D' },
+    { id: 'insert.footnote', el: 'fb-footnote', label: '각주', shortcut: 'Ctrl+N, N' },
+    { id: 'insert.endnote', el: 'fb-endnote', label: '미주', shortcut: 'Ctrl+N, E' },
+    { id: 'insert.toc', el: 'vw-toc', label: '차례 만들기', menuLabel: '차례 만들기…', tip: '차례 만들기: 개요 수준이나 캡션으로 차례를 만들어 캐럿 자리에 넣습니다' },
+    { id: 'insert.tocrefresh', el: 'vw-toc-refresh', label: '차례 새로 고침', tip: '차례 새로 고침: 제목과 쪽 번호를 다시 맞춥니다' },
+
+    // ---------------------------------------------------------------- format
+    { id: 'format.style', el: 'fmt-styledlg', label: '스타일', menuLabel: '스타일…', shortcut: 'F6' },
+    { id: 'format.char', el: 'fmt-chardlg', label: '글자 모양', menuLabel: '글자 모양…', shortcut: 'Alt+L', run: ({ editor }) => openCharDialog(editor), keepFocus: true },
+    { id: 'format.para', el: 'fmt-paradlg', label: '문단 모양', menuLabel: '문단 모양…', shortcut: 'Alt+T', run: ({ editor }) => openParaDialog(editor), keepFocus: true },
+    { id: 'format.tabs', el: 'fmt-tabdlg', label: '탭 설정', menuLabel: '탭 설정…', tip: '탭 설정 (탭 위치·종류·채움)', run: ({ editor }) => openTabDialog(editor, { def: editor.currentTabs() }), keepFocus: true },
+    { id: 'format.bold', el: 'fmt-bold', label: '진하게', shortcut: 'Mod+B', ...toggle('bold') },
+    { id: 'format.italic', el: 'fmt-italic', label: '기울임', shortcut: 'Mod+I', ...toggle('italic') },
+    { id: 'format.underline', el: 'fmt-underline', label: '밑줄', shortcut: 'Mod+U', ...toggle('underline') },
+    { id: 'format.strike', el: 'fmt-strike', label: '취소선', ...toggle('strike') },
+    { id: 'format.sup', el: 'fmt-sup', label: '위 첨자', ...toggle('sup') },
+    { id: 'format.sub', el: 'fmt-sub', label: '아래 첨자', ...toggle('sub') },
+    { id: 'format.bigger', el: 'fmt-bigger', label: '글자 크게', shortcut: 'Mod+]', run: ({ editor }) => editor.stepSize(1) },
+    { id: 'format.smaller', el: 'fmt-smaller', label: '글자 작게', shortcut: 'Mod+[', run: ({ editor }) => editor.stepSize(-1) },
+    { id: 'format.noshade', el: 'fmt-noshade', label: '형광펜 지우기', run: ({ editor }) => editor.setChar({ shade: null }) },
+    align('format.justify', 'fmt-justify', '양쪽 정렬', 'JUSTIFY', 'Mod+Shift+M'),
+    align('format.left', 'fmt-left', '왼쪽 정렬', 'LEFT', 'Mod+Shift+L'),
+    align('format.center', 'fmt-center', '가운데 정렬', 'CENTER', 'Mod+Shift+C'),
+    align('format.right', 'fmt-right', '오른쪽 정렬', 'RIGHT', 'Mod+Shift+R'),
+    align('format.distribute', 'fmt-distribute', '배분 정렬', 'DISTRIBUTE', 'Mod+Shift+T'),
+    { id: 'format.bullet', el: 'fmt-bullet', label: '글머리표', run: ({ editor }) => Lists.toggleBullet(editor), checked: ctx => heading(ctx).type === 'BULLET' },
+    { id: 'format.bulletmenu', el: 'fmt-bullet-menu', label: '글머리표 모양', noMenu: true, cls: 'narrow' },
+    { id: 'format.number', el: 'fmt-number', label: '문단 번호', run: ({ editor }) => Lists.toggleNumber(editor), checked: ctx => heading(ctx).type === 'NUMBER' },
+    { id: 'format.numbermenu', el: 'fmt-number-menu', label: '문단 번호 모양', noMenu: true, cls: 'narrow' },
+    { id: 'format.leveldown', el: 'fmt-level-down', label: '한 수준 감소', menuLabel: '수준 감소', shortcut: 'Mod+NumPad−', run: ({ editor }) => Lists.shiftLevel(editor, -1),
+      enabled: ctx => heading(ctx).type !== 'NONE' && heading(ctx).level > 0 },
+    { id: 'format.levelup', el: 'fmt-level-up', label: '한 수준 증가', menuLabel: '수준 증가', shortcut: 'Mod+NumPad＋', run: ({ editor }) => Lists.shiftLevel(editor, 1),
+      enabled: ctx => heading(ctx).type !== 'NONE' && heading(ctx).level < Lists.MAX_LEVEL },
+    { id: 'format.object', el: 'sb-props', label: '개체 속성', menuLabel: '개체 속성…', tip: '개체 속성 (그림·도형을 두 번 누르거나 Alt+Enter)', shortcut: 'Alt+Enter' },
+    { id: 'format.select', el: 'sb-select', label: '개체 선택', tip: '개체 선택 (끌어서 상자 안의 개체를 모두 고르기. Shift+누르기로도 여러 개 선택)' },
+    { id: 'format.group', el: 'sb-group', label: '묶기', menuLabel: '개체 묶기', shortcut: 'G' },
+    { id: 'format.ungroup', el: 'sb-ungroup', label: '풀기', menuLabel: '개체 풀기', shortcut: 'U' },
+    { id: 'format.front', label: '맨 앞으로', menuLabel: '맨 앞으로', icon: '<path d="M3 7h9v9H3z M8 3h9v9H8z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'front'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
+    { id: 'format.forward', label: '앞으로', menuLabel: '앞으로', icon: '<path d="M3 8h8v8H3z M9 4h8v8H9z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'forward'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
+    { id: 'format.backward', label: '뒤로', menuLabel: '뒤로', icon: '<path d="M9 4h8v8H9z M3 8h8v8H3z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'backward'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
+    { id: 'format.back', label: '맨 뒤로', menuLabel: '맨 뒤로', icon: '<path d="M8 3h9v9H8z M3 7h9v9H3z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'back'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
+    { id: 'format.rot90', label: '오른쪽으로 90도', menuLabel: '오른쪽으로 90도 돌리기', icon: '<path d="M15 10a5 5 0 11-2-4 M15 3v4h-4"/>',
+      run: c => { const o = objectOf(c); c.editor.rotateObject(o.item.c, { angle: ((o.item.angle || 0) + 90) % 360 }); }, enabled: ctx => hasObject(ctx) && !!ctx.editor.rotateObject },
+    { id: 'format.fliph', label: '좌우 대칭', icon: '<path d="M10 3v14 M7 6L3 15h4z M13 6l4 9h-4z"/>', run: c => c.editor.flipObject(objectOf(c).item.c, 'h'), enabled: ctx => hasObject(ctx) && !!ctx.editor.flipObject },
+    { id: 'format.flipv', label: '상하 대칭', icon: '<path d="M3 10h14 M6 7l9-4v4z M6 13l9 4v-4z"/>', run: c => c.editor.flipObject(objectOf(c).item.c, 'v'), enabled: ctx => hasObject(ctx) && !!ctx.editor.flipObject },
+
+    // ------------------------------------------------------------------ page
+    { id: 'page.setup', el: 'pg-setup', label: '편집 용지', menuLabel: '편집 용지…', shortcut: 'F7' },
+    { id: 'page.border', el: 'pg-border', label: '쪽 테두리', menuLabel: '쪽 테두리/배경…', tip: '쪽 테두리/배경' },
+    { id: 'page.break', el: 'btn-pagebreak', label: '쪽 나누기', shortcut: 'Mod+Enter', run: ({ editor }) => editor.splitParagraph({ pageBreak: true }) },
+    { id: 'page.section', el: 'pg-section', label: '구역 나누기', shortcut: 'Alt+Shift+Enter' },
+    { id: 'page.columns', el: 'pg-columns', label: '다단 설정', menuLabel: '다단 설정…', tip: '다단 설정 (단 개수·종류·너비·구분선)' },
+    { id: 'page.colbreak', el: 'pg-colbreak', label: '단 나누기', shortcut: 'Ctrl+Shift+Enter' },
+    { id: 'page.colsplit', el: 'pg-colsplit', label: '다단 나누기', tip: '다단 나누기: 여기부터 새 다단', shortcut: 'Ctrl+Alt+Enter' },
+    { id: 'page.newnum', el: 'pg-newnum', label: '새 번호로', menuLabel: '새 번호로 시작…', tip: '새 번호로 시작' },
+    { id: 'page.hide', el: 'pg-hide', label: '감추기', menuLabel: '감추기…', tip: '감추기 (머리말·꼬리말·쪽 번호·테두리·배경)' },
+    { id: 'page.header', el: 'fb-header', label: '머리말', menuLabel: '머리말 넣기/고치기…', tip: '머리말 넣기/고치기 (쪽 → 머리말/꼬리말)' },
+    { id: 'page.footer', el: 'fb-footer', label: '꼬리말', menuLabel: '꼬리말 넣기/고치기…', tip: '꼬리말 넣기/고치기' },
+    { id: 'page.furnitureDel', el: 'fb-remove', label: '머리말/꼬리말 지우기', tip: '커서가 있는 머리말/꼬리말 지우기' },
+    { id: 'page.number', el: 'fb-pagenum', label: '쪽 번호', menuLabel: '쪽 번호 매기기…', tip: '쪽 번호 매기기' },
+
+    // ----------------------------------------------------------------- table
+    { id: 'table.rowAbove', el: 'tb-row-above', label: '위 줄 추가', menuLabel: '위쪽에 줄 추가', tip: '위에 줄 추가', run: ({ editor }) => editor.addRow(false), enabled: inTable },
+    { id: 'table.rowBelow', el: 'tb-row-below', label: '아래 줄 추가', menuLabel: '아래쪽에 줄 추가', tip: '아래에 줄 추가', shortcut: 'Ctrl+Enter', run: ({ editor }) => editor.addRow(true), enabled: inTable },
+    { id: 'table.colLeft', el: 'tb-col-left', label: '왼쪽 칸 추가', menuLabel: '왼쪽에 칸 추가', tip: '왼쪽에 칸 추가', run: ({ editor }) => editor.addColumn(false), enabled: inTable },
+    { id: 'table.colRight', el: 'tb-col-right', label: '오른쪽 칸 추가', menuLabel: '오른쪽에 칸 추가', tip: '오른쪽에 칸 추가', run: ({ editor }) => editor.addColumn(true), enabled: inTable },
+    { id: 'table.delRow', el: 'tb-del-row', label: '줄 지우기', run: ({ editor }) => editor.removeRows(), enabled: inTable },
+    { id: 'table.delCol', el: 'tb-del-col', label: '칸 지우기', run: ({ editor }) => editor.removeColumns(), enabled: inTable },
+    { id: 'table.delTable', el: 'tb-del-table', label: '표 지우기', run: ({ editor }) => editor.removeTable(), enabled: inTable },
+    { id: 'table.cellBlock', el: 'tb-cellblock', label: '셀 블록', menuLabel: '셀 블록 지정', tip: '셀 블록 지정', shortcut: 'F5', run: ({ editor }) => editor.cycleCellSel(), enabled: inTable, checked: ctx => !!ctx.ts.block },
+    { id: 'table.merge', el: 'tb-merge', label: '셀 합치기', tip: '셀 합치기 (셀 블록에서 M)', run: ({ editor }) => editor.mergeCells(), enabled: ctx => !!ctx.ts.canMerge },
+    { id: 'table.split', el: 'tb-split', label: '셀 나누기', menuLabel: '셀 나누기…', tip: '셀 나누기 (S)', run: () => app.tableDialog('split'), enabled: ctx => !!ctx.ts.canSplit, keepFocus: true },
+    { id: 'table.noFill', el: 'tb-nofill', label: '셀 배경 지우기', run: ({ editor }) => editor.setCellFill(null), enabled: inTable },
+    { id: 'table.borderOn', el: 'tb-border-on', label: '테두리', menuLabel: '셀 테두리 모두 그리기', tip: '셀 테두리 모두 그리기', run: ({ editor }) => editor.setCellBorders(true), enabled: inTable },
+    { id: 'table.borderOff', el: 'tb-border-off', label: '테두리 없음', menuLabel: '셀 테두리 없애기', tip: '셀 테두리 없애기', run: ({ editor }) => editor.setCellBorders(false), enabled: inTable },
+    { id: 'table.props', el: 'tb-props', label: '표/셀 속성', menuLabel: '표/셀 속성…', tip: '표/셀 속성 (셀 블록에서 P)', run: ({ editor }) => editor.openTableProps(), enabled: inTable },
+    { id: 'table.equalW', el: 'tb-equal-w', label: '너비 같게', menuLabel: '셀 너비를 같게', tip: '셀 너비를 같게 (셀 블록에서 W)', run: ({ editor }) => editor.equalizeWidths(), enabled: block },
+    { id: 'table.equalH', el: 'tb-equal-h', label: '높이 같게', menuLabel: '셀 높이를 같게', tip: '셀 높이를 같게 (셀 블록에서 H)', run: ({ editor }) => editor.equalizeHeights(), enabled: block },
+    { id: 'table.grid', el: 'tb-grid', label: '줄/칸 수', menuLabel: '줄/칸 개수 정하기…', tip: '줄/칸 개수 정하기', run: ({ editor }) => editor.openGridDialog(), enabled: inTable },
+    { id: 'table.splitTable', el: 'tb-split-table', label: '표 나누기', shortcut: 'Ctrl+N, A', run: ({ editor }) => notice(editor.splitTable()), enabled: inTable },
+    { id: 'table.joinTable', el: 'tb-join-table', label: '표 붙이기', shortcut: 'Ctrl+N, Z', run: ({ editor }) => notice(editor.joinTable()), enabled: inTable },
+    { id: 'table.sum', el: 'tb-sum', label: '합계', menuLabel: '블록 합계', tip: '블록 합계 (셀 블록에서)', shortcut: 'Mod+Shift+S', run: ({ editor }) => notice(editor.calcBlock('sum')), enabled: block },
+    { id: 'table.avg', el: 'tb-avg', label: '평균', menuLabel: '블록 평균', tip: '블록 평균 (셀 블록에서)', shortcut: 'Mod+Shift+A', run: ({ editor }) => notice(editor.calcBlock('avg')), enabled: block },
+    { id: 'table.prod', el: 'tb-prod', label: '곱', menuLabel: '블록 곱', tip: '블록 곱 (셀 블록에서)', shortcut: 'Mod+Shift+P', run: ({ editor }) => notice(editor.calcBlock('prod')), enabled: block },
+    { id: 'table.sort', el: 'tb-sort', label: '정렬', menuLabel: '블록 정렬…', tip: '블록 정렬', run: ({ editor }) => editor.openSortDialog(), enabled: block },
+    { id: 'table.toText', el: 'tb-to-text', label: '표→글', menuLabel: '표를 문자열로…', tip: '표를 문자열로', run: ({ editor }) => editor.openConvertDialog(false), enabled: inTable },
+    { id: 'table.toTable', el: 'tb-to-table', label: '글→표', menuLabel: '문자열을 표로…', tip: '문자열을 표로 (글을 블록으로 지정한 뒤)', run: ({ editor }) => editor.openConvertDialog(true) },
+
+    // ---------------------------------------------------------------- review
+    { id: 'review.record', el: 'tr-record', label: '변경 내용 기록', shortcut: 'Ctrl+Shift+E' },
+    { id: 'review.accept', el: 'tr-accept', label: '적용', menuLabel: '변경 내용 적용', tip: '변경 내용 적용 (캐럿 또는 선택한 곳의 변경)' },
+    { id: 'review.reject', el: 'tr-reject', label: '취소', menuLabel: '변경 내용 취소', tip: '변경 내용 취소 (캐럿 또는 선택한 곳의 변경)' },
+    { id: 'review.acceptAll', el: 'tr-accept-all', label: '모두 적용', menuLabel: '모든 변경 내용 적용', tip: '모든 변경 내용 적용' },
+    { id: 'review.rejectAll', el: 'tr-reject-all', label: '모두 취소', menuLabel: '모든 변경 내용 취소', tip: '모든 변경 내용 취소' },
+    { id: 'review.author', el: 'tr-author', label: '작성자…', menuLabel: '변경 내용 작성자…', tip: '변경 내용 작성자', glyph: '작성자…' },
+    ...[['all', '최종본 및 변경 내용'], ['final', '최종본'], ['original', '원본']].map(([v, label]) => ({
+      id: `review.view.${v}`, label, noRibbon: true,
+      run: () => { const s = document.getElementById('tr-view'); s.value = v; s.dispatchEvent(new Event('change')); },
+      checked: () => document.getElementById('tr-view')?.value === v,
+    })),
+
+    // ----------------------------------------------------------------- tools
+    { id: 'tools.shortcuts', label: '단축키 목록', noRibbon: true, menuLabel: '단축키 목록…', icon: '<path d="M3 5h14v10H3z M6 8h1 M9 8h1 M12 8h1 M6 11h8"/>', run: () => showShortcuts(registry), keepFocus: true },
+    { id: 'security.password', noRibbon: true, label: '문서 암호 설정', menuLabel: '문서 암호 설정…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
+    { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
+  ]);
+
+  // buttons whose module keeps aria-pressed itself
+  for (const id of ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon', 'insert.curve',
+    'insert.textart', 'insert.connect', 'format.select', 'view.pane', 'view.marks', 'view.reading', 'view.pageoutline', 'review.record']) {
+    registry.get(id).toggle = true;
+  }
+  registry.get('view.pageoutline').pressed = true;
+}
+
+// A dialog listing every command with a shortcut (read from the registry).
+function showShortcuts(registry) {
+  document.getElementById('shortcuts-dialog')?.remove();
+  const dlg = document.createElement('dialog');
+  dlg.id = 'shortcuts-dialog';
+  dlg.className = 'fmt-dialog';
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const h2 = document.createElement('h2');
+  h2.textContent = '단축키 목록';
+  const list = document.createElement('div');
+  list.className = 'shortcut-list';
+  for (const c of registry.all()) {
+    if (!c.shortcut) continue;
+    const row = document.createElement('div');
+    row.className = 'sc-row';
+    const name = document.createElement('span');
+    name.textContent = c.menuLabel.replace(/…$/, '');
+    const key = document.createElement('kbd');
+    key.textContent = formatShortcut(c.shortcut);
+    row.append(name, key);
+    list.append(row);
+  }
+  const buttons = document.createElement('div');
+  buttons.className = 'buttons';
+  const ok = document.createElement('button');
+  ok.type = 'submit';
+  ok.className = 'primary';
+  ok.textContent = '닫기';
+  buttons.append(ok);
+  form.append(h2, list, buttons);
+  dlg.append(form);
+  document.body.append(dlg);
+  dlg.addEventListener('close', () => { dlg.remove(); registry.editor?.focus(); });
+  dlg.showModal();
+}

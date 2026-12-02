@@ -13,12 +13,15 @@ import { setupContextMenu } from './contextmenu.js';
 import { installStyles, setupStylesUi } from './styles.js';
 import { installBorders, openPageBorderDialog } from './borders.js';
 import { installFormat2 } from './format2.js';
-import { openTabDialog } from './tabdlg.js';
 import { setupRuler } from './ruler.js';
 
+import { registry } from './commands.js';
+import { defineBuiltins } from './cmd-defs.js';
+import { buildRibbon } from './ribbon.js';
+import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
 import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
-import { setupOutlineUi } from './outline.js';
+import { setupOutlineUi, gotoPageIndex } from './outline.js';
 import { setupTocUi } from './toc.js';
 import { setupDocInfoUi } from './docinfo.js';
 
@@ -71,6 +74,20 @@ const finder = new Finder(editor, { toast: m => toast(m) });
 window.finder = finder;
 window.printApi = { preparePrint: () => preparePrint(editor), cleanupPrint };
 
+// The command registry, the ribbon, the format row and the menu bar are built before the feature modules look
+// for their buttons by id (js/commands.js, cmd-defs.js, cmd-layout.js, ribbon.js, menubar.js).
+registry.init({
+  editor, finder, toast: m => toast(m),
+  ruler: () => ruler, autosave: () => autosaveUi,
+  newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
+});
+defineBuiltins(registry, registry.app);
+const ribbonUi = buildRibbon({ registry, ribbon: $('#ribbon'), formatRow: $('#formatbar') });
+const menubarUi = buildMenubar({ registry, bar: $('#menubar') });
+window.registry = registry;
+window.ribbonUi = ribbonUi;
+window.menubarUi = menubarUi;
+
 function toast(message, kind = 'info') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
@@ -84,6 +101,10 @@ function refreshStatus() {
   const st = editor.status();
   const zones = { header: '머리말', footer: '꼬리말', footnote: '각주', endnote: '미주', body: '' };
   $('#st-page').textContent = `${st.page}/${st.pages} 쪽`;
+  $('#st-prev').disabled = st.page <= 1;
+  $('#st-next').disabled = st.page >= st.pages;
+  const slider = $('#st-zoomslider');
+  if (document.activeElement !== slider) slider.value = String(Math.round(editor.zoom * 100));
   $('#st-pos').textContent = `${st.section}구역 · ${st.para}문단 · ${st.line}줄 · ${st.col}칸${zones[st.zone] ? ` · ${zones[st.zone]}` : ''}`;
   $('#st-font').textContent = `${st.face} ${Number(st.size.toFixed(1))}pt`;
   $('#st-format').textContent = state.info.saveFormat === 'hwp' ? 'HWP 5.0' : 'HWPX';
@@ -93,10 +114,10 @@ function refreshStatus() {
   $('#doc-dirty').hidden = !dirty;
   guardUnload(dirty);
   document.title = `${dirty ? '* ' : ''}${state.info.name} - opendocs-hwp`;
-  $('#btn-undo').disabled = !editor.undoStack.length;
-  $('#btn-redo').disabled = !editor.redoStack.length;
   refreshFormat(st);
-  refreshTableBar();
+  const ts = editor.tableState();
+  $('#tb-fill').disabled = !ts.inTable;
+  registry.refresh({ st, ts }); // enabled / pressed state of every command, the contextual ribbon tabs
   outlineUi.refresh();
   furnitureUi.refresh();
   pageUi.refresh();
@@ -150,14 +171,6 @@ function refreshFormat(st) {
   const ps = st.paraShape;
   if (!cs || !ps) return;
   if (editor.doc.styles !== styleOptionsFor) fillStyleOptions();
-  const press = (id, on) => $(id).setAttribute('aria-pressed', on ? 'true' : 'false');
-  press('#fmt-bold', cs.bold);
-  press('#fmt-italic', cs.italic);
-  press('#fmt-underline', cs.underline && cs.underline !== 'NONE');
-  press('#fmt-strike', cs.strike);
-  press('#fmt-sup', cs.sup);
-  press('#fmt-sub', cs.sub);
-  for (const b of document.querySelectorAll('[data-align]')) press(`#${b.id}`, b.dataset.align === ps.align);
   if (document.activeElement !== $('#fmt-face')) $('#fmt-face').value = cs.faces[0] || '';
   if (document.activeElement !== $('#fmt-size')) $('#fmt-size').value = Number((cs.size / 100).toFixed(1));
   $('#fmt-color-bar').style.background = cs.color || '#000000';
@@ -169,12 +182,8 @@ function refreshFormat(st) {
   other.textContent = ps.lineType === 'PERCENT' ? `${ps.lineValue}%` : `${{ FIXED: '고정', AT_LEAST: '최소', BETWEEN_LINES: '여백' }[ps.lineType] || ''} ${Number((ps.lineValue / 100).toFixed(1))}pt`;
   if (document.activeElement !== line) line.value = known ? String(ps.lineValue) : 'other';
   const h = ps.heading || { type: 'NONE' };
-  press('#fmt-bullet', h.type === 'BULLET');
-  press('#fmt-number', h.type === 'NUMBER');
   $('#fmt-bullet').title = h.type === 'BULLET' ? `글머리표 (${h.level + 1}수준)` : '글머리표';
   $('#fmt-number').title = h.type === 'NUMBER' ? `문단 번호 (${h.level + 1}수준)` : h.type === 'OUTLINE' ? `개요 (${h.level + 1}수준)` : '문단 번호';
-  $('#fmt-level-down').disabled = h.type === 'NONE' || h.level <= 0;
-  $('#fmt-level-up').disabled = h.type === 'NONE' || h.level >= Lists.MAX_LEVEL;
 }
 
 // ------------------------------------------------- bullets & numbering --
@@ -196,10 +205,6 @@ function popup(anchor, build) {
 }
 document.addEventListener('mousedown', e => { if (menu && !menu.contains(e.target) && !e.target.closest('.narrow')) closeMenu(); });
 
-$('#fmt-bullet').addEventListener('click', () => { Lists.toggleBullet(editor); editor.focus(); });
-$('#fmt-number').addEventListener('click', () => { Lists.toggleNumber(editor); editor.focus(); });
-$('#fmt-level-up').addEventListener('click', () => { Lists.shiftLevel(editor, 1); editor.focus(); });
-$('#fmt-level-down').addEventListener('click', () => { Lists.shiftLevel(editor, -1); editor.focus(); });
 $('#fmt-bullet-menu').addEventListener('click', e => popup(e.currentTarget, m => {
   const grid = document.createElement('div');
   grid.className = 'chars';
@@ -231,43 +236,27 @@ $('#fmt-number-menu').addEventListener('click', e => popup(e.currentTarget, m =>
   });
   m.append(list);
 }));
-$('#fmt-chardlg').addEventListener('click', () => openCharDialog(editor));
-$('#fmt-paradlg').addEventListener('click', () => openParaDialog(editor));
-$('#fmt-tabdlg').addEventListener('click', () => openTabDialog(editor, { def: editor.currentTabs() }));
 const ruler = setupRuler(editor, $('#ruler'));
 window.ruler = ruler;
 // the zoom box, Ctrl+wheel and the view modes (js/view.js) all go through editor.setZoom: the ruler follows
 const setZoomPlain = editor.setZoom.bind(editor);
-editor.setZoom = z => { const r = setZoomPlain(z); ruler.refresh(); return r; };
-$('#fmt-ruler').addEventListener('click', e => {
-  const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
-  e.currentTarget.setAttribute('aria-pressed', String(on));
-  ruler.show(on);
-  editor.focus();
-});
-$('#btn-find').addEventListener('click', () => finder.open());
-$('#btn-replace').addEventListener('click', () => finder.open({ replace: true }));
-$('#btn-print').addEventListener('click', () => printDocument(editor));
-
-const formatButtons = {
-  '#fmt-bold': () => editor.toggleChar('bold'),
-  '#fmt-italic': () => editor.toggleChar('italic'),
-  '#fmt-underline': () => editor.toggleChar('underline'),
-  '#fmt-strike': () => editor.toggleChar('strike'),
-  '#fmt-sup': () => editor.toggleChar('sup'),
-  '#fmt-sub': () => editor.toggleChar('sub'),
-  '#fmt-bigger': () => editor.stepSize(1),
-  '#fmt-smaller': () => editor.stepSize(-1),
-  '#fmt-noshade': () => editor.setChar({ shade: null }),
+editor.setZoom = z => {
+  const r = setZoomPlain(z);
+  ruler.refresh();
+  const slider = $('#st-zoomslider');
+  if (document.activeElement !== slider) slider.value = String(Math.round(editor.zoom * 100));
+  return r;
 };
-for (const [id, run] of Object.entries(formatButtons)) {
-  $(id).addEventListener('mousedown', e => e.preventDefault());
-  $(id).addEventListener('click', () => { run(); editor.focus(); });
-}
-for (const b of document.querySelectorAll('[data-align]')) {
-  b.addEventListener('mousedown', e => e.preventDefault());
-  b.addEventListener('click', () => { editor.setPara({ align: b.dataset.align }); editor.focus(); });
-}
+
+// status bar: page buttons and the zoom slider (the zoom box itself is set up in js/view.js)
+$('#st-prev').addEventListener('click', () => { gotoPageIndex(editor, editor.status().page - 2); editor.focus(); });
+$('#st-next').addEventListener('click', () => { gotoPageIndex(editor, editor.status().page); editor.focus(); });
+$('#st-page').addEventListener('click', () => registry.run('edit.goto'));
+$('#st-zoomslider').addEventListener('input', e => viewUi.setMode(e.target.value));
+$('#st-zoomslider').addEventListener('change', () => editor.focus());
+const stepZoom = dir => viewUi.setMode(String(Math.max(25, Math.min(400, Math.round(editor.zoom * 100 / 5) * 5 + dir * 10))));
+$('#st-zoom-out').addEventListener('click', () => { stepZoom(-1); editor.focus(); });
+$('#st-zoom-in').addEventListener('click', () => { stepZoom(1); editor.focus(); });
 $('#fmt-style').addEventListener('change', e => { editor.applyStyle(Number(e.target.value)); editor.focus(); });
 $('#fmt-face').addEventListener('change', e => {
   const face = e.target.value.trim();
@@ -396,38 +385,8 @@ async function tableDialog(name) {
   }
 }
 
-const tableButtons = {
-  '#tb-insert': () => tableDialog('insert'),
-  '#tb-row-above': () => editor.addRow(false),
-  '#tb-row-below': () => editor.addRow(true),
-  '#tb-col-left': () => editor.addColumn(false),
-  '#tb-col-right': () => editor.addColumn(true),
-  '#tb-del-row': () => editor.removeRows(),
-  '#tb-del-col': () => editor.removeColumns(),
-  '#tb-del-table': () => editor.removeTable(),
-  '#tb-cellblock': () => editor.cycleCellSel(),
-  '#tb-merge': () => editor.mergeCells(),
-  '#tb-split': () => tableDialog('split'),
-  '#tb-nofill': () => editor.setCellFill(null),
-  '#tb-border-on': () => editor.setCellBorders(true),
-  '#tb-border-off': () => editor.setCellBorders(false),
-};
-for (const [id, run] of Object.entries(tableButtons)) {
-  $(id).addEventListener('mousedown', e => e.preventDefault());
-  $(id).addEventListener('click', () => { run(); if (!$('dialog.form')) editor.focus(); });
-}
 $('#tb-fill').addEventListener('input', e => { $('#tb-fill-bar').style.background = e.target.value; });
 $('#tb-fill').addEventListener('change', e => { editor.setCellFill(e.target.value.toUpperCase()); editor.focus(); });
-
-function refreshTableBar() {
-  const ts = editor.tableState();
-  for (const id of Object.keys(tableButtons)) if (id !== '#tb-insert') $(id).disabled = !ts.inTable;
-  $('#tb-fill').disabled = !ts.inTable;
-  $('#tb-merge').disabled = !ts.canMerge;
-  $('#tb-split').disabled = !ts.canSplit;
-  $('#tb-cellblock').setAttribute('aria-pressed', ts.block ? 'true' : 'false');
-  refreshTable2Bar();
-}
 
 const furnitureUi = setupFurnitureUi({ editor, ask, toast, $ });
 const pageUi = setupPageUi({ editor, toast, $ });
@@ -588,15 +547,7 @@ dialog.addEventListener('close', () => editor.focus());
 
 // ---------------------------------------------------------------- toolbar --
 
-$('#btn-new').addEventListener('click', newDoc);
-$('#btn-open').addEventListener('click', () => openDialog('open'));
-$('#btn-save').addEventListener('click', () => save());
-$('#btn-saveas').addEventListener('click', saveAs);
-$('#btn-undo').addEventListener('click', () => { editor.undo(); editor.focus(); });
-$('#btn-redo').addEventListener('click', () => { editor.redo(); editor.focus(); });
-$('#btn-pagebreak').addEventListener('click', () => { editor.splitParagraph({ pageBreak: true }); editor.focus(); });
 // (the zoom box and the view modes are set up in js/view.js)
-for (const b of document.querySelectorAll('.toolbar button')) b.addEventListener('mousedown', e => e.preventDefault());
 
 window.addEventListener('keydown', e => {
   const mod = /Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey;
@@ -666,31 +617,6 @@ setupMarksUi({ editor, toast, $ });
 setupTableResize(editor);
 editor.onNotice = message => toast(message, 'error');
 
-// 표 2: properties, equal sizes, split/join, formulas, sort, conversions
-const table2Buttons = {
-  '#tb-props': () => editor.openTableProps(),
-  '#tb-equal-w': () => editor.equalizeWidths(),
-  '#tb-equal-h': () => editor.equalizeHeights(),
-  '#tb-grid': () => editor.openGridDialog(),
-  '#tb-split-table': () => notice(editor.splitTable()),
-  '#tb-join-table': () => notice(editor.joinTable()),
-  '#tb-sum': () => notice(editor.calcBlock('sum')),
-  '#tb-avg': () => notice(editor.calcBlock('avg')),
-  '#tb-prod': () => notice(editor.calcBlock('prod')),
-  '#tb-sort': () => editor.openSortDialog(),
-  '#tb-to-text': () => editor.openConvertDialog(false),
-  '#tb-to-table': () => editor.openConvertDialog(true),
-};
-function notice(result) { if (result !== true && result) toast(result, 'error'); }
-for (const [id, run] of Object.entries(table2Buttons)) {
-  $(id).addEventListener('mousedown', e => e.preventDefault());
-  $(id).addEventListener('click', () => { run(); if (!$('dialog')) editor.focus(); });
-}
-function refreshTable2Bar() {
-  const ts = editor.tableState();
-  for (const id of Object.keys(table2Buttons)) if (id !== '#tb-to-table') $(id).disabled = !ts.inTable;
-  for (const id of ['#tb-sum', '#tb-avg', '#tb-prod', '#tb-sort', '#tb-equal-w', '#tb-equal-h']) $(id).disabled = !ts.block;
-}
 setupTrackUi({ editor, toast, $ });
 const outlineUi = setupOutlineUi({ editor, $ });
 setupTocUi({ editor, toast, $ });

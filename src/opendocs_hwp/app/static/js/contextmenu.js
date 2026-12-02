@@ -4,9 +4,9 @@
 // and Shift+F10; arrow keys move, Enter runs, Esc / a click elsewhere closes.
 
 import * as M from './model.js';
-import { openCharDialog, openParaDialog } from './dialogs.js';
 import { openPageSetupDialog } from './pagesetup.js';
 import { openColumnsDialog } from './columns.js';
+import { registry, formatShortcut } from './commands.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
@@ -44,43 +44,47 @@ export function menuItems(editor, { toast = () => {} } = {}) {
   const out = [];
   const add = (id, label, run, { enabled = true, key = '' } = {}) => out.push({ id, label, run, enabled, key });
   const sep = () => { if (out.length && !out[out.length - 1].sep) out.push({ sep: true }); };
+  // an item that is a registry command: label, shortcut, enabled state and action come from commands.js
+  const addCmd = (id, cmdId, { label, key } = {}) => {
+    const c = registry.get(cmdId);
+    out.push({ id, label: label ?? c.menuLabel, run: () => registry.run(c), enabled: registry.isEnabled(c), key: key ?? formatShortcut(c.shortcut) });
+  };
 
-  add('cut', '잘라내기', () => copySelection(editor, true), { enabled: sel, key: `${MOD}X` });
-  add('copy', '복사하기', () => copySelection(editor, false), { enabled: sel, key: `${MOD}C` });
-  add('paste', '붙이기', () => pasteClipboard(editor), { key: `${MOD}V` });
+  addCmd('cut', 'edit.cut');
+  addCmd('copy', 'edit.copy');
+  addCmd('paste', 'edit.paste');
   sep();
-  add('char', '글자 모양…', () => openCharDialog(editor), { key: 'Alt+L' });
-  add('para', '문단 모양…', () => openParaDialog(editor), { key: 'Alt+T' });
+  addCmd('char', 'format.char');
+  addCmd('para', 'format.para');
 
   const ts = editor.tableState();
   if (ts.inTable) {
     sep();
-    add('row-above', '위쪽에 줄 추가', () => editor.addRow(false));
-    add('row-below', '아래쪽에 줄 추가', () => editor.addRow(true));
-    add('col-left', '왼쪽에 칸 추가', () => editor.addColumn(false));
-    add('col-right', '오른쪽에 칸 추가', () => editor.addColumn(true));
-    add('row-del', '줄 지우기', () => editor.removeRows());
-    add('col-del', '칸 지우기', () => editor.removeColumns());
-    add('merge', '셀 합치기', () => editor.mergeCells(), { enabled: ts.canMerge });
-    add('split', '셀 나누기…', () => editor.onDialog('split'), { enabled: ts.canSplit });
-    add('table-del', '표 지우기', () => editor.removeTable());
+    addCmd('row-above', 'table.rowAbove');
+    addCmd('row-below', 'table.rowBelow', { key: '' });
+    addCmd('col-left', 'table.colLeft');
+    addCmd('col-right', 'table.colRight');
+    addCmd('row-del', 'table.delRow');
+    addCmd('col-del', 'table.delCol');
+    addCmd('merge', 'table.merge');
+    addCmd('split', 'table.split');
+    addCmd('table-del', 'table.delTable');
     sep();
-    const told = r => { if (r !== true && r) toast(r, 'error'); };
-    add('table-props', '표/셀 속성…', () => editor.openTableProps(), { key: 'P' });
-    add('equal-w', '셀 너비를 같게', () => editor.equalizeWidths(), { enabled: ts.block, key: 'W' });
-    add('equal-h', '셀 높이를 같게', () => editor.equalizeHeights(), { enabled: ts.block, key: 'H' });
-    add('table-grid', '줄/칸 개수 정하기…', () => editor.openGridDialog());
-    add('table-split', '표 나누기', () => told(editor.splitTable()), { key: 'Ctrl+N, A' });
-    add('table-join', '표 붙이기', () => told(editor.joinTable()), { key: 'Ctrl+N, Z' });
-    add('calc-sum', '블록 합계', () => told(editor.calcBlock('sum')), { enabled: ts.block, key: `${MOD}Shift+S` });
-    add('calc-avg', '블록 평균', () => told(editor.calcBlock('avg')), { enabled: ts.block, key: `${MOD}Shift+A` });
-    add('calc-prod', '블록 곱', () => told(editor.calcBlock('prod')), { enabled: ts.block, key: `${MOD}Shift+P` });
-    add('table-sort', '정렬…', () => editor.openSortDialog(), { enabled: ts.block });
-    add('table-to-text', '표를 문자열로…', () => editor.openConvertDialog(false));
+    addCmd('table-props', 'table.props', { key: 'P' });
+    addCmd('equal-w', 'table.equalW', { key: 'W' });
+    addCmd('equal-h', 'table.equalH', { key: 'H' });
+    addCmd('table-grid', 'table.grid');
+    addCmd('table-split', 'table.splitTable', { key: 'Ctrl+N, A' });
+    addCmd('table-join', 'table.joinTable', { key: 'Ctrl+N, Z' });
+    addCmd('calc-sum', 'table.sum', { key: `${MOD}Shift+S` });
+    addCmd('calc-avg', 'table.avg', { key: `${MOD}Shift+A` });
+    addCmd('calc-prod', 'table.prod', { key: `${MOD}Shift+P` });
+    addCmd('table-sort', 'table.sort', { label: '정렬…' });
+    addCmd('table-to-text', 'table.toText');
   }
   if (!ts.inTable && sel) {
     sep();
-    add('text-to-table', '문자열을 표로…', () => editor.openConvertDialog(true));
+    addCmd('text-to-table', 'table.toTable');
   }
 
   const object = editor.selectedPicture?.() || editor.selectedObject?.();
@@ -143,7 +147,7 @@ export function menuItems(editor, { toast = () => {} } = {}) {
   }
 
   sep();
-  add('page', '편집 용지…', () => openPageSetupDialog(editor), { key: 'F7' });
+  add('page', '편집 용지…', () => openPageSetupDialog(editor), { key: formatShortcut('F7') });
   add('columns', '다단 설정…', () => openColumnsDialog(editor));
   add('colbreak', '단 나누기', () => {
     if (!editor.breakColumn()) toast('단 나누기는 본문에서만 할 수 있습니다.', 'error');

@@ -21,6 +21,12 @@ function flat(p) {
 }
 
 function fold(s) {
+  // a whole-string toLowerCase is the same as folding every character unless a character grows (İ) or is
+  // context dependent (a final Σ)
+  if (!s.includes('Σ')) {
+    const l = s.toLowerCase();
+    if (l.length === s.length) return l;
+  }
   let out = '';
   for (let i = 0; i < s.length; i++) {
     const l = s[i].toLowerCase();

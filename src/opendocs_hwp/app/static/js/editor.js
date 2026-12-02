@@ -18,6 +18,8 @@ import { installMarks } from './marks.js';
 import { installTrack } from './track.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
+const KEEP_DRAWN = 40; // drawn pages kept in the DOM; beyond this the ones farther than KEEP_NEAR pages from the window go
+const KEEP_NEAR = 12;
 const MIME = 'application/x-opendocs-hwp';
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -65,6 +67,7 @@ export class Editor {
     this.pagesEl.appendChild(this.input);
     this.pageEls = [];
     this.visible = new Set();
+    this.drawn = new Set(); // pages whose drawing is in the DOM
     this.observer = new IntersectionObserver(entries => {
       for (const en of entries) {
         const i = Number(en.target.dataset.i);
@@ -93,6 +96,7 @@ export class Editor {
     const inField = this.untouchedSelection(pos, null);
     this.sel = inField ? { anchor: inField[0], focus: inField[1] } : { anchor: pos, focus: pos };
     this.goalX = null;
+    this.layout = null; // a different document: lay it out from scratch
     this.update({ scroll: false });
     this.scroller.scrollTop = 0;
   }
@@ -167,7 +171,7 @@ export class Editor {
 
   update({ scroll = true } = {}) {
     this.env = makeEnv(this.doc, { binUrl: this.binUrl, trackView: this.trackView || 'all' });
-    this.layout = layoutDocument(this.doc, this.env);
+    this.layout = layoutDocument(this.doc, this.env, this.layout);
     this.syncPages();
     this.paintPages();
     this.paintSelection();
@@ -179,7 +183,7 @@ export class Editor {
 
   setZoom(z) {
     this.zoom = z;
-    for (const el of this.pageEls) el.dataset.sig = '';
+    for (const el of this.pageEls) el.__drawn = null;
     this.syncPages();
     this.paintPages();
     this.paintSelection();
@@ -192,6 +196,7 @@ export class Editor {
     while (this.pageEls.length < pages.length) {
       const el = document.createElement('div');
       el.className = 'page';
+      el.style.contain = 'layout style'; // a changed page does not make the browser look at the other 999
       el.dataset.i = String(this.pageEls.length);
       el.innerHTML = '<svg class="content" xmlns="http://www.w3.org/2000/svg"></svg><svg class="overlay" xmlns="http://www.w3.org/2000/svg"></svg>';
       this.pagesEl.insertBefore(el, this.caretEl);
@@ -202,16 +207,22 @@ export class Editor {
       const el = this.pageEls.pop();
       this.observer.unobserve(el);
       this.visible.delete(Number(el.dataset.i));
+      this.drawn.delete(Number(el.dataset.i));
       el.remove();
     }
     pages.forEach((page, i) => {
       const el = this.pageEls[i];
+      if (el.__sz && el.__sz.page === page && el.__sz.s === s) return; // the same page as before (a layout that kept it)
+      el.__sz = { page, s };
       const w = `${(page.width * s).toFixed(2)}px`;
       const h = `${(page.height * s).toFixed(2)}px`;
       if (el.style.width !== w) el.style.width = w;
       if (el.style.height !== h) el.style.height = h;
       const vb = `0 0 ${page.width} ${page.height}`;
-      for (const svg of el.children) if (svg.getAttribute('viewBox') !== vb) svg.setAttribute('viewBox', vb);
+      if (el.__vb !== vb) {
+        for (const svg of el.children) svg.setAttribute('viewBox', vb);
+        el.__vb = vb;
+      }
     });
   }
 
@@ -225,14 +236,41 @@ export class Editor {
   paintPages() {
     if (!this.layout) return;
     const pages = this.layout.pages;
+    const s = this.scale();
+    const labels = this.env.labelsKey;
     for (const i of this.visible) {
       const page = pages[i];
       const el = this.pageEls[i];
       if (!page || !el) continue;
+      // a page that a layout kept as it was (same object, same numbering of the notes) is already drawn
+      const d = el.__drawn;
+      if (d && d.page === page && d.labels === labels && d.scale === s) continue;
       const sig = this.signature(page);
-      if (el.dataset.sig === sig) continue;
-      el.dataset.sig = sig;
+      if (d && d.sig === sig) {
+        el.__drawn = { page, labels, scale: s, sig };
+        continue;
+      }
+      el.__drawn = { page, labels, scale: s, sig };
       el.firstElementChild.innerHTML = renderPage(page, this.env, { binUrl: this.binUrl }) + renderGuides(page);
+      this.drawn.add(i);
+    }
+    this.evictPages();
+  }
+
+  // Pages far from the window give their drawing back (a document of hundreds of pages would keep all of it).
+  evictPages() {
+    if (this.drawn.size <= KEEP_DRAWN) return;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const i of this.visible) { lo = Math.min(lo, i); hi = Math.max(hi, i); }
+    if (lo > hi) return;
+    for (const i of [...this.drawn]) {
+      if (i >= lo - KEEP_NEAR && i <= hi + KEEP_NEAR) continue;
+      this.drawn.delete(i);
+      const el = this.pageEls[i];
+      if (!el) continue;
+      el.__drawn = null;
+      el.firstElementChild.textContent = '';
     }
   }
 
