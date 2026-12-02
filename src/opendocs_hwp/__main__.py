@@ -1,0 +1,167 @@
+"""Command line. Every command takes .hwpx and .hwp (5.0) files.
+
+    opendocs-hwp validate FILE [...]             check structure and id references
+    opendocs-hwp text FILE [--fields]            print the text, one line per paragraph
+    opendocs-hwp fill IN OUT 이름=홍길동 [--replace OLD=NEW ...]
+                                                 fill 누름틀 fields and replace text
+    opendocs-hwp convert IN.hwpx OUT.hwp         write an HWPX document as HWP 5.0
+    opendocs-hwp edit [FILE] [--port N] [--no-browser]
+                                                 edit in the browser (local server on 127.0.0.1)
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .hwp5.cfb import SIGNATURE as CFB_SIGNATURE
+from .hwp5.document import HwpFile
+from .hwp5.records import HwpError
+from .hwp5.validate import validate_hwp
+from .hwp5.writer import hwpx_to_hwp
+from .hwpx.editor import HwpxFile
+from .hwpx.validate import Issue, validate_hwpx
+
+
+def _is_hwp5(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(8) == CFB_SIGNATURE
+
+
+def _open(path: str) -> HwpFile | HwpxFile:
+    return HwpFile.open(path) if _is_hwp5(path) else HwpxFile.open(path)
+
+
+def _check(path: str) -> list[Issue]:
+    return validate_hwp(path) if _is_hwp5(path) else validate_hwpx(path)
+
+
+def _pairs(values: list[str], what: str) -> list[tuple[str, str]]:
+    pairs = []
+    for value in values:
+        if "=" not in value:
+            raise SystemExit(f"{what} must look like NAME=VALUE, got {value!r}")
+        key, _, rest = value.partition("=")
+        pairs.append((key, rest))
+    return pairs
+
+
+def _validate(args: argparse.Namespace) -> int:
+    failed = False
+    for path in args.files:
+        issues = _check(path)
+        errors = [i for i in issues if i.severity == "error"]
+        failed = failed or bool(errors)
+        status = "FAIL" if errors else "OK"
+        print(f"{status} {path} ({len(errors)} error(s), {len(issues) - len(errors)} warning(s))")
+        for issue in issues:
+            print(f"  {issue}")
+    return 1 if failed else 0
+
+
+def _text(args: argparse.Namespace) -> int:
+    doc = _open(args.file)
+    print(doc.text)
+    if args.fields:
+        for name, value in doc.fields.items():
+            print(f"[{name}] {value}")
+    return 0
+
+
+def _fill(args: argparse.Namespace) -> int:
+    doc = _open(args.input)
+    if Path(args.output).suffix.lower() in (".hwp", ".hwpx"):
+        wanted = ".hwp" if isinstance(doc, HwpFile) else ".hwpx"
+        if Path(args.output).suffix.lower() != wanted:
+            print(f"{args.input} is {wanted[1:].upper()}; the output keeps that format, name it *{wanted}",
+                  file=sys.stderr)
+            return 1
+    for name, value in _pairs(args.fields, "field"):
+        try:
+            doc.fields[name] = value
+        except KeyError:
+            print(f"no field named {name!r}; fields: {', '.join(doc.fields) or '(none)'}", file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    for old, new in _pairs(args.replace, "--replace"):
+        count = doc.replace_text(old, new)
+        print(f"replaced {old!r} {count} time(s)")
+    doc.save(args.output)
+    errors = [i for i in _check(args.output) if i.severity == "error"]
+    print(f"wrote {args.output}" + (f" ({len(errors)} validation error(s))" if errors else ""))
+    return 1 if errors else 0
+
+
+def _convert(args: argparse.Namespace) -> int:
+    if _is_hwp5(args.input):
+        print(f"{args.input} is already HWP 5.0", file=sys.stderr)
+        return 1
+    if Path(args.output).suffix.lower() != ".hwp":
+        print("the output name must end in .hwp", file=sys.stderr)
+        return 1
+    try:
+        data = hwpx_to_hwp(args.input)
+    except HwpError as exc:
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    Path(args.output).write_bytes(data)
+    errors = [i for i in validate_hwp(data) if i.severity == "error"]
+    print(f"wrote {args.output}" + (f" ({len(errors)} validation error(s))" if errors else ""))
+    return 1 if errors else 0
+
+
+def _edit(args: argparse.Namespace) -> int:
+    from .app.server import ApiError, run
+
+    try:
+        run(args.file, port=args.port, browser=not args.no_browser, verbose=args.verbose)
+    except ApiError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"cannot start the editor: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="opendocs-hwp")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    check = sub.add_parser("validate", help="check HWPX/HWP structure and id references")
+    check.add_argument("files", nargs="+")
+    check.set_defaults(run=_validate)
+
+    text = sub.add_parser("text", help="print the text of an HWPX/HWP file")
+    text.add_argument("file")
+    text.add_argument("--fields", action="store_true", help="also list 누름틀 fields and their values")
+    text.set_defaults(run=_text)
+
+    fill = sub.add_parser("fill", help="fill 누름틀 fields and replace text, writing a new file")
+    fill.add_argument("input")
+    fill.add_argument("output")
+    fill.add_argument("fields", nargs="*", metavar="NAME=VALUE")
+    fill.add_argument("--replace", action="append", default=[], metavar="OLD=NEW")
+    fill.set_defaults(run=_fill)
+
+    convert = sub.add_parser("convert", help="write an HWPX document as HWP 5.0 (.hwp)")
+    convert.add_argument("input")
+    convert.add_argument("output")
+    convert.set_defaults(run=_convert)
+
+    edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")
+    edit.add_argument("file", nargs="?")
+    edit.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+    edit.add_argument("--no-browser", action="store_true", help="only print the address")
+    edit.add_argument("--verbose", action="store_true", help="log requests")
+    edit.set_defaults(run=_edit)
+
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,1103 @@
+// Layout: paragraphs → lines, tables, pages. Every length is in HWPUNIT
+// (1/7200 inch), the unit of the document itself.
+//
+// layoutDocument(doc, env) returns pages; flatten(page) turns a page into an
+// absolute display list used both for drawing and for hit testing.
+
+import { width100, langOf, isCJK } from './fonts.js';
+import { zeroWidth, OBJECT_KINDS } from './model.js';
+
+export const MM = 7200 / 25.4;
+
+// ---------------------------------------------------------------- numbers --
+
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+const HANGUL_SYLLABLE = '가나다라마바사아자차카타파하';
+const CIRCLED_HANGUL_SYLLABLE = '㉮㉯㉰㉱㉲㉳㉴㉵㉶㉷㉸㉹㉺㉻';
+const HANGUL_JAMO = 'ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ';
+const CIRCLED_HANGUL_JAMO = '㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭';
+const HANGUL_PHONETIC = ['일', '이', '삼', '사', '오', '육', '칠', '팔', '구', '십'];
+const IDEOGRAPH = '一二三四五六七八九十';
+const CIRCLED_IDEOGRAPH = '㊀㊁㊂㊃㊄㊅㊆㊇㊈㊉';
+
+function roman(n) {
+  if (n <= 0 || n >= 4000) return String(n);
+  const table = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+    [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let s = '';
+  for (const [v, r] of table) while (n >= v) { s += r; n -= v; }
+  return s;
+}
+
+function latin(n) {
+  let s = '';
+  while (n > 0) { n -= 1; s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26); }
+  return s || 'A';
+}
+
+const cyc = (set, n) => set[(n - 1) % set.length] ?? String(n);
+
+export function formatNumber(n, fmt) {
+  switch (fmt) {
+    case 'CIRCLED_DIGIT': return CIRCLED[n - 1] ?? String(n);
+    case 'ROMAN_CAPITAL': return roman(n);
+    case 'ROMAN_SMALL': return roman(n).toLowerCase();
+    case 'LATIN_CAPITAL': return latin(n);
+    case 'LATIN_SMALL': return latin(n).toLowerCase();
+    case 'CIRCLED_LATIN_CAPITAL': return n >= 1 && n <= 26 ? String.fromCharCode(0x24b6 + n - 1) : latin(n);
+    case 'CIRCLED_LATIN_SMALL': return n >= 1 && n <= 26 ? String.fromCharCode(0x24d0 + n - 1) : latin(n).toLowerCase();
+    case 'HANGUL_SYLLABLE': return cyc(HANGUL_SYLLABLE, n);
+    case 'CIRCLED_HANGUL_SYLLABLE': return cyc(CIRCLED_HANGUL_SYLLABLE, n);
+    case 'HANGUL_JAMO': return cyc(HANGUL_JAMO, n);
+    case 'CIRCLED_HANGUL_JAMO': return cyc(CIRCLED_HANGUL_JAMO, n);
+    case 'HANGUL_PHONETIC': return n <= 10 ? HANGUL_PHONETIC[n - 1] : String(n);
+    case 'IDEOGRAPH': return n <= 10 ? IDEOGRAPH[n - 1] : String(n);
+    case 'CIRCLED_IDEOGRAPH': return n <= 10 ? CIRCLED_IDEOGRAPH[n - 1] : String(n);
+    default: return String(n);
+  }
+}
+
+// ------------------------------------------------------------ environment --
+
+// Per document version: shapes, paragraph numbers, note numbers.
+export function makeEnv(doc, { binUrl = () => '' } = {}) {
+  const env = {
+    doc,
+    binUrl,
+    prefixes: new Map(), // paragraph object → {text, cs}
+    labels: new Map(), // control key → text shown for it (note numbers, auto numbers)
+    cs(id) { return doc.charShapes[id] || doc.charShapes[0]; },
+    ps(id) { return doc.paraShapes[id] || doc.paraShapes[0]; },
+    bf(id) { return doc.borderFills[id] || null; },
+  };
+  numberingPass(doc, env);
+  env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets].map(idOf).join('/');
+  env.labelsKey = [...env.labels.values()].join(',');
+  return env;
+}
+
+const objectIds = new WeakMap();
+let objectSerial = 0;
+function idOf(o) {
+  if (!o || typeof o !== 'object') return 0;
+  if (!objectIds.has(o)) objectIds.set(o, ++objectSerial);
+  return objectIds.get(o);
+}
+
+function numberingPass(doc, env) {
+  const counters = new Map();
+  let footnotes = 0;
+  let endnotes = 0;
+  const objects = { TABLE: 0, PICTURE: 0, EQUATION: 0 };
+
+  const prefixFor = (p, sec, ctr) => {
+    const ps = env.ps(p.ps);
+    const h = ps.heading || { type: 'NONE' };
+    if (h.type === 'NONE') return;
+    const firstText = p.items.find(it => 't' in it);
+    const cs = firstText ? firstText.cs : p.ecs;
+    if (h.type === 'BULLET') {
+      const b = doc.bullets[h.id];
+      if (b) env.prefixes.set(p, { text: b.char, cs, gap: 50 });
+      return;
+    }
+    const id = h.type === 'OUTLINE' ? sec.outline : h.id;
+    const num = doc.numberings[id];
+    if (!num || !num.levels.length) return;
+    const level = Math.min(h.level || 0, num.levels.length - 1);
+    let c = ctr.get(id);
+    if (!c) ctr.set(id, (c = []));
+    const head = num.levels[level];
+    c[level] = c[level] === undefined ? (head.start ?? 1) : c[level] + 1;
+    c.length = level + 1;
+    const text = (head.format || '').replace(/\^(\d+)/g, (_, d) => {
+      const lv = Number(d) - 1;
+      const lh = num.levels[lv];
+      if (!lh) return '';
+      return formatNumber(c[lv] ?? lh.start ?? 1, lh.numFormat);
+    });
+    if (!text) return;
+    env.prefixes.set(p, { text, cs: head.charShape ?? cs, gap: head.textOffsetPercent === false ? null : head.textOffset ?? 50,
+      gapUnits: head.textOffsetPercent === false ? head.textOffset : null });
+  };
+
+  const visit = (paragraphs, sec, ctr, note) => {
+    for (const p of paragraphs) {
+      prefixFor(p, sec, ctr);
+      for (const it of p.items) {
+        if ('t' in it) continue;
+        if (it.kind === 'footnote') { footnotes += 1; env.labels.set(it.c, String(footnotes)); }
+        else if (it.kind === 'endnote') { endnotes += 1; env.labels.set(it.c, String(endnotes)); }
+        else if (it.kind === 'autoNum') {
+          let n = it.number || 1;
+          if ((it.numType === 'FOOTNOTE' || it.numType === 'ENDNOTE') && note) n = Number(env.labels.get(note)) || n;
+          else if (it.numType in objects) { objects[it.numType] += 1; n = objects[it.numType]; }
+          const label = it.numType === 'PAGE' ? '1' : formatNumber(n, it.format);
+          env.labels.set(it.c, `${it.prefix || ''}${label}${it.suffix || ''}`);
+        }
+        if (it.lists) {
+          const isNote = it.kind === 'footnote' || it.kind === 'endnote';
+          for (const l of it.lists) visit(l.paragraphs, sec, isNote || it.kind === 'table' ? new Map() : ctr, isNote ? it.c : note);
+        }
+      }
+    }
+  };
+  for (const sec of doc.sections) visit(sec.paragraphs, sec, counters, null);
+}
+
+// ----------------------------------------------------------- characters --
+
+const NO_START = new Set('!%),.:;?]}¢°’”‰′″℃、。々〉》」』】〕〗〙〛ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ・ー！％），．：；？］｝～…·');
+const NO_END = new Set('$([{£¥‘“〈《「『【〔〖〘〚＄（［｛￡￥');
+
+function faceOf(shape, lang) {
+  return shape.faces[lang] || shape.faces[0] || '';
+}
+
+// The size a character of `shape` is drawn at (relative size, super/subscript).
+export function drawSize(shape, lang) {
+  let size = shape.size * (shape.relSize?.[lang] ?? 100) / 100;
+  if (shape.sup || shape.sub) size *= 0.6;
+  return size;
+}
+
+function charWidth(ch, shape, lang) {
+  const size = drawSize(shape, lang);
+  const ratio = (shape.ratio?.[lang] ?? 100) / 100;
+  const spacing = (shape.spacing?.[lang] ?? 0) / 100;
+  if (ch === '­') return 0;
+  if (ch === ' ') return size / 2;
+  const glyph = ch === ' ' ? ' ' : ch;
+  return width100(faceOf(shape, lang), shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
+}
+
+export function textWidth(text, shape) {
+  let w = 0;
+  for (const ch of text) w += charWidth(ch, shape, langOf(ch.codePointAt(0)));
+  return w;
+}
+
+// ------------------------------------------------------------- paragraph --
+
+const paraCache = new WeakMap();
+let layoutSerial = 0;
+
+function atomsOf(p, env, width) {
+  const atoms = [];
+  let off = 0;
+  for (const it of p.items) {
+    if ('t' in it) {
+      const shape = env.cs(it.cs);
+      const t = it.t;
+      for (let k = 0; k < t.length; k++) {
+        let ch = t[k];
+        const code = t.codePointAt(k);
+        if (code > 0xffff) ch = t.slice(k, k + 2);
+        const len = ch.length;
+        const lang = langOf(code);
+        const a = { type: 'ch', off, len, ch, cs: it.cs, lang, size: drawSize(shape, lang), w: 0 };
+        if (ch === '\t') a.type = 'tab';
+        else if (ch === '\n') a.type = 'br';
+        else {
+          a.w = charWidth(ch, shape, lang);
+          a.space = ch === ' ';
+          a.cjk = isCJK(code);
+        }
+        atoms.push(a);
+        off += len;
+        k += len - 1;
+      }
+      continue;
+    }
+    const shape = env.cs(it.cs);
+    const a = { type: 'hidden', off, len: 1, cs: it.cs, item: it, w: 0, size: shape.size };
+    if (OBJECT_KINDS.has(it.kind)) {
+      const obj = objectLayout(it, env, width);
+      if (it.inline) {
+        a.type = 'obj';
+        a.obj = obj;
+        a.w = obj.w + (it.outMargin?.[0] || 0) + (it.outMargin?.[1] || 0);
+        a.h = (obj.fullH ?? obj.h) + (it.outMargin?.[2] || 0) + (it.outMargin?.[3] || 0);
+      } else {
+        a.type = 'anchor';
+        a.obj = obj;
+      }
+    } else if (it.kind === 'footnote' || it.kind === 'endnote' || it.kind === 'autoNum') {
+      const label = env.labels.get(it.c) || '';
+      const sup = it.kind !== 'autoNum' || it.sup;
+      const lshape = sup ? { ...shape, sup: true } : shape;
+      a.type = 'label';
+      a.label = label;
+      a.sup = sup;
+      a.size = drawSize(lshape, 1);
+      a.w = textWidth(label, lshape);
+      a.page = it.kind === 'autoNum' && it.numType === 'PAGE';
+    }
+    atoms.push(a);
+    off += 1;
+  }
+  return atoms;
+}
+
+function canBreakBetween(a, b, ps) {
+  if (!a || !b) return true;
+  if (a.space || a.type === 'tab' || a.type === 'obj' || b.type === 'obj') return true;
+  if (b.space) return false;
+  if (a.type !== 'ch' || b.type !== 'ch') return false;
+  if (NO_START.has(b.ch) || NO_END.has(a.ch)) return false;
+  if (a.cjk || b.cjk) {
+    if (ps.breakNonLatin === 'BREAK_WORD') return true;
+    return false;
+  }
+  if (ps.breakLatin === 'BREAK_WORD') return true;
+  return a.ch === '-' || a.ch === '/' ;
+}
+
+function lineMetrics(boxes, p, env, ps) {
+  let text = 0;
+  let obj = 0;
+  for (const b of boxes) {
+    if (b.type === 'ch' || b.type === 'tab' || b.type === 'br' || b.type === 'label') text = Math.max(text, b.type === 'label' ? env.cs(b.cs).size : b.size);
+    else if (b.type === 'obj') obj = Math.max(obj, b.h);
+  }
+  if (!text) text = boxes.length ? env.cs(boxes[0].cs).size : env.cs(p.ecs).size;
+  const ascent = Math.max(text * 0.85, obj);
+  const descent = text * 0.15;
+  const content = ascent + descent;
+  let height;
+  switch (ps.lineType) {
+    case 'FIXED': height = ps.lineValue; break;
+    case 'BETWEEN_LINES': height = content + ps.lineValue; break;
+    case 'AT_LEAST': height = Math.max(content, ps.lineValue); break;
+    default: height = content + text * ((ps.lineValue ?? 160) - 100) / 100;
+  }
+  return { ascent, descent, text, height: Math.max(height, 1) };
+}
+
+function prefixBox(prefix, env) {
+  if (!prefix) return null;
+  const shape = env.cs(prefix.cs);
+  const w = textWidth(prefix.text, shape);
+  const gap = prefix.gapUnits ?? shape.size * (prefix.gap ?? 50) / 100;
+  return { text: prefix.text, cs: prefix.cs, w: w + gap, tw: w, size: shape.size };
+}
+
+function layoutLines(p, width, env, prefix) {
+  const ps = env.ps(p.ps);
+  const sec = env.tabStop || 8000;
+  const atoms = atomsOf(p, env, width);
+  const firstX = ps.left + Math.max(ps.indent, 0);
+  const restX = ps.left + Math.max(-ps.indent, 0);
+  const pre = prefixBox(prefix, env);
+  const lines = [];
+  let i = 0;
+  const n = atoms.length;
+  let first = true;
+  for (;;) {
+    const x0 = first ? firstX : restX;
+    const avail = Math.max(width - ps.right - x0, 1);
+    let x = first && pre ? pre.w : 0;
+    let j = i;
+    let lastBreak = -1;
+    let forced = false;
+    const widths = [];
+    while (j < n) {
+      const a = atoms[j];
+      if (a.type === 'br') {
+        widths.push(0);
+        j += 1;
+        forced = true;
+        break;
+      }
+      let w = a.w;
+      if (a.type === 'tab') {
+        const abs = x0 + x - ps.left;
+        w = (Math.floor(abs / sec) + 1) * sec - abs;
+        if (w < sec / 8) w += sec;
+      }
+      if (x + w > avail && j > i && !a.space && a.type !== 'hidden' && a.type !== 'anchor') {
+        if (lastBreak > i) {
+          j = lastBreak;
+          widths.length = j - i;
+        }
+        break;
+      }
+      widths.push(w);
+      x += w;
+      j += 1;
+      if (j < n && canBreakBetween(atoms[j - 1], atoms[j], ps)) lastBreak = j;
+    }
+    while (j < n && (atoms[j].space || atoms[j].type === 'hidden' || atoms[j].type === 'anchor') && !forced) {
+      widths.push(atoms[j].w);
+      j += 1;
+    }
+    const boxes = [];
+    let bx = x0 + (first && pre ? pre.w : 0);
+    for (let k = i; k < j; k++) {
+      const a = atoms[k];
+      const w = widths[k - i] ?? 0;
+      boxes.push({ ...a, x: bx, w });
+      bx += w;
+    }
+    const start = n ? (atoms[i]?.off ?? atoms[n - 1].off + atoms[n - 1].len) : 0;
+    const end = j < n ? atoms[j].off : (n ? atoms[n - 1].off + atoms[n - 1].len : 0);
+    const metrics = lineMetrics(boxes, p, env, ps);
+    lines.push({ start, end, x0, avail, boxes, forced, prefix: first ? pre : null, ...metrics });
+    i = j;
+    first = false;
+    if (i >= n) {
+      if (forced) {
+        // a line break at the very end leaves an empty last line
+        const m = lineMetrics([], p, env, ps);
+        lines.push({ start: end, end, x0: restX, avail: Math.max(width - ps.right - restX, 1), boxes: [], forced: false, prefix: null, ...m });
+      }
+      break;
+    }
+  }
+  lines[lines.length - 1].last = true;
+  for (const line of lines) align(line, ps);
+  return { lines, atoms, ps };
+}
+
+function align(line, ps) {
+  const boxes = line.boxes;
+  let endIdx = boxes.length;
+  while (endIdx > 0 && (boxes[endIdx - 1].space || boxes[endIdx - 1].type === 'br' || boxes[endIdx - 1].type === 'hidden' || boxes[endIdx - 1].type === 'anchor')) endIdx -= 1;
+  if (!endIdx) return;
+  const used = boxes[endIdx - 1].x + boxes[endIdx - 1].w - line.x0;
+  const extra = line.avail - used;
+  if (extra <= 0.5) return;
+  const mode = ps.align;
+  const shift = (from, dx) => { for (let k = from; k < boxes.length; k++) boxes[k].x += dx; };
+  if (mode === 'CENTER') shift(0, extra / 2);
+  else if (mode === 'RIGHT') shift(0, extra);
+  else if (mode === 'JUSTIFY' || mode === 'DISTRIBUTE' || mode === 'DISTRIBUTE_SPACE') {
+    if (mode === 'JUSTIFY' && (line.last || line.forced)) return;
+    const startIdx = line.prefix ? 0 : 0;
+    const spaces = [];
+    for (let k = startIdx; k < endIdx - 1; k++) if (boxes[k].space) spaces.push(k);
+    if (spaces.length && mode !== 'DISTRIBUTE') {
+      const per = extra / spaces.length;
+      for (const k of spaces) {
+        boxes[k].w += per;
+        shift(k + 1, per);
+      }
+    } else if (mode !== 'DISTRIBUTE_SPACE' || !spaces.length) {
+      const visible = [];
+      for (let k = 0; k < endIdx - 1; k++) if (boxes[k].type !== 'hidden' && boxes[k].type !== 'anchor') visible.push(k);
+      if (!visible.length) return;
+      const per = extra / visible.length;
+      for (const k of visible) {
+        boxes[k].w += per;
+        shift(k + 1, per);
+      }
+    }
+  }
+}
+
+// Layout of one paragraph at a given width. Cached per paragraph object.
+export function layoutParagraph(p, width, env) {
+  const prefix = env.prefixes.get(p) || null;
+  let labels = '';
+  for (const it of p.items) {
+    if ('t' in it) continue;
+    if (env.labels.has(it.c)) labels += env.labels.get(it.c) + ',';
+    if (it.lists) labels += `[${env.labelsKey}]`;
+  }
+  const key = `${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}`;
+  let byKey = paraCache.get(p);
+  if (!byKey) paraCache.set(p, (byKey = new Map()));
+  const hit = byKey.get(key);
+  if (hit && hit.env === env.shapesKey) return hit.L;
+  const { lines, atoms, ps } = layoutLines(p, width, env, prefix);
+  const blocks = [];
+  const floats = [];
+  for (const a of atoms) {
+    if (a.type !== 'anchor') continue;
+    const it = a.item;
+    const wrap = it.pos?.textWrap || 'TOP_AND_BOTTOM';
+    const vrel = it.pos?.vertRelTo || 'PARA';
+    if (wrap === 'BEHIND_TEXT' || wrap === 'IN_FRONT_OF_TEXT' || vrel === 'PAPER' || vrel === 'PAGE') floats.push(a);
+    else blocks.push(a);
+  }
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats };
+  if (byKey.size > 6) byKey.clear();
+  byKey.set(key, { L, env: env.shapesKey });
+  return L;
+}
+
+// --------------------------------------------------------------- objects --
+
+const tableCache = new WeakMap();
+
+const IDENTITY = [1, 0, 0, 0, 1, 0];
+
+// 2×3 affine matrices [a b c; d e f]: x' = a·x + b·y + c, y' = d·x + e·y + f.
+export function matMul(p, q) {
+  return [p[0] * q[0] + p[1] * q[3], p[0] * q[1] + p[1] * q[4], p[0] * q[2] + p[1] * q[5] + p[2],
+    p[3] * q[0] + p[4] * q[3], p[3] * q[1] + p[4] * q[4], p[3] * q[2] + p[4] * q[5] + p[5]];
+}
+
+export function matApply(m, x, y) {
+  return [m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]];
+}
+
+export function bboxOf(m, box) {
+  const pts = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]].map(([x, y]) => matApply(m, x, y));
+  const xs = pts.map(q => q[0]);
+  const ys = pts.map(q => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+function shapeLayout(it, env) {
+  const texts = [];
+  const visit = (sh, parent) => {
+    const m = matMul(parent, sh.m || IDENTITY);
+    if (sh.text && it.lists?.[sh.text.list]) {
+      const [x0, y0, x1, y1] = bboxOf(m, sh.box || [0, 0, sh.orig?.[0] || it.width, sh.orig?.[1] || it.height]);
+      const [ml, mr, mt, mb] = sh.text.margin || [283, 283, 283, 283];
+      const lst = it.lists[sh.text.list];
+      const R = placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, Math.max(x1 - x0 - ml - mr, 200), env);
+      const free = y1 - y0 - mt - mb - R.height;
+      const dy = lst.vAlign === 'CENTER' ? free / 2 : lst.vAlign === 'BOTTOM' ? free : 0;
+      texts.push({ R, x: x0 + ml, y: y0 + mt + Math.max(dy, 0) });
+    }
+    for (const ch of sh.children || []) visit(ch, m);
+  };
+  if (it.shape) visit(it.shape, IDENTITY);
+  return { kind: 'shape', w: it.width || 1, h: it.height || 1, item: it, texts };
+}
+
+function captionOf(it, env, objW) {
+  const cap = it.caption;
+  const lst = cap && it.lists?.[cap.list];
+  if (!lst) return null;
+  const side = cap.side || 'BOTTOM';
+  const w = side === 'LEFT' || side === 'RIGHT' ? (cap.width || 8504) : objW;
+  const R = placeList(`${it.c}:${cap.list}`, lst.paragraphs, Math.max(w, 500), env);
+  return { R, side, gap: cap.gap ?? 850, w, h: R.height };
+}
+
+function objectLayout(it, env, width) {
+  let O;
+  if (it.kind === 'table') O = layoutTable(it, env);
+  else if (it.kind === 'shape') O = shapeLayout(it, env);
+  else O = { kind: it.kind, w: it.width || 1, h: it.height || 1, item: it };
+  const cap = captionOf(it, env, O.w);
+  if (!cap) return O;
+  if (it.kind === 'table') return { ...O, cap, fullH: O.h + cap.h + cap.gap };
+  let ox = 0, oy = 0, cx = 0, cy = 0, w = O.w, h = O.h;
+  if (cap.side === 'TOP') { oy = cap.h + cap.gap; h = O.h + oy; w = Math.max(O.w, cap.w); }
+  else if (cap.side === 'LEFT') { ox = cap.w + cap.gap; w = O.w + ox; h = Math.max(O.h, cap.h); }
+  else if (cap.side === 'RIGHT') { cx = O.w + cap.gap; w = cx + cap.w; h = Math.max(O.h, cap.h); }
+  else { cy = O.h + cap.gap; h = cy + cap.h; w = Math.max(O.w, cap.w); }
+  return { kind: 'captioned', body: O, ox, oy, cap, cx, cy, w, h, item: it };
+}
+
+export function layoutTable(it, env) {
+  const hit = tableCache.get(it);
+  if (hit && hit.env === env.shapesKey && hit.labels === env.labelsKey) return hit.T;
+  const rows = Math.max(it.rows || 1, 1);
+  const cols = Math.max(it.cols || 1, 1);
+  const indexed = (it.lists || []).map((c, k) => ({ c, k })).filter(x => !x.c.caption);
+  const cells = indexed.map(x => x.c);
+  const xb = new Array(cols + 1).fill(null);
+  xb[0] = 0;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const c of cells) {
+      const a = c.col;
+      const b = Math.min(c.col + c.colSpan, cols);
+      if (xb[a] !== null && xb[b] === null) { xb[b] = xb[a] + c.width; changed = true; }
+      else if (xb[b] !== null && xb[a] === null) { xb[a] = xb[b] - c.width; changed = true; }
+    }
+  }
+  for (let k = 1; k <= cols; k++) {
+    if (xb[k] !== null) continue;
+    let m = k + 1;
+    while (m <= cols && xb[m] === null) m += 1;
+    const right = m <= cols ? xb[m] : (xb[k - 1] + ((it.width || cols * 5000) - xb[k - 1]) / (cols - k + 1) * (cols - k + 1));
+    const step = (right - xb[k - 1]) / (m - k + 1);
+    for (let q = k; q < m && q <= cols; q++) xb[q] = xb[q - 1] + step;
+  }
+  const inner = it.inMargin || [510, 510, 141, 141];
+  const placed = indexed.map(({ c, k }) => {
+    const m = c.margin || inner;
+    const w = xb[Math.min(c.col + c.colSpan, cols)] - xb[c.col];
+    const listId = `${it.c}:${k}`;
+    const content = placeList(listId, c.paragraphs, Math.max(w - m[0] - m[1], 100), env);
+    return { cell: c, k, listId, w, m, content, need: content.height + m[2] + m[3] };
+  });
+  const rh = new Array(rows).fill(0);
+  for (const pc of placed) {
+    if (pc.cell.rowSpan === 1 && pc.cell.row < rows) rh[pc.cell.row] = Math.max(rh[pc.cell.row], pc.cell.height || 0, pc.need);
+  }
+  for (const pc of placed) {
+    const c = pc.cell;
+    if (c.rowSpan <= 1) continue;
+    const r1 = Math.min(c.row + c.rowSpan, rows);
+    const target = Math.max(c.height || 0, pc.need);
+    let sum = 0;
+    const zero = [];
+    for (let r = c.row; r < r1; r++) { sum += rh[r]; if (!rh[r]) zero.push(r); }
+    if (zero.length && sum < target) {
+      const per = (target - sum) / zero.length;
+      for (const r of zero) rh[r] = per;
+      sum = target;
+    }
+    if (sum < target) rh[r1 - 1] += target - sum;
+  }
+  for (let r = 0; r < rows; r++) if (!rh[r]) rh[r] = 1000;
+  const yb = [0];
+  for (let r = 0; r < rows; r++) yb.push(yb[r] + rh[r]);
+  for (const pc of placed) {
+    const c = pc.cell;
+    pc.x = xb[c.col];
+    pc.y = yb[c.row];
+    pc.h = yb[Math.min(c.row + c.rowSpan, rows)] - yb[c.row];
+    const free = pc.h - pc.m[2] - pc.m[3] - pc.content.height;
+    pc.dy = pc.m[2] + (c.vAlign === 'CENTER' ? free / 2 : c.vAlign === 'BOTTOM' ? free : 0);
+  }
+  let headerRows = 0;
+  if (it.repeatHeader) {
+    for (let r = 0; r < rows; r++) {
+      const inRow = placed.filter(pc => pc.cell.row === r);
+      if (inRow.length && inRow.every(pc => pc.cell.header)) headerRows = r + 1;
+      else break;
+    }
+  }
+  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows };
+  tableCache.set(it, { T, env: env.shapesKey, labels: env.labelsKey });
+  return T;
+}
+
+// A paragraph list laid out without page breaks (cells, headers, notes).
+const listCache = new WeakMap();
+
+export function placeList(listId, paragraphs, width, env) {
+  let byWidth = listCache.get(paragraphs);
+  const key = `${listId}|${width}`;
+  if (byWidth) {
+    const hit = byWidth.get(key);
+    if (hit && hit.env === env.shapesKey && hit.labels === env.labelsKey) return hit.R;
+  } else {
+    listCache.set(paragraphs, (byWidth = new Map()));
+  }
+  let y = 0;
+  const entries = [];
+  paragraphs.forEach((p, pi) => {
+    const L = layoutParagraph(p, width, env);
+    const top = y;
+    y += L.before;
+    const blocks = [];
+    for (const b of L.blocks) {
+      const it = b.item;
+      const m = it.outMargin || [0, 0, 0, 0];
+      y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
+      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width), y });
+      y += (b.obj.fullH ?? b.obj.h) + m[3];
+    }
+    const lineYs = [];
+    for (const line of L.lines) {
+      lineYs.push(y);
+      y += line.height;
+    }
+    y += L.after;
+    entries.push({ pi, L, top, blocks, lineYs, floats: L.floats });
+  });
+  // 한글 does not count the line spacing below the last line of a list
+  // (a cell is as tall as its margins plus the text).
+  const lastE = entries[entries.length - 1];
+  if (lastE && lastE.L.lines.length) {
+    const ll = lastE.L.lines[lastE.L.lines.length - 1];
+    y -= Math.max(ll.height - ll.ascent - ll.descent, 0);
+  }
+  const R = { listId, width, height: y, entries };
+  byWidth.set(key, { R, env: env.shapesKey, labels: env.labelsKey });
+  return R;
+}
+
+// Position of an object that does not take part in the text flow.
+function floatXY(it, w, h, paraTop, colX, colW, g) {
+  const pos = it.pos || {};
+  let base = paraTop;
+  let ref = 0;
+  if (pos.vertRelTo === 'PAPER') { base = 0; ref = g.height; }
+  else if (pos.vertRelTo === 'PAGE') { base = g.body.y; ref = g.body.h; }
+  let fy = base + (pos.vertOffset || 0);
+  if (ref && pos.vertAlign === 'CENTER') fy = base + (ref - h) / 2 + (pos.vertOffset || 0);
+  else if (ref && pos.vertAlign === 'BOTTOM') fy = base + ref - h - (pos.vertOffset || 0);
+  return [blockX(it, w, colX, colW, g.body.x, g.body.w, g.width), fy];
+}
+
+// x of a block object from its horizontal position settings.
+function blockX(it, w, colX, colW, bodyX, bodyW, pageW) {
+  const pos = it.pos || {};
+  let base = colX;
+  let ref = colW;
+  if (pos.horzRelTo === 'PAPER') { base = 0; ref = pageW ?? colW; }
+  else if (pos.horzRelTo === 'PAGE') { base = bodyX; ref = bodyW; }
+  const off = pos.horzOffset || 0;
+  switch (pos.horzAlign) {
+    case 'CENTER': return base + (ref - w) / 2 + off;
+    case 'RIGHT': case 'OUTSIDE': return base + ref - w - off;
+    default: return base + off;
+  }
+}
+
+// ----------------------------------------------------------------- pages --
+
+export function geometry(sec) {
+  const pg = sec.page;
+  let W = pg.width;
+  let H = pg.height;
+  if (pg.landscape && W < H) [W, H] = [H, W];
+  const x = pg.left + (pg.gutter || 0);
+  const w = Math.max(W - pg.left - pg.right - (pg.gutter || 0), 1000);
+  const top = pg.top;
+  const body = { x, y: top + pg.header, w, h: Math.max(H - top - pg.header - pg.bottom - pg.footer, 1000) };
+  return {
+    width: W, height: H, body,
+    headerBox: { x, y: top, w, h: pg.header },
+    footerBox: { x, y: H - pg.bottom - pg.footer, w, h: pg.footer },
+  };
+}
+
+const NOTE_GAP_ABOVE = 850;
+const NOTE_GAP_BELOW = 567;
+const NOTE_BETWEEN = 283;
+
+function pickFurniture(active, number) {
+  const side = number % 2 === 0 ? 'EVEN' : 'ODD';
+  return active[side] || active.BOTH || null;
+}
+
+export function layoutDocument(doc, env) {
+  const pages = [];
+  let pageNo = 0;
+  const headers = { BOTH: null, ODD: null, EVEN: null };
+  const footers = { BOTH: null, ODD: null, EVEN: null };
+  let pageNum = null;
+  let page = null;
+  let y = 0;
+  let empty = true;
+  let g = null;
+  let si = 0;
+
+  const newPage = () => {
+    pageNo += 1;
+    page = { index: pages.length, si, number: pageNo, width: g.width, height: g.height, g, items: [], notes: [],
+      notesH: 0, header: pickFurniture(headers, pageNo), footer: pickFurniture(footers, pageNo), pageNum };
+    pages.push(page);
+    y = g.body.y;
+    empty = true;
+  };
+  const bottom = () => g.body.y + g.body.h - page.notesH;
+  const furniture = it => {
+    if (it.kind === 'header' || it.kind === 'footer') {
+      const set = it.kind === 'header' ? headers : footers;
+      set[it.apply || 'BOTH'] = it;
+      if ((it.apply || 'BOTH') === 'BOTH') {
+        if (it.kind === 'header') { headers.ODD = null; headers.EVEN = null; } else { footers.ODD = null; footers.EVEN = null; }
+      }
+      page.header = pickFurniture(headers, page.number);
+      page.footer = pickFurniture(footers, page.number);
+    } else if (it.kind === 'pageNum') {
+      pageNum = it;
+      page.pageNum = it;
+    }
+  };
+
+  const noteHeight = (line, L) => {
+    let h = 0;
+    for (const b of line.boxes) {
+      if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
+      const lst = b.item.lists?.[0];
+      if (!lst) continue;
+      const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env);
+      h += R.height + NOTE_BETWEEN;
+    }
+    if (h && !page.notes.length) h += NOTE_GAP_ABOVE + NOTE_GAP_BELOW;
+    return h;
+  };
+  const addNotes = line => {
+    for (const b of line.boxes) {
+      if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
+      const lst = b.item.lists?.[0];
+      if (!lst) continue;
+      const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env);
+      if (!page.notes.length) page.notesH += NOTE_GAP_ABOVE + NOTE_GAP_BELOW;
+      page.notes.push({ item: b.item, R });
+      page.notesH += R.height + NOTE_BETWEEN;
+    }
+  };
+
+  const placeTable = (a, list, pi, zone) => {
+    const it = a.item;
+    const T = a.obj;
+    const m = it.outMargin || [0, 0, 0, 0];
+    const x = blockX(it, T.w, g.body.x, g.body.w, g.body.x, g.body.w, g.width);
+    y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
+    const cap = T.cap;
+    if (cap && cap.side === 'TOP') {
+      if (y + cap.h > bottom() && !empty) newPage();
+      page.items.push({ k: 'caption', R: cap.R, x, y, zone });
+      y += cap.h + cap.gap;
+    }
+    let r = 0;
+    let repeat = 0;
+    while (r < T.rows) {
+      const head = repeat ? T.yb[repeat] : 0;
+      let r1 = r;
+      while (r1 < T.rows && y + head + (T.yb[r1 + 1] - T.yb[r]) <= bottom()) r1 += 1;
+      if (r1 === r) {
+        if (!empty) {
+          newPage();
+          repeat = r > 0 ? T.headerRows : 0;
+          continue;
+        }
+        r1 = r + 1; // a row taller than the page: let it overflow
+      }
+      page.items.push({ k: 'table', T, x, y, r0: r, r1, repeat, list, pi, zone });
+      y += head + T.yb[r1] - T.yb[r];
+      empty = false;
+      r = r1;
+      if (r < T.rows) {
+        newPage();
+        repeat = T.headerRows && r >= T.headerRows ? T.headerRows : 0;
+      }
+    }
+    if (cap && cap.side !== 'TOP') {
+      y += cap.gap;
+      if (y + cap.h > bottom() && !empty) newPage();
+      page.items.push({ k: 'caption', R: cap.R, x, y, zone });
+      y += cap.h;
+    }
+    y += m[3];
+  };
+  const placeObject = (a, list, pi, zone) => {
+    const it = a.item;
+    const m = it.outMargin || [0, 0, 0, 0];
+    const h = a.obj.h + m[2] + m[3] + Math.max(it.pos?.vertOffset || 0, 0);
+    if (y + h > bottom() && !empty) newPage();
+    const x = blockX(it, a.obj.w, g.body.x, g.body.w, g.body.x, g.body.w, g.width);
+    y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
+    page.items.push({ k: 'object', O: a.obj, x, y, list, pi, zone });
+    y += a.obj.h + m[3];
+    empty = false;
+  };
+  const placeFloat = (a, paraTop, list, pi) => {
+    const it = a.item;
+    const pos = it.pos || {};
+    const [fx, fy] = floatXY(it, a.obj.w, a.obj.h, paraTop, g.body.x, g.body.w, g);
+    const entry = a.obj.kind === 'table'
+      ? { k: 'table', T: a.obj, x: fx, y: fy, r0: 0, r1: a.obj.rows, repeat: 0, list, pi, float: true }
+      : { k: 'object', O: a.obj, x: fx, y: fy, list, pi, float: true };
+    entry.behind = pos.textWrap === 'BEHIND_TEXT';
+    page.items.push(entry);
+  };
+
+  const flow = (list, paragraphs, zone, width) => {
+    paragraphs.forEach((p, pi) => {
+      const L = layoutParagraph(p, width, env);
+      if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
+      for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
+      const paraTop = y;
+      const paraPage = page;
+      y += L.before;
+      for (const b of L.blocks) {
+        if (b.obj.kind === 'table') placeTable(b, list, pi, zone);
+        else placeObject(b, list, pi, zone);
+      }
+      L.lines.forEach((line, li) => {
+        const need = line.ascent + line.descent + noteHeight(line, L);
+        if (y + need > bottom() && !empty) newPage();
+        page.items.push({ k: 'line', list, pi, L, li, x: g.body.x, y, zone, cx0: g.body.x, cx1: g.body.x + g.body.w });
+        addNotes(line);
+        y += line.height;
+        empty = false;
+      });
+      y += L.after;
+      for (const f of L.floats) {
+        const keep = page;
+        page = paraPage;
+        placeFloat(f, paraTop, list, pi);
+        page = keep;
+      }
+    });
+  };
+
+  doc.sections.forEach((sec, k) => {
+    si = k;
+    g = geometry(sec);
+    env.tabStop = sec.tabStop || 8000;
+    if (sec.pageStart) pageNo = sec.pageStart - 1;
+    newPage();
+    flow(`s${k}`, sec.paragraphs, 'body', g.body.w);
+  });
+
+  // endnotes follow the text of the last section
+  const endnotes = [];
+  const collect = paragraphs => {
+    for (const p of paragraphs) for (const it of p.items) {
+      if ('t' in it) continue;
+      if (it.kind === 'endnote') endnotes.push(it);
+      if (it.lists && it.kind !== 'endnote') for (const l of it.lists) collect(l.paragraphs);
+    }
+  };
+  for (const sec of doc.sections) collect(sec.paragraphs);
+  if (endnotes.length) {
+    y += NOTE_GAP_ABOVE;
+    if (y > bottom()) newPage();
+    page.items.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
+    y += NOTE_GAP_BELOW;
+    for (const it of endnotes) {
+      if (it.lists?.[0]) flow(`${it.c}:0`, it.lists[0].paragraphs, 'endnote', g.body.w);
+      y += NOTE_BETWEEN;
+    }
+  }
+  return { pages, env };
+}
+
+// ---------------------------------------------------------- display list --
+
+// Absolute drawing/hit-testing entries of a page:
+//   {k:'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1}
+//   {k:'cell', x, y, w, h, bf, list, ctrl, depth, zone}
+//   {k:'picture'|'object', x, y, w, h, item}
+//   {k:'text', x, y, text, cs, anchor}
+//   {k:'rule', x, y, w}
+export function flatten(page, env) {
+  if (page.flat) return page.flat;
+  const out = [];
+  const bg = pageBorder(page, env);
+  if (bg) out.push(bg);
+  const behind = page.items.filter(e => e.behind);
+  const front = page.items.filter(e => !e.behind);
+  for (const e of behind) emit(e, out, env, 0);
+  // header and footer
+  const g = page.g;
+  for (const [ctrl, box, zone] of [[page.header, g.headerBox, 'header'], [page.footer, g.footerBox, 'footer']]) {
+    if (!ctrl || !ctrl.lists?.[0]) continue;
+    const lst = ctrl.lists[0];
+    const R = placeList(`${ctrl.c}:0`, lst.paragraphs, box.w, env);
+    const free = box.h - R.height;
+    const dy = lst.vAlign === 'BOTTOM' ? free : lst.vAlign === 'CENTER' ? free / 2 : 0;
+    emitList(R, box.x, box.y + Math.max(dy, 0), out, env, 0, zone, box.x, box.x + box.w, page);
+  }
+  for (const e of front) emit(e, out, env, 0, page);
+  // footnotes at the bottom of the body
+  if (page.notes.length) {
+    let y = g.body.y + g.body.h - page.notesH + NOTE_GAP_ABOVE;
+    out.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
+    y += NOTE_GAP_BELOW;
+    for (const n of page.notes) {
+      emitList(n.R, g.body.x, y, out, env, 0, 'footnote', g.body.x, g.body.x + g.body.w, page);
+      y += n.R.height + NOTE_BETWEEN;
+    }
+  }
+  // page number
+  const pn = page.pageNum;
+  if (pn && pn.pos && pn.pos !== 'NONE') {
+    const side = pn.sideChar ? `${pn.sideChar} ` : '';
+    const text = `${side}${pn.prefix || ''}${formatNumber(page.number, pn.format)}${pn.suffix || ''}${pn.sideChar ? ` ${pn.sideChar}` : ''}`;
+    const cs = pageNumberShape(env);
+    const size = env.cs(cs).size;
+    let pos = pn.pos;
+    if (pos.startsWith('OUTSIDE') || pos.startsWith('INSIDE')) {
+      const odd = page.number % 2 === 1;
+      const outside = pos.startsWith('OUTSIDE');
+      pos = `${pos.endsWith('TOP') ? 'TOP' : 'BOTTOM'}_${odd === outside ? 'RIGHT' : 'LEFT'}`;
+    }
+    const box = pos.startsWith('TOP') ? g.headerBox : g.footerBox;
+    const y = box.y + box.h / 2 + size * 0.35;
+    const anchor = pos.endsWith('LEFT') ? 'start' : pos.endsWith('RIGHT') ? 'end' : 'middle';
+    const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
+    out.push({ k: 'text', x, y, text, cs, anchor });
+  }
+  page.flat = out;
+  return out;
+}
+
+// The page border/background that applies to `page` ({k:'pageBorder', fill, border, bf}).
+function pageBorder(page, env) {
+  const sec = env.doc.sections[page.si];
+  const pb = sec?.pageBorder;
+  if (!pb) return null;
+  const used = e => {
+    const bf = e && env.bf(e.borderFill);
+    if (!bf) return null;
+    const sides = Object.entries(bf.sides || {}).filter(([k, v]) => k !== 'diagonal' && v.type !== 'NONE');
+    return bf.fill || bf.gradient || bf.image || sides.length ? bf : null;
+  };
+  const side = page.number % 2 === 0 ? 'EVEN' : 'ODD';
+  let entry = pb[side];
+  let bf = used(entry);
+  if (!bf) { entry = pb.BOTH; bf = used(entry); }
+  if (!bf) return null;
+  const g = page.g;
+  const [ol, or, ot, ob] = entry.offset || [1417, 1417, 1417, 1417];
+  let border;
+  if (entry.textBorder === 'PAPER') border = { x: ol, y: ot, w: g.width - ol - or, h: g.height - ot - ob };
+  else {
+    const top = entry.headerInside ? g.headerBox.y : g.body.y;
+    const bottom = entry.footerInside ? g.footerBox.y + g.footerBox.h : g.body.y + g.body.h;
+    border = { x: g.body.x - ol, y: top - ot, w: g.body.w + ol + or, h: bottom - top + ot + ob };
+  }
+  let fill = { x: 0, y: 0, w: g.width, h: g.height };
+  if (entry.fillArea === 'PAGE') {
+    const top = entry.headerInside ? g.headerBox.y : g.body.y;
+    const bottom = entry.footerInside ? g.footerBox.y + g.footerBox.h : g.body.y + g.body.h;
+    fill = { x: g.body.x, y: top, w: g.body.w, h: bottom - top };
+  } else if (entry.fillArea === 'BORDER') fill = border;
+  return { k: 'pageBorder', bf, fill, border };
+}
+
+function pageNumberShape(env) {
+  const st = env.doc.styles.find(s => s.name === '쪽 번호');
+  return st ? st.charShape : 0;
+}
+
+function emit(e, out, env, depth, page) {
+  if (e.k === 'line') {
+    emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page);
+  } else if (e.k === 'table') {
+    emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page);
+  } else if (e.k === 'object') {
+    emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page);
+  } else if (e.k === 'caption') {
+    emitList(e.R, e.x, e.y, out, env, depth, e.zone || 'body', e.x, e.x + e.R.width, page);
+  } else if (e.k === 'rule') {
+    out.push(e);
+  }
+}
+
+function emitObject(O, x, y, out, env, depth, zone, page) {
+  if (O.kind === 'captioned') {
+    emitObject(O.body, x + O.ox, y + O.oy, out, env, depth, zone, page);
+    emitList(O.cap.R, x + O.cx, y + O.cy, out, env, depth + 1, zone, x + O.cx, x + O.cx + O.cap.R.width, page);
+  } else if (O.kind === 'table') {
+    const top = O.cap?.side === 'TOP';
+    emitTable(O, x, y + (top ? O.cap.h + O.cap.gap : 0), 0, O.rows, 0, out, env, depth + 1, zone, page);
+    if (O.cap) emitList(O.cap.R, x, top ? y : y + O.h + O.cap.gap, out, env, depth + 1, zone, x, x + O.cap.R.width, page);
+  } else if (O.kind === 'shape') {
+    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item });
+    for (const t of O.texts) emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
+  } else {
+    out.push({ k: O.kind === 'picture' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item });
+  }
+}
+
+function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page) {
+  const line = L.lines[li];
+  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number });
+  for (const b of line.boxes) {
+    if (b.type !== 'obj') continue;
+    const it = b.item;
+    const m = it.outMargin || [0, 0, 0, 0];
+    const ox = x + b.x + m[0];
+    const oy = y + line.ascent - b.h + m[2];
+    emitObject(b.obj, ox, oy, out, env, depth, zone, page);
+  }
+}
+
+function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page) {
+  for (const e of R.entries) {
+    for (const b of e.blocks) emitObject(b.a.obj, x + b.x, y + b.y, out, env, depth, zone, page);
+    e.L.lines.forEach((line, li) => emitLine(e.L, li, x, y + e.lineYs[li], R.listId, e.pi, out, env, depth, zone, cx0, cx1, page));
+    for (const f of e.floats) {
+      if (!page?.g) continue;
+      const [fx, fy] = floatXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g);
+      emitObject(f.obj, fx, fy, out, env, depth, zone, page);
+    }
+  }
+}
+
+function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page) {
+  const pieces = [];
+  if (repeat) pieces.push([0, repeat, 0]);
+  pieces.push([r0, r1, repeat ? T.yb[repeat] : 0]);
+  for (const [a, b, dy0] of pieces) {
+    const top = T.yb[a];
+    const clipBottom = T.yb[b];
+    for (const pc of T.cells) {
+      const c = pc.cell;
+      const cr1 = c.row + c.rowSpan;
+      if (cr1 <= a || c.row >= b) continue;
+      const cy = Math.max(T.yb[c.row], top);
+      const ch = Math.min(T.yb[Math.min(cr1, T.rows)], clipBottom) - cy;
+      const cx = x + pc.x;
+      const yy = y + dy0 + cy - top;
+      out.push({ k: 'cell', x: cx, y: yy, w: pc.w, h: ch, bf: env.bf(c.borderFill), list: pc.listId, ctrl: T.item.c, depth: depth + 1, zone });
+      if (c.row >= a) {
+        emitList(pc.content, cx + pc.m[0], y + dy0 + T.yb[c.row] - top + pc.dy, out, env, depth + 1, zone, cx, cx + pc.w, page);
+      }
+    }
+  }
+}
+
+// ----------------------------------------------------- positions & hits --
+
+export function xAt(line, off) {
+  for (const b of line.boxes) if (b.off >= off) return b.x;
+  const last = line.boxes[line.boxes.length - 1];
+  if (!last) return line.x0 + (line.prefix ? line.prefix.w : 0);
+  return last.type === 'br' ? last.x : last.x + last.w;
+}
+
+export function offAt(line, x) {
+  for (const b of line.boxes) {
+    if (b.type === 'hidden' || b.type === 'anchor') continue;
+    if (b.type === 'br') return b.off;
+    if (x < b.x + b.w / 2) return b.off;
+  }
+  const last = line.boxes[line.boxes.length - 1];
+  if (last && last.type === 'br') return last.off;
+  return line.end;
+}
+
+// All line entries of all pages, and per paragraph, in order.
+export function indexLines(layout) {
+  if (layout.lineIndex) return layout.lineIndex;
+  const byPara = new Map();
+  const cells = new Map();
+  const all = [];
+  layout.pages.forEach((page, pageIndex) => {
+    for (const e of flatten(page, layout.env)) {
+      if (e.k === 'line') {
+        const rec = { ...e, pageIndex };
+        all.push(rec);
+        const key = `${e.list}#${e.pi}`;
+        if (!byPara.has(key)) byPara.set(key, []);
+        byPara.get(key).push(rec);
+      } else if (e.k === 'cell') {
+        if (!cells.has(e.list)) cells.set(e.list, []);
+        cells.get(e.list).push({ ...e, pageIndex });
+      }
+    }
+  });
+  layout.lineIndex = { byPara, cells, all };
+  return layout.lineIndex;
+}
+
+// The line record showing `pos` (prefers the next line at a shared boundary
+// unless pos.stick === 'end').
+export function lineFor(layout, pos) {
+  const recs = indexLines(layout).byPara.get(`${pos.list}#${pos.para}`);
+  if (!recs || !recs.length) return null;
+  let found = null;
+  for (const r of recs) {
+    const { start, end } = r.line;
+    if (pos.off < start) continue;
+    if (pos.off < end || (pos.off === end && (r.line.last || pos.stick === 'end'))) return r;
+    if (pos.off === end) found = found || r;
+  }
+  return found || recs[recs.length - 1];
+}
+
+export function caretRect(layout, pos) {
+  const r = lineFor(layout, pos);
+  if (!r) return null;
+  const x = r.x + xAt(r.line, pos.off);
+  return { pageIndex: r.pageIndex, x, y: r.y, h: r.line.ascent + r.line.descent, rec: r };
+}

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opendocs-hwp"
+version = "0.1.0"
+description = "Write (and later read) Hancom 한글 HWPX/HWP documents from publicly disclosed format information"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Independent readers used only by tests to cross-check our output.
+crosscheck = ["python-hwpx>=7", "olefile>=0.47"]
+
+[project.scripts]
+opendocs-hwp = "opendocs_hwp.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"opendocs_hwp.app" = ["static/*", "static/js/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

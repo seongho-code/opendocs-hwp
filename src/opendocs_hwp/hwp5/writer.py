@@ -1,0 +1,1002 @@
+"""Write HWP 5.0 files from HWPX (OWPML) parts.
+
+OWPML was designed as the XML form of the HWP 5.0 records, so a document is
+written by building it as HWPX (all the API in :mod:`opendocs_hwp.hwpx`) and
+translating ``header.xml`` to DocInfo records and each ``sectionN.xml`` to a
+BodyText section, element by element. The translation covers what
+:class:`~opendocs_hwp.HwpxDocument` produces; an element it does not know
+raises :class:`HwpError` instead of being dropped silently.
+
+Record layouts follow 「한글 문서 파일 형식 5.0」 rev 1.3; where 한글's files
+differ from the text (sizes, enum values, extra bytes) we follow the files,
+see docs/hwp5-notes.md. The output is version 5.1.0.1, what current 한글
+writes, so that ten outline/numbering levels can be stored.
+"""
+
+from __future__ import annotations
+
+import struct
+import xml.etree.ElementTree as ET
+from os import PathLike
+from typing import BinaryIO, Iterable
+
+from ..hwpx import namespaces as ns
+from ..hwpx.archive import HwpxPackage
+from . import records as R
+from .cfb import CompoundFile
+
+HH = "{%s}" % ns.HH
+HP = "{%s}" % ns.HP
+HC = "{%s}" % ns.HC
+HS = "{%s}" % ns.HS
+
+VERSION = (5, 1, 0, 1)
+LANGS = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"]
+_LANG_ATTRS = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"]
+
+# Border line types (OWPML LineType2 → binary; 0 is "none" in real files,
+# the spec's table 25 is shifted by one for borders).
+BORDER_TYPES = ["NONE", "SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
+                "DOUBLE_SLIM", "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE",
+                "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS"]
+# Underline / strikeout shapes use table 25 as written (0 = solid).
+LINE_SHAPES = ["SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
+               "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE", "THICK_3D",
+               "THICK_3D_REVERS", "3D", "3D_REVERS"]
+WIDTHS = ["0.1 mm", "0.12 mm", "0.15 mm", "0.2 mm", "0.25 mm", "0.3 mm", "0.4 mm", "0.5 mm", "0.6 mm",
+          "0.7 mm", "1.0 mm", "1.5 mm", "2.0 mm", "3.0 mm", "4.0 mm", "5.0 mm"]
+NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
+               "CIRCLED_LATIN_CAPITAL", "CIRCLED_LATIN_SMALL", "HANGUL_SYLLABLE", "CIRCLED_HANGUL_SYLLABLE",
+               "HANGUL_JAMO", "CIRCLED_HANGUL_JAMO", "HANGUL_PHONETIC", "IDEOGRAPH", "CIRCLED_IDEOGRAPH",
+               "DECAGON_CIRCLE", "DECAGON_CIRCLE_HANJA"]
+H_ALIGN = {"JUSTIFY": 0, "LEFT": 1, "RIGHT": 2, "CENTER": 3, "DISTRIBUTE": 4, "DISTRIBUTE_SPACE": 5}
+V_ALIGN = {"BASELINE": 0, "TOP": 1, "CENTER": 2, "BOTTOM": 3}
+HEADING = {"NONE": 0, "OUTLINE": 1, "NUMBER": 2, "BULLET": 3}
+LINE_SPACING = {"PERCENT": 0, "FIXED": 1, "BETWEEN_LINES": 2, "AT_LEAST": 3}
+ALIGN_STYLES = ["TOP_LEFT", "TOP", "TOP_RIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOM_LEFT", "BOTTOM", "BOTTOM_RIGHT"]
+# Spec table 115, in order (stored + 500).
+COLOR_EFFECTS = ["ALPHA", "ALPHA_MOD", "ALPHA_OFF", "RED", "RED_MOD", "RED_OFF", "GREEN", "GREEN_MOD", "GREEN_OFF",
+                 "BLUE", "BLUE_MOD", "BLUE_OFF", "HUE", "HUE_MOD", "HUE_OFF", "SAT", "SAT_MOD", "SAT_OFF", "LUM",
+                 "LUM_MOD", "LUM_OFF", "SHADE", "TINT", "GRAY", "COMP", "GAMMA", "INV_GAMMA", "INV"]
+SYM_MARKS = {"NONE": 0, "DOT_ABOVE": 1, "RING_ABOVE": 2, "CARON": 3, "TILDE": 4, "SIDE": 5, "COLON": 6}
+
+
+def _int(value: str | None, default: int = 0) -> int:
+    try:
+        return int(value) if value not in (None, "") else default
+    except ValueError:
+        return default
+
+
+def color(value: str | None) -> int:
+    """"#RRGGBB" → COLORREF (0x00BBGGRR); "none" → 0xFFFFFFFF."""
+    if not value or value.lower() == "none":
+        return 0xFFFFFFFF
+    v = value.lstrip("#")
+    if len(v) == 8:  # #AARRGGBB
+        v = v[2:]
+    r, g, b = int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)
+    return r | (g << 8) | (b << 16)
+
+
+def _width(value: str | None) -> int:
+    norm = (value or "0.1 mm").replace("mm", " mm").replace("  ", " ").strip()
+    return WIDTHS.index(norm) if norm in WIDTHS else 0
+
+
+def _char(value: str | None) -> int:
+    """One WCHAR from an OWPML character attribute ("" → 0)."""
+    return ord(value[0]) & 0xFFFF if value else 0
+
+
+def _wstr(text: str) -> bytes:
+    data = text.encode("utf-16-le")
+    return struct.pack("<H", len(data) // 2) + data
+
+
+def _rec(tag: int, level: int, data: bytes) -> R.Record:
+    return R.Record(tag, level, data)
+
+
+class _Ids:
+    """OWPML id attribute → binary index (0- or 1-based)."""
+
+    def __init__(self, elements: Iterable[ET.Element], base: int) -> None:
+        self.map: dict[str, int] = {}
+        for k, el in enumerate(elements):
+            self.map[el.get("id", str(k))] = k + base
+        self.base = base
+
+    def __call__(self, value: str | None, default: int | None = None) -> int:
+        if value is None or value == "":
+            return default if default is not None else self.base
+        if value in self.map:
+            return self.map[value]
+        if default is not None:
+            return default
+        raise R.HwpError(f"reference to undefined id {value!r}")
+
+
+# ---------------------------------------------------------------------------
+# DocInfo
+# ---------------------------------------------------------------------------
+
+
+class DocInfoWriter:
+    def __init__(self, head: ET.Element, section_count: int, bin_items: list[tuple[str, str]]) -> None:
+        self.head = head
+        self.section_count = section_count
+        self.bin_items = bin_items  # (manifest id, extension) in BinData order
+        ref = head.find(HH + "refList")
+        self.ref = ref if ref is not None else ET.Element(HH + "refList")
+        self.fonts = {lang: [] for lang in LANGS}
+        for face in self._all("fontfaces", "fontface"):
+            self.fonts[face.get("lang", "HANGUL")] = face.findall(HH + "font")
+        self.font_ids = {lang: _Ids(fonts, 0) for lang, fonts in self.fonts.items()}
+        self.border_fills = self._all("borderFills", "borderFill")
+        self.char_prs = self._all("charProperties", "charPr")
+        self.tab_prs = self._all("tabProperties", "tabPr")
+        self.numberings = self._all("numberings", "numbering")
+        self.bullets = self._all("bullets", "bullet")
+        self.para_prs = self._all("paraProperties", "paraPr")
+        self.styles = self._all("styles", "style")
+        self.border_fill_id = _Ids(self.border_fills, 1)
+        self.char_pr_id = _Ids(self.char_prs, 0)
+        self.tab_pr_id = _Ids(self.tab_prs, 0)
+        self.numbering_id = _Ids(self.numberings, 1)
+        self.bullet_id = _Ids(self.bullets, 1)
+        self.para_pr_id = _Ids(self.para_prs, 0)
+        self.style_id = _Ids(self.styles, 0)
+
+    def _all(self, container: str, item: str) -> list[ET.Element]:
+        box = self.ref.find(HH + container)
+        return [] if box is None else box.findall(HH + item)
+
+    def records(self) -> list[R.Record]:
+        begin = self.head.find(HH + "beginNum")
+        b = (lambda k: _int(begin.get(k), 1)) if begin is not None else (lambda k: 1)
+        props = struct.pack("<7H", self.section_count, b("page"), b("footnote"), b("endnote"), b("pic"),
+                            b("tbl"), b("equation"))
+        props += struct.pack("<III", 0, 0, 16)  # caret: list 0, paragraph 0, after secd/cold
+        counts = [len(self.bin_items)] + [len(self.fonts[lang]) for lang in LANGS] + [
+            len(self.border_fills), len(self.char_prs), len(self.tab_prs), len(self.numberings),
+            len(self.bullets), len(self.para_prs), len(self.styles), 0, 0, 0]
+        out = [_rec(R.TAG_DOCUMENT_PROPERTIES, 0, props),
+               _rec(R.TAG_ID_MAPPINGS, 0, struct.pack("<18i", *counts))]
+        for k, (_, ext) in enumerate(self.bin_items):
+            # EMBEDDING (type 1), default compression, storage id k+1, extension.
+            out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0001, k + 1) + _wstr(ext)))
+        for lang in LANGS:
+            out += [_rec(R.TAG_FACE_NAME, 1, self._face(f)) for f in self.fonts[lang]]
+        out += [_rec(R.TAG_BORDER_FILL, 1, self._border_fill(bf)) for bf in self.border_fills]
+        out += [_rec(R.TAG_CHAR_SHAPE, 1, self._char_shape(cp)) for cp in self.char_prs]
+        out += [_rec(R.TAG_TAB_DEF, 1, self._tab_def(tp)) for tp in self.tab_prs]
+        out += [_rec(R.TAG_NUMBERING, 1, self._numbering(n)) for n in self.numberings]
+        out += [_rec(R.TAG_BULLET, 1, self._bullet(b_)) for b_ in self.bullets]
+        out += [_rec(R.TAG_PARA_SHAPE, 1, self._para_shape(pp)) for pp in self.para_prs]
+        out += [_rec(R.TAG_STYLE, 1, self._style(st)) for st in self.styles]
+        compat = self.head.find(HH + "compatibleDocument")
+        target = {"HWP201X": 0, "HWP200X": 1, "MS_WORD": 2}.get(
+            compat.get("targetProgram", "HWP201X") if compat is not None else "HWP201X", 0)
+        out.append(_rec(R.TAG_COMPATIBLE_DOCUMENT, 0, struct.pack("<I", target)))
+        out.append(_rec(R.TAG_LAYOUT_COMPATIBILITY, 1, b"\x00" * 20))
+        return out
+
+    # -- records --
+
+    @staticmethod
+    def _face(font: ET.Element) -> bytes:
+        # Name only: the PANOSE-like type info and the substitute font are
+        # optional (attribute bits 0x40 / 0x80); the low bits hold the font
+        # type as in 한글's files (1 = TTF, 2 = HFT).
+        kind = {"TTF": 1, "HFT": 2}.get(font.get("type", "TTF"), 0)
+        return struct.pack("<B", kind) + _wstr(font.get("face", ""))
+
+    def _border_fill(self, bf: ET.Element) -> bytes:
+        attr = (1 if bf.get("threeD") == "1" else 0) | (2 if bf.get("shadow") == "1" else 0)
+        slash = bf.find(HH + "slash")
+        back = bf.find(HH + "backSlash")
+        diag_bits = {"NONE": 0, "CENTER": 0b010, "CENTER_BELOW": 0b011, "CENTER_ABOVE": 0b110, "ALL": 0b111}
+        if slash is not None:
+            attr |= diag_bits.get(slash.get("type", "NONE"), 0) << 2
+        if back is not None:
+            attr |= diag_bits.get(back.get("type", "NONE"), 0) << 5
+        if bf.get("centerLine", "NONE") != "NONE":
+            attr |= 1 << 13
+        # Each side is (type, width, color) in turn: 한글's files interleave
+        # them, although the spec's table 23 shows three arrays.
+        out = struct.pack("<H", attr)
+        for side in ("leftBorder", "rightBorder", "topBorder", "bottomBorder", "diagonal"):
+            el = bf.find(HH + side)
+            kind = el.get("type", "NONE") if el is not None else "NONE"
+            out += struct.pack("<BBI", BORDER_TYPES.index(kind) if kind in BORDER_TYPES else 0,
+                               _width(el.get("width")) if el is not None else 0,
+                               color(el.get("color", "#000000")) if el is not None else 0)
+        return out + self._fill(bf.find(HC + "fillBrush"))
+
+    @staticmethod
+    def _fill(brush: ET.Element | None) -> bytes:
+        win = brush.find(HC + "winBrush") if brush is not None else None
+        if win is None:
+            return struct.pack("<II", 0, 0)
+        hatch = win.get("hatchStyle")
+        hatch_types = {"HORIZONTAL": 1, "VERTICAL": 2, "BACK_SLASH": 3, "SLASH": 4, "CROSS": 5, "CROSS_DIAGONAL": 6}
+        data = struct.pack("<IIIi", 1, color(win.get("faceColor")), color(win.get("hatchColor", "#000000")),
+                           hatch_types.get(hatch, -1) if hatch else -1)
+        # extra attribute length (0), then the alpha of the solid fill
+        return data + struct.pack("<IB", 0, _int(win.get("alpha"), 0))
+
+    def _char_shape(self, cp: ET.Element) -> bytes:
+        def per_lang(tag: str, default: int) -> list[int]:
+            el = cp.find(HH + tag)
+            return [_int(el.get(a), default) if el is not None else default for a in _LANG_ATTRS]
+
+        refs = cp.find(HH + "fontRef")
+        faces = [self.font_ids[lang](refs.get(a) if refs is not None else None, 0)
+                 for lang, a in zip(LANGS, _LANG_ATTRS)]
+        attr = 0
+        if cp.find(HH + "italic") is not None:
+            attr |= 1
+        if cp.find(HH + "bold") is not None:
+            attr |= 2
+        underline = cp.find(HH + "underline")
+        if underline is not None:
+            attr |= {"NONE": 0, "BOTTOM": 1, "CENTER": 2, "TOP": 3}.get(underline.get("type", "NONE"), 0) << 2
+            shape = underline.get("shape", "SOLID")
+            attr |= (LINE_SHAPES.index(shape) if shape in LINE_SHAPES else 0) << 4
+        outline = cp.find(HH + "outline")
+        if outline is not None:
+            outlines = ["NONE", "SOLID", "DOT", "THICK", "DASH", "DASH_DOT", "DASH_DOT_DOT"]
+            attr |= (outlines.index(outline.get("type")) if outline.get("type") in outlines else 0) << 8
+        shadow = cp.find(HH + "shadow")
+        if shadow is not None:
+            attr |= {"NONE": 0, "DROP": 1, "CONTINUOUS": 2}.get(shadow.get("type", "NONE"), 0) << 11
+        if cp.find(HH + "emboss") is not None:
+            attr |= 1 << 13
+        if cp.find(HH + "engrave") is not None:
+            attr |= 1 << 14
+        if cp.find(HH + "supscript") is not None:
+            attr |= 1 << 15
+        if cp.find(HH + "subscript") is not None:
+            attr |= 1 << 16
+        strike = cp.find(HH + "strikeout")
+        if strike is not None and strike.get("shape", "NONE") not in ("NONE", "3D"):
+            attr |= 1 << 18
+            shape = strike.get("shape", "SOLID")
+            attr |= (LINE_SHAPES.index(shape) if shape in LINE_SHAPES else 0) << 26
+        attr |= SYM_MARKS.get(cp.get("symMark", "NONE"), 0) << 21
+        if cp.get("useFontSpace") == "1":
+            attr |= 1 << 25
+        if cp.get("useKerning") == "1":
+            attr |= 1 << 30
+        data = struct.pack("<7H", *faces)
+        data += struct.pack("<7B", *per_lang("ratio", 100))
+        data += struct.pack("<7b", *per_lang("spacing", 0))
+        data += struct.pack("<7B", *per_lang("relSz", 100))
+        data += struct.pack("<7b", *per_lang("offset", 0))
+        sx = _int(shadow.get("offsetX"), 10) if shadow is not None else 10
+        sy = _int(shadow.get("offsetY"), 10) if shadow is not None else 10
+        data += struct.pack("<iIbb", _int(cp.get("height"), 1000), attr, sx, sy)
+        data += struct.pack("<IIII", color(cp.get("textColor", "#000000")),
+                            color(underline.get("color", "#000000")) if underline is not None else 0,
+                            color(cp.get("shadeColor", "none")),
+                            color(shadow.get("color", "#B2B2B2")) if shadow is not None else 0xB2B2B2)
+        data += struct.pack("<H", self.border_fill_id(cp.get("borderFillIDRef"), 0))
+        data += struct.pack("<I", color(strike.get("color", "#000000")) if strike is not None else 0)
+        return data + b"\x00\x00"  # 한글 writes 74 bytes
+
+    @staticmethod
+    def _tab_def(tp: ET.Element) -> bytes:
+        attr = (1 if tp.get("autoTabLeft") == "1" else 0) | (2 if tp.get("autoTabRight") == "1" else 0)
+        items = list(tp.iter(HH + "tabItem"))
+        seen, unique = set(), []
+        for it in items:  # 한글 puts each tab in both branches of an hp:switch
+            key = (it.get("pos"), it.get("type"))
+            if key not in seen:
+                seen.add(key)
+                unique.append(it)
+        data = struct.pack("<Ii", attr, len(unique))
+        kinds = {"LEFT": 0, "RIGHT": 1, "CENTER": 2, "DECIMAL": 3}
+        for it in unique:
+            leader = it.get("leader", "NONE")
+            data += struct.pack("<iBBH", _int(it.get("pos")), kinds.get(it.get("type", "LEFT"), 0),
+                                BORDER_TYPES.index(leader) if leader in BORDER_TYPES else 0, 0)
+        return data
+
+    def _para_head(self, head: ET.Element | None) -> bytes:
+        if head is None:
+            return struct.pack("<IhhI", 0x0C, 0, 50, 0xFFFFFFFF)
+        attr = {"LEFT": 0, "CENTER": 1, "RIGHT": 2}.get(head.get("align", "LEFT"), 0)
+        attr |= (1 if head.get("useInstWidth") == "1" else 0) << 2
+        attr |= (1 if head.get("autoIndent") == "1" else 0) << 3
+        attr |= (0 if head.get("textOffsetType", "PERCENT") == "PERCENT" else 1) << 4
+        fmt = head.get("numFormat", "DIGIT")
+        attr |= (NUM_FORMATS.index(fmt) if fmt in NUM_FORMATS else 0) << 5
+        char_pr = _int(head.get("charPrIDRef"), 0xFFFFFFFF)
+        char_pr = char_pr if char_pr == 0xFFFFFFFF else self.char_pr_id(head.get("charPrIDRef"), 0)
+        return struct.pack("<IhhI", attr, _int(head.get("widthAdjust")), _int(head.get("textOffset"), 50), char_pr)
+
+    def _numbering(self, num: ET.Element) -> bytes:
+        heads = {_int(h.get("level"), k + 1): h for k, h in enumerate(num.findall(HH + "paraHead"))}
+        data = b""
+        for level in range(1, 8):
+            h = heads.get(level)
+            data += self._para_head(h) + _wstr(h.text or "" if h is not None else "")
+        data += struct.pack("<H", _int(num.get("start"), 0))
+        data += b"".join(struct.pack("<I", _int(heads[lv].get("start"), 1) if lv in heads else 1) for lv in range(1, 8))
+        for level in range(8, 11):  # 5.1.0.0 and later
+            h = heads.get(level)
+            data += self._para_head(h) + _wstr(h.text or "" if h is not None else "")
+        data += b"".join(struct.pack("<I", _int(heads[lv].get("start"), 1) if lv in heads else 1)
+                         for lv in range(8, 11))
+        return data
+
+    def _bullet(self, bullet: ET.Element) -> bytes:
+        data = self._para_head(bullet.find(HH + "paraHead"))
+        char = bullet.get("char", "●")[:1] or "●"
+        check = bullet.get("checkedChar", "")[:1]
+        data += struct.pack("<H", ord(char) & 0xFFFF) + struct.pack("<i", 0) + b"\x00" * 5
+        return data + struct.pack("<H", ord(check) & 0xFFFF if check else 0)
+
+    def _para_shape(self, pp: ET.Element) -> bytes:
+        align = pp.find(HH + "align")
+        heading = pp.find(HH + "heading")
+        brk = pp.find(HH + "breakSetting")
+        auto = pp.find(HH + "autoSpacing")
+        border = pp.find(HH + "border")
+        # Margins and line spacing: the hp:default branch holds the values
+        # in the unit of the binary format (twice the HwpUnitChar case).
+        switch = pp.find(HP + "switch")
+        branch = switch.find(HP + "default") if switch is not None else None
+        holder = branch if branch is not None else pp
+        margin = holder.find(HH + "margin")
+        spacing = holder.find(HH + "lineSpacing")
+
+        def m(tag: str) -> int:
+            el = margin.find(HC + tag) if margin is not None else None
+            return _int(el.get("value")) if el is not None else 0
+
+        attr1 = 0
+        attr1 |= H_ALIGN.get(align.get("horizontal", "JUSTIFY") if align is not None else "JUSTIFY", 0) << 2
+        if brk is not None:
+            attr1 |= {"KEEP_WORD": 0, "HYPHENATION": 1, "BREAK_WORD": 2}.get(brk.get("breakLatinWord", "KEEP_WORD"), 0) << 5
+            attr1 |= (1 if brk.get("breakNonLatinWord", "KEEP_WORD") == "BREAK_WORD" else 0) << 7
+            attr1 |= (1 if brk.get("widowOrphan") == "1" else 0) << 16
+            attr1 |= (1 if brk.get("keepWithNext") == "1" else 0) << 17
+            attr1 |= (1 if brk.get("keepLines") == "1" else 0) << 18
+            attr1 |= (1 if brk.get("pageBreakBefore") == "1" else 0) << 19
+        attr1 |= (1 if pp.get("snapToGrid", "1") == "1" else 0) << 8
+        attr1 |= (min(_int(pp.get("condense")), 75) & 0x7F) << 9
+        attr1 |= V_ALIGN.get(align.get("vertical", "BASELINE") if align is not None else "BASELINE", 0) << 20
+        attr1 |= (1 if pp.get("fontLineHeight") == "1" else 0) << 22
+        kind = HEADING.get(heading.get("type", "NONE"), 0) if heading is not None else 0
+        level = _int(heading.get("level")) if heading is not None else 0
+        attr1 |= kind << 23
+        attr1 |= min(level, 6) << 25
+        if border is not None:
+            attr1 |= (1 if border.get("connect") == "1" else 0) << 28
+            attr1 |= (1 if border.get("ignoreMargin") == "1" else 0) << 29
+        number_ref = 0
+        if kind == HEADING["NUMBER"]:
+            number_ref = self.numbering_id(heading.get("idRef"))
+        elif kind == HEADING["BULLET"]:
+            number_ref = self.bullet_id(heading.get("idRef"))
+        line_type = LINE_SPACING.get(spacing.get("type", "PERCENT"), 0) if spacing is not None else 0
+        line_value = _int(spacing.get("value"), 160) if spacing is not None else 160
+        attr1 |= min(line_type, 2)  # the 한글 2007 field knows three kinds
+        attr2 = {"BREAK": 0, "SQUEEZE": 1, "KEEP": 2}.get(brk.get("lineWrap", "BREAK") if brk is not None else "BREAK", 0)
+        if auto is not None:
+            attr2 |= (1 if auto.get("eAsianEng") == "1" else 0) << 4
+            attr2 |= (1 if auto.get("eAsianNum") == "1" else 0) << 5
+        data = struct.pack("<Iiiiiii", attr1, m("left"), m("right"), m("intent"), m("prev"), m("next"), line_value)
+        data += struct.pack("<HHH", self.tab_pr_id(pp.get("tabPrIDRef"), 0), number_ref,
+                            self.border_fill_id(border.get("borderFillIDRef") if border is not None else None, 1))
+        data += struct.pack("<hhhh", *(_int(border.get(k)) if border is not None else 0
+                                       for k in ("offsetLeft", "offsetRight", "offsetTop", "offsetBottom")))
+        data += struct.pack("<III", attr2, line_type, line_value)
+        return data + struct.pack("<I", level)  # 5.1: the full outline/number level (0..9)
+
+    def _style(self, st: ET.Element) -> bytes:
+        kind = 0 if st.get("type", "PARA") == "PARA" else 1
+        data = _wstr(st.get("name", "")) + _wstr(st.get("engName", ""))
+        data += struct.pack("<BBhHH", kind, self.style_id(st.get("nextStyleIDRef"), 0), _int(st.get("langID"), 1042),
+                            self.para_pr_id(st.get("paraPrIDRef"), 0), self.char_pr_id(st.get("charPrIDRef"), 0))
+        return data + b"\x00\x00"
+
+
+# ---------------------------------------------------------------------------
+# Body text
+# ---------------------------------------------------------------------------
+
+
+def _ctrl_chars(code: int, ctrl_id: bytes) -> bytes:
+    """An 8-WCHAR control in PARA_TEXT: code, the id (as stored), zeros, code."""
+    return struct.pack("<H", code) + ctrl_id + b"\x00" * 8 + struct.pack("<H", code)
+
+
+def _cid(name: str) -> bytes:
+    return name.encode("latin-1")[::-1]
+
+
+class _Para:
+    """Collects one paragraph's text, character shapes and controls."""
+
+    def __init__(self) -> None:
+        self.text = bytearray()
+        self.shapes: list[tuple[int, int]] = []
+        self.controls: list[list[R.Record]] = []  # records relative to level 0 (shifted later)
+        self.codes = 0
+
+    @property
+    def pos(self) -> int:
+        return len(self.text) // 2
+
+    def shape(self, char_shape: int) -> None:
+        if self.shapes and self.shapes[-1][0] == self.pos:
+            self.shapes[-1] = (self.pos, char_shape)
+        elif not self.shapes or self.shapes[-1][1] != char_shape:
+            self.shapes.append((self.pos, char_shape))
+
+    def chars(self, text: str) -> None:
+        self.text += text.encode("utf-16-le")
+
+    def code(self, code: int) -> None:
+        self.text += struct.pack("<H", code)
+        self.codes |= 1 << code
+
+    def control(self, code: int, ctrl_id: bytes, records: list[R.Record] | None = None,
+                info: bytes | None = None) -> None:
+        if info is None:
+            self.text += _ctrl_chars(code, ctrl_id)
+        else:
+            self.text += struct.pack("<H", code) + info.ljust(12, b"\x00")[:12] + struct.pack("<H", code)
+        self.codes |= 1 << code
+        if records is not None:
+            self.controls.append(records)
+
+
+class SectionWriter:
+    def __init__(self, info: DocInfoWriter, bin_index: dict[str, int]) -> None:
+        self.info = info
+        self.bin_index = bin_index
+        self.serials: dict[str, int] = {}
+
+    def records(self, sec: ET.Element) -> list[R.Record]:
+        paragraphs = sec.findall(HP + "p")
+        return self.paragraph_list(paragraphs, 0)
+
+    def paragraph_list(self, paragraphs: list[ET.Element], level: int) -> list[R.Record]:
+        out: list[R.Record] = []
+        for k, p in enumerate(paragraphs):
+            out += self.paragraph(p, level, last=k == len(paragraphs) - 1)
+        return out
+
+    def paragraph(self, p: ET.Element, level: int, last: bool) -> list[R.Record]:
+        para = _Para()
+        for run in p.findall(HP + "run"):
+            para.shape(self.info.char_pr_id(run.get("charPrIDRef"), 0))
+            for child in run:
+                self.run_child(para, child, level)
+        para.code(13)
+        nchars = para.pos
+        mask = para.codes & ~(1 << 13)
+        shapes = para.shapes or [(0, 0)]
+        if shapes[0][0] != 0:
+            shapes.insert(0, (0, shapes[0][1]))
+        # drop a trailing shape that starts at the paragraph end only when it repeats
+        shapes = [s for k, s in enumerate(shapes) if s[0] < nchars or k == 0]
+        brk = (4 if p.get("pageBreak") == "1" else 0) | (8 if p.get("columnBreak") == "1" else 0)
+        if any(c[0].data[:4] == _cid("secd") for c in para.controls):
+            brk |= 3
+        header = struct.pack("<IIHBBHHHI", nchars | (0x80000000 if last else 0), mask,
+                             self.info.para_pr_id(p.get("paraPrIDRef"), 0), self.info.style_id(p.get("styleIDRef"), 0),
+                             brk, len(shapes), 0, 1, 0) + b"\x00\x00"
+        out = [_rec(R.TAG_PARA_HEADER, level, header)]
+        if nchars > 1:
+            out.append(_rec(R.TAG_PARA_TEXT, level + 1, bytes(para.text)))
+        out.append(_rec(R.TAG_PARA_CHAR_SHAPE, level + 1, b"".join(struct.pack("<II", *s) for s in shapes)))
+        # One line segment; 한글 lays the paragraph out again when it opens the file.
+        out.append(_rec(R.TAG_PARA_LINE_SEG, level + 1,
+                        struct.pack("<9i", 0, 0, 1000, 1000, 850, 600, 0, 0, 0x60000)))
+        for ctrl in para.controls:
+            out += [R.Record(r.tag, r.level + level + 1, r.data, r.long_size) for r in ctrl]
+        return out
+
+    # -- run content --
+
+    def run_child(self, para: _Para, el: ET.Element, level: int) -> None:
+        tag = el.tag
+        if tag == HP + "t":
+            self.text(para, el)
+        elif tag == HP + "secPr":
+            para.control(2, _cid("secd"), self.section_def(el))
+        elif tag == HP + "ctrl":
+            for c in el:
+                self.ctrl(para, c, level)
+        elif tag == HP + "tbl":
+            para.control(11, _cid("tbl "), self.table(el))
+        elif tag == HP + "pic":
+            para.control(11, _cid("gso "), self.picture(el))
+        else:
+            raise R.HwpError(f"cannot write {el.tag.split('}')[-1]} to HWP 5.0 yet")
+
+    def text(self, para: _Para, t: ET.Element) -> None:
+        if t.text:
+            para.chars(t.text)
+        for c in t:
+            name = c.tag.split("}")[-1]
+            if name == "tab":
+                para.control(9, b"", info=struct.pack("<IH", _int(c.get("width")), 0))
+            elif name == "lineBreak":
+                para.code(10)
+            elif name == "nbSpace":
+                para.code(30)
+            elif name == "fwSpace":
+                para.code(31)
+            elif name == "hyphen":
+                para.code(24)
+            else:
+                raise R.HwpError(f"cannot write hp:t/{name} to HWP 5.0 yet")
+            if c.tail:
+                para.chars(c.tail)
+
+    def ctrl(self, para: _Para, c: ET.Element, level: int) -> None:
+        name = c.tag.split("}")[-1]
+        if name == "colPr":
+            para.control(2, _cid("cold"), [self.column_def(c)])
+        elif name in ("header", "footer"):
+            para.control(16, _cid("head" if name == "header" else "foot"), self.header_footer(c, name))
+        elif name in ("footNote", "endNote"):
+            para.control(17, _cid("fn  " if name == "footNote" else "en  "), self.note(c))
+        elif name == "autoNum":
+            para.control(18, _cid("atno"), [_rec(R.TAG_CTRL_HEADER, 0, _cid("atno") + self.auto_number(c))])
+        elif name == "pageNum":
+            para.control(21, _cid("pgnp"), [_rec(R.TAG_CTRL_HEADER, 0, _cid("pgnp") + self.page_number(c))])
+        else:
+            raise R.HwpError(f"cannot write control {name} to HWP 5.0 yet")
+
+    def header_footer(self, c: ET.Element, kind: str) -> list[R.Record]:
+        """머리말/꼬리말: CTRL_HEADER (page type, serial) and a 34-byte LIST_HEADER.
+
+        The spec (table 140) puts the text area size in the control; 한글's
+        files carry the page type and a 1-based serial in the control and the
+        text area size, reference bytes and 16 zero bytes after the list header.
+        """
+        self.serials[kind] = self.serials.get(kind, 0) + 1
+        page = {"BOTH": 0, "EVEN": 1, "ODD": 2}.get(c.get("applyPageType", "BOTH"), 0)
+        sub = c.find(HP + "subList")
+        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        get = (lambda k: _int(sub.get(k)) if sub is not None else 0)
+        data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
+        data += struct.pack("<IIBB", get("textWidth"), get("textHeight"), get("hasTextRef"), get("hasNumRef"))
+        data += b"\x00" * 16
+        ctrl_id = _cid("head" if kind == "header" else "foot")
+        return ([_rec(R.TAG_CTRL_HEADER, 0, ctrl_id + struct.pack("<II", page, self.serials[kind])),
+                 _rec(R.TAG_LIST_HEADER, 1, data)]
+                + self.shifted(self.paragraph_list(paragraphs, 0), 1))
+
+    def note(self, c: ET.Element) -> list[R.Record]:
+        """각주/미주: number, decoration characters, number shape and instance id, then the list."""
+        sub = c.find(HP + "subList")
+        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        fmt = c.find(".//" + HP + "autoNumFormat")
+        shape = fmt.get("type", "DIGIT") if fmt is not None else "DIGIT"
+        prefix = _char(fmt.get("prefixChar")) if fmt is not None else 0
+        suffix = _int(c.get("suffixChar"), _char(fmt.get("suffixChar")) if fmt is not None else 0)
+        ctrl_id = _cid("fn  " if c.tag == HP + "footNote" else "en  ")
+        data = ctrl_id + struct.pack("<IHHII", _int(c.get("number"), 1), prefix, suffix,
+                                     NUM_FORMATS.index(shape) if shape in NUM_FORMATS else 0,
+                                     _int(c.get("instId")) & 0xFFFFFFFF)
+        # A note's list header has 8 bytes after the property (spec 4.3.10.4).
+        head = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub)) + b"\x00" * 8
+        return ([_rec(R.TAG_CTRL_HEADER, 0, data), _rec(R.TAG_LIST_HEADER, 1, head)]
+                + self.shifted(self.paragraph_list(paragraphs, 0), 1))
+
+    @staticmethod
+    def auto_number(c: ET.Element) -> bytes:
+        kinds = {"PAGE": 0, "FOOTNOTE": 1, "ENDNOTE": 2, "PICTURE": 3, "TABLE": 4, "EQUATION": 5}
+        kind = c.get("numType", "PAGE")
+        if kind not in kinds:
+            raise R.HwpError(f"cannot write auto number {kind} to HWP 5.0")
+        fmt = c.find(HP + "autoNumFormat")
+        get = (lambda k, d="": fmt.get(k, d) if fmt is not None else d)
+        shape = get("type", "DIGIT")
+        attr = kinds[kind] | (NUM_FORMATS.index(shape) if shape in NUM_FORMATS else 0) << 4
+        attr |= (1 if get("supscript") == "1" else 0) << 12
+        return struct.pack("<IHHHH", attr, _int(c.get("num"), 1), _char(get("userChar")),
+                           _char(get("prefixChar")), _char(get("suffixChar")))
+
+    @staticmethod
+    def page_number(c: ET.Element) -> bytes:
+        positions = ["NONE", "TOP_LEFT", "TOP_CENTER", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_CENTER", "BOTTOM_RIGHT",
+                     "OUTSIDE_TOP", "OUTSIDE_BOTTOM", "INSIDE_TOP", "INSIDE_BOTTOM"]
+        pos, shape = c.get("pos", "BOTTOM_CENTER"), c.get("formatType", "DIGIT")
+        attr = (NUM_FORMATS.index(shape) if shape in NUM_FORMATS else 0)
+        attr |= (positions.index(pos) if pos in positions else 5) << 8
+        # user symbol, prefix, suffix, then the side character (spec: "always '-'").
+        return struct.pack("<IHHHH", attr, 0, 0, 0, _char(c.get("sideChar")))
+
+    # -- objects --
+
+    def object_common(self, el: ET.Element, ctrl_id: bytes, numbering: int) -> bytes:
+        """CTRL_HEADER data shared by tables, pictures and drawing objects (spec table 69)."""
+        sz = el.find(HP + "sz")
+        pos = el.find(HP + "pos")
+        out = el.find(HP + "outMargin")
+        g = (lambda e, k, d="0": e.get(k, d) if e is not None else d)
+        attr = 1 if g(pos, "treatAsChar") == "1" else 0
+        attr |= (1 if g(pos, "affectLSpacing") == "1" else 0) << 2
+        attr |= {"PAPER": 0, "PAGE": 1, "PARA": 2}.get(g(pos, "vertRelTo", "PARA"), 2) << 3
+        aligns = {"TOP": 0, "LEFT": 0, "CENTER": 1, "BOTTOM": 2, "RIGHT": 2, "INSIDE": 3, "OUTSIDE": 4}
+        attr |= aligns.get(g(pos, "vertAlign", "TOP"), 0) << 5
+        attr |= {"PAPER": 0, "PAGE": 1, "COLUMN": 2, "PARA": 3}.get(g(pos, "horzRelTo", "COLUMN"), 2) << 8
+        attr |= aligns.get(g(pos, "horzAlign", "LEFT"), 0) << 10
+        attr |= (1 if g(pos, "flowWithText") == "1" else 0) << 13
+        attr |= (1 if g(pos, "allowOverlap") == "1" else 0) << 14
+        attr |= {"PAPER": 0, "PAGE": 1, "COLUMN": 2, "PARA": 3, "ABSOLUTE": 4}.get(g(sz, "widthRelTo", "ABSOLUTE"), 4) << 15
+        attr |= {"PAPER": 0, "PAGE": 1, "ABSOLUTE": 2}.get(g(sz, "heightRelTo", "ABSOLUTE"), 2) << 18
+        attr |= (1 if g(sz, "protect") == "1" else 0) << 20
+        # Text wrap as 한글 stores it (the spec's table 70 lists six values;
+        # files use 0 square, 1 top-and-bottom, 2 behind, 3 in front).
+        wraps = {"SQUARE": 0, "TIGHT": 0, "THROUGH": 0, "TOP_AND_BOTTOM": 1, "BEHIND_TEXT": 2, "IN_FRONT_OF_TEXT": 3}
+        attr |= wraps.get(el.get("textWrap", "TOP_AND_BOTTOM"), 1) << 21
+        attr |= {"BOTH_SIDES": 0, "LEFT_ONLY": 1, "RIGHT_ONLY": 2, "LARGEST_ONLY": 3}.get(el.get("textFlow", "BOTH_SIDES"), 0) << 24
+        attr |= numbering << 26
+        comment = el.find(HP + "shapeComment")
+        text = (comment.text or "") if comment is not None else ""
+        data = ctrl_id + struct.pack(
+            "<IiiIIi4HIi", attr, _int(g(pos, "vertOffset")), _int(g(pos, "horzOffset")), _int(g(sz, "width")),
+            _int(g(sz, "height")), _int(el.get("zOrder")),
+            *(_int(g(out, k)) for k in ("left", "right", "top", "bottom")),
+            _int(el.get("id")) & 0xFFFFFFFF, 1 if el.get("lock") == "1" else 0)
+        return data + _wstr(text)
+
+    def shape_component(self, el: ET.Element, ctrl_id: bytes) -> bytes:
+        """SHAPE_COMPONENT data (spec tables 82-86) for a top-level drawing object.
+
+        A top-level object repeats its control id. Every picture 한글 saved has
+        bits 19, 26 and 29 set in the flip field besides the two flip bits; they
+        are not described in the spec, so they are copied as observed.
+        """
+        def size(tag: str) -> tuple[int, int]:
+            e = el.find(HP + tag)
+            return (_int(e.get("width")), _int(e.get("height"))) if e is not None else (0, 0)
+
+        offset, flip, rot = (el.find(HP + k) for k in ("offset", "flip", "rotationInfo"))
+        org, cur = size("orgSz"), size("curSz")
+        attr = 0x24080000 if ctrl_id == _cid("$pic") else 0x80000
+        if flip is not None:
+            attr |= (1 if flip.get("horizontal") == "1" else 0) | (2 if flip.get("vertical") == "1" else 0)
+        data = ctrl_id * 2 + struct.pack(
+            "<iiHHIIIII", _int(offset.get("x")) if offset is not None else 0,
+            _int(offset.get("y")) if offset is not None else 0, _int(el.get("groupLevel")), 1, *org, *cur, attr)
+        data += struct.pack("<hii", _int(rot.get("angle")) if rot is not None else 0,
+                            _int(rot.get("centerX")) if rot is not None else cur[0] // 2,
+                            _int(rot.get("centerY")) if rot is not None else cur[1] // 2)
+        render = el.find(HP + "renderingInfo")
+        matrices = list(render) if render is not None else []
+        trans = next((m for m in matrices if m.tag == HC + "transMatrix"), None)
+        scales = [m for m in matrices if m.tag == HC + "scaMatrix"]
+        rots = [m for m in matrices if m.tag == HC + "rotMatrix"]
+        if not scales:
+            scales, rots = [None], [None]
+
+        def matrix(m: ET.Element | None) -> bytes:
+            values = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            if m is not None:
+                values = [float(m.get(f"e{k}", values[k - 1])) for k in range(1, 7)]
+            return struct.pack("<6d", *values)
+
+        data += struct.pack("<H", len(scales)) + matrix(trans)
+        for k, s in enumerate(scales):
+            data += matrix(s) + matrix(rots[k] if k < len(rots) else None)
+        return data
+
+    def picture(self, pic: ET.Element) -> list[R.Record]:
+        numbering = {"NONE": 0, "PICTURE": 1, "TABLE": 2, "EQUATION": 3}.get(pic.get("numberingType", "PICTURE"), 1)
+        rect = pic.find(HP + "imgRect")
+        points = [rect.find(HC + f"pt{k}") for k in range(4)] if rect is not None else [None] * 4
+        cur = pic.find(HP + "curSz")
+        w, h = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
+        defaults = [(0, 0), (w, 0), (w, h), (0, h)]
+        coords = [v for k, p in enumerate(points)
+                  for v in ((_int(p.get("x")), _int(p.get("y"))) if p is not None else defaults[k])]
+        clip, margin, dim, img = (pic.find(HP + k) for k in ("imgClip", "inMargin", "imgDim", "img"))
+        if img is None:
+            img = pic.find(HC + "img")
+        if img is None or img.get("binaryItemIDRef") not in self.bin_index:
+            raise R.HwpError("picture refers to an image that is not in the package")
+        dim_w = _int(dim.get("dimwidth")) if dim is not None else 0
+        dim_h = _int(dim.get("dimheight")) if dim is not None else 0
+        effects = {"REAL_PIC": 0, "GRAY_SCALE": 1, "BLACK_WHITE": 2, "PATTERN8x8": 3}
+        line = pic.find(HP + "lineShape")
+        if line is not None and line.get("style", "NONE") != "NONE":
+            raise R.HwpError("cannot write picture border lines to HWP 5.0 yet")
+        data = struct.pack("<IiI", 0, 0, 0)
+        data += struct.pack("<8i", *coords)
+        data += struct.pack("<4i", *(_int(clip.get(k)) if clip is not None else d
+                                     for k, d in (("left", 0), ("top", 0), ("right", dim_w), ("bottom", dim_h))))
+        data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
+                                     for k in ("left", "right", "top", "bottom")))
+        data += struct.pack("<bbBH", _int(img.get("bright")), _int(img.get("contrast")),
+                            effects.get(img.get("effect", "REAL_PIC"), 0), self.bin_index[img.get("binaryItemIDRef")])
+        data += struct.pack("<BI", 0, _int(pic.get("instid")) & 0xFFFFFFFF)
+        # Picture effects, then the original image size (spec table 116; 한글 omits the alpha byte).
+        data += self.picture_effects(pic.find(HP + "effects")) + struct.pack("<II", dim_w, dim_h)
+        return [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(pic, _cid("gso "), numbering)),
+                _rec(R.TAG_SHAPE_COMPONENT, 1, self.shape_component(pic, _cid("$pic"))),
+                _rec(R.TAG_SHAPE_COMPONENT_PICTURE, 2, data)]
+
+    @staticmethod
+    def picture_effects(effects: ET.Element | None) -> bytes:
+        """그림 효과 (spec tables 108-115): a flag word, then shadow, glow, soft edge, reflection.
+
+        Layouts were checked against 한글's files: the reflection block is 56
+        bytes (the spec says 53), and a color effect type is stored as its
+        table 115 value + 500 (SAT_MOD 16 → 516).
+        """
+        if effects is None or len(effects) == 0:
+            return struct.pack("<I", 0)
+        order = ["shadow", "glow", "softEdge", "reflection"]
+        found = {}
+        for e in effects:
+            name = e.tag.split("}")[-1]
+            if name not in order:
+                raise R.HwpError(f"cannot write picture effect {name} to HWP 5.0")
+            found[name] = e
+
+        def f(e: ET.Element | None, key: str, default: float = 0.0) -> float:
+            return float(e.get(key, default)) if e is not None else default
+
+        def pair(e: ET.Element, tag: str, default: float) -> tuple[float, float]:
+            c = e.find(HP + tag)
+            return f(c, "x", default), f(c, "y", default)
+
+        def effect_color(e: ET.Element) -> bytes:
+            c = e.find(HP + "effectsColor")
+            if c is None:
+                return struct.pack("<iII", 0, 0, 0)
+            if c.get("type", "RGB") != "RGB":
+                raise R.HwpError(f"cannot write {c.get('type')} effect colors to HWP 5.0")
+            rgb = c.find(HP + "rgb")
+            r, g, b = ((_int(rgb.get(k)) & 0xFF for k in ("r", "g", "b")) if rgb is not None else (0, 0, 0))
+            mods = c.findall(HP + "effect")
+            # 0x00rrggbb as the spec says (not COLORREF): checked in 한글 with a gold glow.
+            out = struct.pack("<iII", 0, r << 16 | g << 8 | b, len(mods))
+            for m in mods:
+                kind = m.get("type", "")
+                if kind not in COLOR_EFFECTS:
+                    raise R.HwpError(f"cannot write color effect {kind} to HWP 5.0")
+                out += struct.pack("<if", COLOR_EFFECTS.index(kind) + 500, f(m, "value"))
+            return out
+
+        def align(e: ET.Element) -> int:
+            value = e.get("alignStyle", "CENTER")
+            return ALIGN_STYLES.index(value) if value in ALIGN_STYLES else 4
+
+        flags, out = 0, b""
+        if "shadow" in found:
+            e = found["shadow"]
+            flags |= 1
+            out += struct.pack("<iffffiffffi", 1 if e.get("style") == "INSIDE" else 0, f(e, "alpha"), f(e, "radius"),
+                               f(e, "direction"), f(e, "distance"), align(e), *pair(e, "skew", 0.0),
+                               *pair(e, "scale", 1.0), _int(e.get("rotationStyle")))
+            out += effect_color(e)
+        if "glow" in found:
+            e = found["glow"]
+            flags |= 2
+            out += struct.pack("<ff", f(e, "alpha"), f(e, "radius")) + effect_color(e)
+        if "softEdge" in found:
+            flags |= 4
+            out += struct.pack("<f", f(found["softEdge"], "radius"))
+        if "reflection" in found:
+            e = found["reflection"]
+            flags |= 8
+            alpha, pos = e.find(HP + "alpha"), e.find(HP + "pos")
+            out += struct.pack("<ifffffffifffff", align(e), f(e, "radius"), f(e, "direction"), f(e, "distance"),
+                               *pair(e, "skew", 0.0), *pair(e, "scale", 1.0), _int(e.get("rotationStyle")),
+                               f(alpha, "start"), f(pos, "start"), f(alpha, "end"), f(pos, "end"),
+                               f(e, "fadeDirection"))
+        return struct.pack("<I", flags) + out
+
+    def table(self, tbl: ET.Element) -> list[R.Record]:
+        rows = tbl.findall(HP + "tr")
+        n_rows, n_cols = _int(tbl.get("rowCnt"), len(rows)), _int(tbl.get("colCnt"))
+        inner = tbl.find(HP + "inMargin")
+        margins = [_int(inner.get(k)) if inner is not None else 0 for k in ("left", "right", "top", "bottom")]
+        attr = {"NONE": 0, "TABLE": 1, "CELL": 2}.get(tbl.get("pageBreak", "CELL"), 2)
+        attr |= (1 if tbl.get("repeatHeader") == "1" else 0) << 2
+        table_data = struct.pack("<IHHH4H", attr, n_rows, n_cols, _int(tbl.get("cellSpacing")), *margins)
+        table_data += b"".join(struct.pack("<H", len(tr.findall(HP + "tc"))) for tr in rows)
+        table_data += struct.pack("<HH", self.info.border_fill_id(tbl.get("borderFillIDRef"), 1), 0)
+        out = [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(tbl, _cid("tbl "), 2)),
+               _rec(R.TAG_TABLE, 1, table_data)]
+        for tr in rows:
+            for tc in tr.findall(HP + "tc"):
+                out += self.cell(tc)
+        return out
+
+    def cell(self, tc: ET.Element) -> list[R.Record]:
+        sub = tc.find(HP + "subList")
+        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        addr, span, size, margin = (tc.find(HP + k) for k in ("cellAddr", "cellSpan", "cellSz", "cellMargin"))
+        prop = self.list_property(sub)
+        prop |= (1 if tc.get("hasMargin") == "1" else 0) << 16
+        prop |= (1 if tc.get("protect") == "1" else 0) << 17
+        prop |= (1 if tc.get("header") == "1" else 0) << 18
+        prop |= (1 if tc.get("editable") == "1" else 0) << 19
+        width = _int(size.get("width")) if size is not None else 0
+        data = struct.pack("<hHI", len(paragraphs), 0, prop)
+        data += struct.pack("<4H", _int(addr.get("colAddr")) if addr is not None else 0,
+                            _int(addr.get("rowAddr")) if addr is not None else 0,
+                            _int(span.get("colSpan"), 1) if span is not None else 1,
+                            _int(span.get("rowSpan"), 1) if span is not None else 1)
+        data += struct.pack("<II", width, _int(size.get("height")) if size is not None else 0)
+        data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
+                                     for k in ("left", "right", "top", "bottom")))
+        data += struct.pack("<HI", self.info.border_fill_id(tc.get("borderFillIDRef"), 1), width) + b"\x00" * 9
+        return [_rec(R.TAG_LIST_HEADER, 1, data)] + self.shifted(self.paragraph_list(paragraphs, 0), 1)
+
+    @staticmethod
+    def list_property(sub: ET.Element | None) -> int:
+        if sub is None:
+            return 0
+        prop = 0 if sub.get("textDirection", "HORIZONTAL") == "HORIZONTAL" else 1
+        prop |= {"BREAK": 0, "SQUEEZE": 1, "KEEP": 2}.get(sub.get("lineWrap", "BREAK"), 0) << 3
+        prop |= {"TOP": 0, "CENTER": 1, "BOTTOM": 2}.get(sub.get("vertAlign", "TOP"), 0) << 5
+        return prop
+
+    @staticmethod
+    def shifted(records: list[R.Record], by: int) -> list[R.Record]:
+        return [R.Record(r.tag, r.level + by, r.data, r.long_size) for r in records]
+
+    # -- section and column definitions --
+
+    def section_def(self, sp: ET.Element) -> list[R.Record]:
+        vis = sp.find(HP + "visibility")
+        attr = 0
+        if vis is not None:
+            attr |= (1 if vis.get("hideFirstHeader") == "1" else 0)
+            attr |= (1 if vis.get("hideFirstFooter") == "1" else 0) << 1
+            attr |= (1 if vis.get("hideFirstMasterPage") == "1" else 0) << 2
+            attr |= (1 if vis.get("border", "SHOW_ALL") == "HIDE_FIRST" else 0) << 3
+            attr |= (1 if vis.get("fill", "SHOW_ALL") == "HIDE_FIRST" else 0) << 4
+            attr |= (1 if vis.get("hideFirstPageNum") == "1" else 0) << 5
+            attr |= (1 if vis.get("border") == "SHOW_FIRST" else 0) << 8
+            attr |= (1 if vis.get("fill") == "SHOW_FIRST" else 0) << 9
+            attr |= (1 if vis.get("hideFirstEmptyLine") == "1" else 0) << 19
+        if sp.get("textDirection", "HORIZONTAL") != "HORIZONTAL":
+            attr |= 1 << 16
+        grid = sp.find(HP + "grid")
+        start = sp.find(HP + "startNum")
+        s = (lambda k: _int(start.get(k))) if start is not None else (lambda k: 0)
+        outline = sp.get("outlineShapeIDRef")
+        data = _cid("secd") + struct.pack(
+            "<IHHHIHHHHHH", attr, _int(sp.get("spaceColumns"), 1134),
+            _int(grid.get("lineGrid")) if grid is not None else 0, _int(grid.get("charGrid")) if grid is not None else 0,
+            _int(sp.get("tabStop"), 8000), self.info.numbering_id(outline, 1) if outline else 0,
+            s("page"), s("pic"), s("tbl"), s("equation"), 0)
+        data += b"\x00" * 17  # 한글 writes 47 bytes
+        out = [_rec(R.TAG_CTRL_HEADER, 0, data)]
+        out.append(_rec(R.TAG_PAGE_DEF, 1, self.page_def(sp.find(HP + "pagePr"))))
+        out.append(_rec(R.TAG_FOOTNOTE_SHAPE, 1, self.note_shape(sp.find(HP + "footNotePr"), endnote=False)))
+        out.append(_rec(R.TAG_FOOTNOTE_SHAPE, 1, self.note_shape(sp.find(HP + "endNotePr"), endnote=True)))
+        fills = {f.get("type"): f for f in sp.findall(HP + "pageBorderFill")}
+        for kind in ("BOTH", "EVEN", "ODD"):
+            out.append(_rec(R.TAG_PAGE_BORDER_FILL, 1, self.page_border_fill(fills.get(kind))))
+        return out
+
+    @staticmethod
+    def page_def(pp: ET.Element | None) -> bytes:
+        if pp is None:
+            return struct.pack("<9iI", 59528, 84188, 8504, 8504, 5668, 4252, 4252, 4252, 0, 0)
+        m = pp.find(HP + "margin")
+        g = (lambda k, d: _int(m.get(k), d)) if m is not None else (lambda k, d: d)
+        attr = (1 if pp.get("landscape", "WIDELY") == "NARROWLY" else 0)
+        attr |= {"LEFT_ONLY": 0, "LEFT_RIGHT": 1, "TOP_BOTTOM": 2}.get(pp.get("gutterType", "LEFT_ONLY"), 0) << 1
+        return struct.pack("<9iI", _int(pp.get("width"), 59528), _int(pp.get("height"), 84188), g("left", 8504),
+                           g("right", 8504), g("top", 5668), g("bottom", 4252), g("header", 4252), g("footer", 4252),
+                           g("gutter", 0), attr)
+
+    @staticmethod
+    def note_shape(np_: ET.Element | None, endnote: bool) -> bytes:
+        fmt = np_.find(HP + "autoNumFormat") if np_ is not None else None
+        line = np_.find(HP + "noteLine") if np_ is not None else None
+        spacing = np_.find(HP + "noteSpacing") if np_ is not None else None
+        numbering = np_.find(HP + "numbering") if np_ is not None else None
+        placement = np_.find(HP + "placement") if np_ is not None else None
+        kind = fmt.get("type", "DIGIT") if fmt is not None else "DIGIT"
+        attr = NUM_FORMATS.index(kind) if kind in NUM_FORMATS else 0
+        places = {"EACH_COLUMN": 0, "MERGED_COLUMN": 1, "RIGHT_MOST_COLUMN": 2, "END_OF_DOCUMENT": 0,
+                  "END_OF_SECTION": 1}
+        if placement is not None:
+            attr |= places.get(placement.get("place", ""), 0) << 8
+            attr |= (1 if placement.get("beneathText") == "1" else 0) << 13
+        if numbering is not None:
+            attr |= {"CONTINUOUS": 0, "ON_SECTION": 1, "ON_PAGE": 2}.get(numbering.get("type", "CONTINUOUS"), 0) << 10
+        if fmt is not None and fmt.get("supscript") == "1":
+            attr |= 1 << 12
+
+        def ch(key: str) -> int:
+            v = fmt.get(key, "") if fmt is not None else ""
+            return ord(v[0]) if v else 0
+
+        suffix = ch("suffixChar") if fmt is not None else ord(")")
+        length = _int(line.get("length"), -1) if line is not None else (14692344 if endnote else -1)
+        line_type = line.get("type", "SOLID") if line is not None else "SOLID"
+        return struct.pack(
+            "<IHHHHiHHHBBI", attr, ch("userChar"), ch("prefixChar"), suffix,
+            _int(numbering.get("newNum"), 1) if numbering is not None else 1, length,
+            _int(spacing.get("aboveLine"), 850) if spacing is not None else 850,
+            _int(spacing.get("belowLine"), 567) if spacing is not None else 567,
+            _int(spacing.get("betweenNotes"), 0 if endnote else 283) if spacing is not None else 283,
+            BORDER_TYPES.index(line_type) if line_type in BORDER_TYPES else 1,
+            _width(line.get("width") if line is not None else "0.12 mm"),
+            color(line.get("color", "#000000")) if line is not None else 0)
+
+    def page_border_fill(self, f: ET.Element | None) -> bytes:
+        if f is None:
+            return struct.pack("<IHHHHH", 1, 1417, 1417, 1417, 1417, 1)
+        attr = 1 if f.get("textBorder", "PAPER") == "PAPER" else 0
+        attr |= (1 if f.get("headerInside") == "1" else 0) << 1
+        attr |= (1 if f.get("footerInside") == "1" else 0) << 2
+        attr |= {"PAPER": 0, "PAGE": 1, "BORDER": 2}.get(f.get("fillArea", "PAPER"), 0) << 3
+        off = f.find(HP + "offset")
+        o = (lambda k: _int(off.get(k), 1417)) if off is not None else (lambda k: 1417)
+        return struct.pack("<IHHHHH", attr, o("left"), o("right"), o("top"), o("bottom"),
+                           self.info.border_fill_id(f.get("borderFillIDRef"), 1))
+
+    def column_def(self, cp: ET.Element) -> R.Record:
+        count = max(1, _int(cp.get("colCount"), 1))
+        kind = {"NEWSPAPER": 0, "BALANCED_NEWSPAPER": 1, "PARALLEL": 2}.get(cp.get("type", "NEWSPAPER"), 0)
+        layout = {"LEFT": 0, "RIGHT": 1, "MIRROR": 2}.get(cp.get("layout", "LEFT"), 0)
+        same = cp.get("sameSz", "1") == "1"
+        attr = kind | (count << 2) | (layout << 10) | ((1 if same else 0) << 12)
+        widths = b""
+        if not same:
+            widths = b"".join(struct.pack("<H", _int(c.get("width"))) for c in cp.findall(HP + "colSz"))
+        line = cp.find(HP + "colLine")
+        line_type = line.get("type", "NONE") if line is not None else "NONE"
+        data = _cid("cold") + struct.pack("<HH", attr & 0xFFFF, _int(cp.get("sameGap"))) + widths
+        data += struct.pack("<HBBI", attr >> 16, BORDER_TYPES.index(line_type) if line_type in BORDER_TYPES else 0,
+                            _width(line.get("width")) if line is not None else 0,
+                            color(line.get("color", "#000000")) if line is not None else 0)
+        return _rec(R.TAG_CTRL_HEADER, 0, data)
+
+
+# ---------------------------------------------------------------------------
+# File
+# ---------------------------------------------------------------------------
+
+
+def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = True) -> bytes:
+    """Translate an HWPX package (ours, or one with the same elements) to HWP 5.0 bytes."""
+    pkg = HwpxPackage.open(source)
+    head = pkg.xml(pkg.header_name()).root
+    sections = [pkg.xml(name).root for name in pkg.section_names()]
+    binaries = [m for m in pkg.manifest() if m.href.startswith("BinData/") and m.href in pkg]
+    bin_items = [(m.id, m.href.rsplit(".", 1)[-1].lower()) for m in binaries]
+    info = DocInfoWriter(head, len(sections), bin_items)
+    writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
+
+    header = R.FileHeader(version=VERSION, flags=R.FLAG_COMPRESSED if compress else 0)
+    cfb = CompoundFile()
+
+    def stream(recs: list[R.Record]) -> bytes:
+        data = R.serialize_records(recs)
+        return R.compress(data) if compress else data
+
+    cfb.write("FileHeader", header.to_bytes())
+    cfb.write("DocInfo", stream(info.records()))
+    texts = []
+    for k, sec in enumerate(sections):
+        recs = writer.records(sec)
+        cfb.write(f"BodyText/Section{k}", stream(recs))
+        texts.append(sec)
+    for k, m in enumerate(binaries):
+        data = pkg.read(m.href)
+        cfb.write(f"BinData/BIN{k + 1:04X}.{bin_items[k][1]}", R.compress(data) if compress else data)
+    preview = "Preview/PrvText.txt"
+    if preview in pkg:
+        cfb.write("PrvText", pkg.read(preview).decode("utf-8", "replace").encode("utf-16-le"))
+    return cfb.to_bytes()

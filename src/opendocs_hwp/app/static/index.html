@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opendocs-hwp</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="titlebar">
+  <span class="brand">opendocs<b>-hwp</b></span>
+  <span class="docname"><span id="doc-name">…</span><span id="doc-dirty" class="dirty" hidden title="저장하지 않은 변경">●</span></span>
+  <span class="local" title="문서는 이 컴퓨터 안에서만 읽고 씁니다">로컬 전용</span>
+</header>
+<nav class="toolbar" aria-label="도구 모음">
+  <div class="group">
+    <button id="btn-new" title="새 문서"><svg viewBox="0 0 20 20"><path d="M5 2h7l4 4v12H5z M12 2v4h4" /></svg><span>새 문서</span></button>
+    <button id="btn-open" title="열기 (⌘O / Ctrl+O)"><svg viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v10H2z" /></svg><span>열기</span></button>
+    <button id="btn-save" title="저장 (⌘S / Ctrl+S)"><svg viewBox="0 0 20 20"><path d="M3 3h11l3 3v11H3z M6 3v5h7V3 M6 17v-5h8v5" /></svg><span>저장</span></button>
+    <button id="btn-saveas" title="다른 이름으로 저장 (⇧⌘S / Shift+Ctrl+S)"><svg viewBox="0 0 20 20"><path d="M3 3h11l3 3v4 M3 3v14h6 M6 3v5h7V3 M12 17l1-3 5-5 2 2-5 5z" /></svg><span>다른 이름으로</span></button>
+  </div>
+  <div class="group">
+    <button id="btn-undo" title="되돌리기 (⌘Z / Ctrl+Z)"><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4 M3 8h9a5 5 0 010 10H8" /></svg><span>되돌리기</span></button>
+    <button id="btn-redo" title="다시 실행 (⇧⌘Z / Ctrl+Y)"><svg viewBox="0 0 20 20"><path d="M13 4l4 4-4 4 M17 8H8a5 5 0 000 10h4" /></svg><span>다시 실행</span></button>
+  </div>
+  <div class="group">
+    <button id="btn-pagebreak" title="쪽 나누기 (⌘Enter / Ctrl+Enter)"><svg viewBox="0 0 20 20"><path d="M4 2v5h12V2 M4 18v-5h12v5 M2 10h3 M7 10h2 M11 10h2 M15 10h3" /></svg><span>쪽 나누기</span></button>
+  </div>
+  <div class="group right">
+    <label class="zoom">배율
+      <select id="zoom">
+        <option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option>
+        <option value="125">125%</option><option value="150">150%</option><option value="200">200%</option>
+        <option value="fit">쪽 너비</option>
+      </select>
+    </label>
+  </div>
+</nav>
+<main id="workspace" tabindex="-1"></main>
+<footer class="statusbar">
+  <span id="st-page"></span>
+  <span id="st-pos"></span>
+  <span id="st-font"></span>
+  <span class="spacer"></span>
+  <span id="st-format"></span>
+</footer>
+<div id="toasts" aria-live="polite"></div>
+<dialog id="file-dialog">
+  <form method="dialog">
+    <h2 id="fd-title">문서 열기</h2>
+    <input id="fd-path" class="path" spellcheck="false" aria-label="폴더 경로">
+    <ul id="fd-list" class="files"></ul>
+    <div class="save-only">
+      <label>파일 이름 <input id="fd-name" spellcheck="false"></label>
+      <label>형식
+        <select id="fd-format"><option value="hwpx">HWPX (.hwpx)</option><option value="hwp">HWP 5.0 (.hwp)</option></select>
+      </label>
+    </div>
+    <div class="buttons">
+      <button type="button" id="fd-cancel">취소</button>
+      <button type="submit" id="fd-ok" class="primary">열기</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

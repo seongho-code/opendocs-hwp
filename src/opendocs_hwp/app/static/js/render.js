@@ -1,0 +1,302 @@
+// Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
+// own x so the browser draws exactly the layout computed in layout.js.
+
+import { fontStack, boldWorks } from './fonts.js';
+import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
+
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
+const r1 = v => Math.round(v * 10) / 10;
+
+const OBJECT_LABEL = { equation: '수식', ole: 'OLE 개체', shape: '그리기 개체', compose: '글자 겹침', dutmal: '덧말', picture: '그림' };
+
+function fontStyle(shape, lang, size) {
+  const face = shape.faces[lang] || shape.faces[0] || '';
+  let s = `font-family:${esc(fontStack(face))};font-size:${r1(size)}px`;
+  if (shape.bold) s += ';font-weight:bold';
+  if (shape.italic) s += ';font-style:italic';
+  return s;
+}
+
+function textFill(shape, lang = 0, size = shape.size) {
+  if (shape.outline) return `fill="#fff" stroke="${shape.color}" stroke-width="${r1(shape.size / 40)}"`;
+  if (shape.bold && !boldWorks(shape.faces[lang] || shape.faces[0] || '')) {
+    return `fill="${shape.color}" stroke="${shape.color}" stroke-width="${r1(size / 28)}" stroke-linejoin="round"`;
+  }
+  return `fill="${shape.color}"`;
+}
+
+function dash(type, w) {
+  switch (type) {
+    case 'DASH': case 'LONG_DASH': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 2)}"`;
+    case 'DOT': case 'CIRCLE': return ` stroke-dasharray="${r1(w)} ${r1(w * 1.5)}"`;
+    case 'DASH_DOT': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)}"`;
+    case 'DASH_DOT_DOT': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)}"`;
+    default: return '';
+  }
+}
+
+function border(side, x1, y1, x2, y2) {
+  if (!side || side.type === 'NONE') return '';
+  const w = Math.max((side.width || 0.12) * MM, 20);
+  const color = side.color || '#000000';
+  if (side.type === 'DOUBLE_SLIM' || side.type === 'SLIM_THICK' || side.type === 'THICK_SLIM' || side.type === 'SLIM_THICK_SLIM') {
+    const gap = Math.max(w, 40);
+    const dx = y1 === y2 ? 0 : gap / 2;
+    const dy = y1 === y2 ? gap / 2 : 0;
+    const t = Math.max(w / 3, 14);
+    return `<line x1="${r1(x1 - dx)}" y1="${r1(y1 - dy)}" x2="${r1(x2 - dx)}" y2="${r1(y2 - dy)}" stroke="${color}" stroke-width="${r1(t)}"/>` +
+      `<line x1="${r1(x1 + dx)}" y1="${r1(y1 + dy)}" x2="${r1(x2 + dx)}" y2="${r1(y2 + dy)}" stroke="${color}" stroke-width="${r1(t)}"/>`;
+  }
+  return `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${color}" stroke-width="${r1(w)}"${dash(side.type, w)}/>`;
+}
+
+// Paint for a fill {color, gradient, image}: returns a fill attribute value
+// (adding a gradient to ctx.defs) or null.
+function paint(fill, ctx) {
+  if (!fill) return null;
+  const g = fill.gradient;
+  if (g && g.colors?.length) {
+    const id = `${ctx.prefix}g${ctx.n++}`;
+    const stops = g.colors.map((c, k) => `<stop offset="${g.colors.length > 1 ? k / (g.colors.length - 1) : 0}" stop-color="${c}"/>`).join('');
+    if (g.type === 'RADIAL' || g.type === 'CONICAL' || g.type === 'SQUARE') {
+      ctx.defs += `<radialGradient id="${id}" cx="${(g.cx ?? 50) / 100}" cy="${(g.cy ?? 50) / 100}" r="0.75">${stops}</radialGradient>`;
+    } else {
+      const a = ((g.angle || 0) + 90) * Math.PI / 180;
+      const dx = Math.cos(a) / 2;
+      const dy = Math.sin(a) / 2;
+      ctx.defs += `<linearGradient id="${id}" x1="${r1(0.5 - dx)}" y1="${r1(0.5 - dy)}" x2="${r1(0.5 + dx)}" y2="${r1(0.5 + dy)}">${stops}</linearGradient>`;
+    }
+    return `url(#${id})`;
+  }
+  return fill.color || null;
+}
+
+// A filled rectangle (cells, page background): colour, gradient or picture.
+function fillRect(fill, x, y, w, h, ctx) {
+  if (!fill) return '';
+  let s = '';
+  const p = paint(fill, ctx);
+  if (p) s += `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="${p}"/>`;
+  if (fill.image?.src) {
+    const ar = fill.image.mode === 'TOTAL' || fill.image.mode === 'ZOOM' ? 'none' : 'xMidYMid meet';
+    s += `<image href="${esc(ctx.binUrl(fill.image.src))}" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" preserveAspectRatio="${ar}"/>`;
+  }
+  return s;
+}
+
+function renderCell(e, ctx) {
+  let s = '';
+  const bf = e.bf;
+  if (bf) s += fillRect({ color: bf.fill, gradient: bf.gradient, image: bf.image }, e.x, e.y, e.w, e.h, ctx);
+  if (!bf) {
+    return s + `<rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#c8c8c8" stroke-width="10" stroke-dasharray="40 40"/>`;
+  }
+  const sd = bf.sides || {};
+  s += border(sd.top, e.x, e.y, e.x + e.w, e.y);
+  s += border(sd.bottom, e.x, e.y + e.h, e.x + e.w, e.y + e.h);
+  s += border(sd.left, e.x, e.y, e.x, e.y + e.h);
+  s += border(sd.right, e.x + e.w, e.y, e.x + e.w, e.y + e.h);
+  const none = ['top', 'bottom', 'left', 'right'].every(k => !sd[k] || sd[k].type === 'NONE');
+  if (none) s += `<rect class="guide" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#d0d0d0" stroke-width="8" stroke-dasharray="30 30"/>`;
+  return s;
+}
+
+function renderLine(e, env, page) {
+  const { line, x: ox, y: top } = e;
+  const baseline = top + line.ascent;
+  let s = '';
+  if (line.prefix) {
+    const shape = env.cs(line.prefix.cs);
+    s += `<text x="${r1(ox + line.x0)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(line.prefix.text)}</text>`;
+  }
+  const boxes = line.boxes;
+  let k = 0;
+  while (k < boxes.length) {
+    const b = boxes[k];
+    if (b.type === 'label') {
+      const shape = env.cs(b.cs);
+      let label = b.label;
+      if (b.page) label = formatNumber(page?.number || 1, b.item.format);
+      const y = b.sup ? baseline - shape.size * 0.35 : baseline;
+      s += `<text x="${r1(ox + b.x)}" y="${r1(y)}" style="${fontStyle(shape, 1, b.size)}" ${textFill(shape, 1, b.size)}>${esc(label)}</text>`;
+      k += 1;
+      continue;
+    }
+    if (b.type !== 'ch') {
+      k += 1;
+      continue;
+    }
+    // a run: same shape and language
+    let m = k;
+    const xs = [];
+    let text = '';
+    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang) {
+      xs.push(ox + boxes[m].x);
+      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : boxes[m].ch;
+      if (boxes[m].ch === '­') xs.pop();
+      m += 1;
+    }
+    const last = boxes[m - 1];
+    const x1 = ox + b.x;
+    const x2 = ox + last.x + last.w;
+    const shape = env.cs(b.cs);
+    const size = b.size;
+    let y = baseline;
+    if (shape.sup) y -= shape.size * 0.35;
+    else if (shape.sub) y += shape.size * 0.15;
+    if (shape.shade && shape.shade !== '#FFFFFF') {
+      s += `<rect x="${r1(x1)}" y="${r1(baseline - shape.size * 0.85)}" width="${r1(x2 - x1)}" height="${r1(shape.size)}" fill="${shape.shade}"/>`;
+    }
+    const ratio = (shape.ratio?.[b.lang] ?? 100) / 100;
+    const style = fontStyle(shape, b.lang, size);
+    if (text.trim()) {
+      if (shape.shadow) {
+        const d = shape.size * 0.06;
+        s += `<text x="${xs.map(v => r1((v + d) / ratio)).join(' ')}" y="${r1(y + d)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" fill="#b2b2b2">${esc(text)}</text>`;
+      }
+      s += `<text x="${xs.map(v => r1(v / ratio)).join(' ')}" y="${r1(y)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" ${textFill(shape, b.lang, size)}>${esc(text)}</text>`;
+    }
+    const thick = Math.max(shape.size * 0.05, 15);
+    if (shape.underline && shape.underline !== 'NONE') {
+      const uy = shape.underline === 'TOP' ? baseline - shape.size * 0.85 : shape.underline === 'CENTER' ? baseline - shape.size * 0.3 : baseline + shape.size * 0.1;
+      s += `<rect x="${r1(x1)}" y="${r1(uy)}" width="${r1(x2 - x1)}" height="${r1(thick)}" fill="${shape.underlineColor || shape.color}"/>`;
+    }
+    if (shape.strike) {
+      s += `<rect x="${r1(x1)}" y="${r1(baseline - shape.size * 0.3)}" width="${r1(x2 - x1)}" height="${r1(thick)}" fill="${shape.strikeColor || shape.color}"/>`;
+    }
+    k = m;
+  }
+  return s;
+}
+
+const STROKE_DASH = { DASH: '6 3', DOT: '1 2', DASH_DOT: '6 2 1 2', DASH_DOT_DOT: '6 2 1 2 1 2', LONG_DASH: '10 4', CIRCLE: '1 2' };
+
+// A drawing object: geometry mapped into the object box by its matrices,
+// computed here so that zero-size lines still show.
+function renderShape(e, ctx) {
+  const { x, y } = e;
+  const out = [];
+  const draw = (sh, parent) => {
+    const m = matMul(parent, sh.m || [1, 0, 0, 0, 1, 0]);
+    const P = (px, py) => {
+      const [qx, qy] = matApply(m, px, py);
+      return `${r1(x + qx)},${r1(y + qy)}`;
+    };
+    const line = sh.line;
+    const stroke = line
+      ? `stroke="${line.color}" stroke-width="${r1(Math.max(line.width || 0, 10))}"${STROKE_DASH[line.style] ? ` stroke-dasharray="${STROKE_DASH[line.style].split(' ').map(v => r1(v * Math.max(line.width, 20))).join(' ')}"` : ''}`
+      : 'stroke="none"';
+    const fill = paint(sh.fill, ctx) || 'none';
+    const axis = Math.abs(m[1]) < 1e-9 && Math.abs(m[3]) < 1e-9;
+    const [w0, h0] = sh.orig || [e.w, e.h];
+    switch (sh.type) {
+      case 'rect': {
+        const b = sh.box || [0, 0, w0, h0];
+        if (axis) {
+          const [ax, ay] = matApply(m, b[0], b[1]);
+          const [bx, by] = matApply(m, b[2], b[3]);
+          const rx = Math.min(Math.abs(bx - ax), Math.abs(by - ay)) * (sh.radius || 0) / 200;
+          if (sh.fill?.image?.src) out.push(fillRect({ image: sh.fill.image }, x + Math.min(ax, bx), y + Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay), ctx));
+          out.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}"${rx ? ` rx="${r1(rx)}"` : ''} fill="${fill}" ${stroke}/>`);
+        } else {
+          out.push(`<polygon points="${[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([px, py]) => P(px, py)).join(' ')}" fill="${fill}" ${stroke}/>`);
+        }
+        break;
+      }
+      case 'ellipse': case 'arc': {
+        const [cx, cy, rx, ry] = sh.ellipse || [w0 / 2, h0 / 2, w0 / 2, h0 / 2];
+        if (axis) {
+          const [qx, qy] = matApply(m, cx, cy);
+          out.push(`<ellipse cx="${r1(x + qx)}" cy="${r1(y + qy)}" rx="${r1(Math.abs(rx * m[0]))}" ry="${r1(Math.abs(ry * m[4]))}" fill="${fill}" ${stroke}/>`);
+        } else {
+          const pts = [];
+          for (let k = 0; k < 48; k++) {
+            const t = (k / 48) * 2 * Math.PI;
+            pts.push(P(cx + rx * Math.cos(t), cy + ry * Math.sin(t)));
+          }
+          out.push(`<polygon points="${pts.join(' ')}" fill="${fill}" ${stroke}/>`);
+        }
+        break;
+      }
+      case 'line': case 'connectLine': case 'polygon': case 'curve': {
+        const pts = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => P(px, py)).join(' ');
+        if (sh.closed) out.push(`<polygon points="${pts}" fill="${fill}" ${stroke}/>`);
+        else out.push(`<polyline points="${pts}" fill="none" ${stroke}/>`);
+        break;
+      }
+      case 'container':
+        for (const ch of sh.children || []) draw(ch, m);
+        break;
+      case 'pic': {
+        if (!sh.src) break;
+        const [ax, ay] = matApply(m, 0, 0);
+        const [bx, by] = matApply(m, w0, h0);
+        out.push(`<image href="${esc(ctx.binUrl(sh.src))}" x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" preserveAspectRatio="none"/>`);
+        break;
+      }
+      default: {
+        const [ax, ay] = matApply(m, 0, 0);
+        const [bx, by] = matApply(m, w0, h0);
+        out.push(`<rect x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" fill="none" stroke="#9a9a9a" stroke-width="12" stroke-dasharray="60 40"/>`);
+      }
+    }
+  };
+  if (e.item?.shape) draw(e.item.shape, [1, 0, 0, 0, 1, 0]);
+  return out.join('');
+}
+
+function renderPageBorder(e, ctx) {
+  const bf = e.bf;
+  let s = fillRect({ color: bf.fill, gradient: bf.gradient, image: bf.image }, e.fill.x, e.fill.y, e.fill.w, e.fill.h, ctx);
+  const b = e.border;
+  const sd = bf.sides || {};
+  s += border(sd.top, b.x, b.y, b.x + b.w, b.y);
+  s += border(sd.bottom, b.x, b.y + b.h, b.x + b.w, b.y + b.h);
+  s += border(sd.left, b.x, b.y, b.x, b.y + b.h);
+  s += border(sd.right, b.x + b.w, b.y, b.x + b.w, b.y + b.h);
+  return s;
+}
+
+export function renderPage(page, env, { binUrl }) {
+  const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl };
+  let s = `<rect class="paper" x="0" y="0" width="${page.width}" height="${page.height}" fill="#fff"/>`;
+  for (const e of flatten(page, env)) {
+    switch (e.k) {
+      case 'pageBorder': s += renderPageBorder(e, ctx); break;
+      case 'cell': s += renderCell(e, ctx); break;
+      case 'shape': s += renderShape(e, ctx); break;
+      case 'line': s += renderLine(e, env, page); break;
+      case 'picture': {
+        const src = e.item?.src;
+        if (src) s += `<image href="${esc(binUrl(src))}" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" preserveAspectRatio="none"/>`;
+        else s += `<rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="#f4f4f4" stroke="#999" stroke-width="10"/>`;
+        break;
+      }
+      case 'object': {
+        const label = OBJECT_LABEL[e.item?.kind] || '개체';
+        s += `<g class="object"><rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="#fafafa" stroke="#9a9a9a" stroke-width="12" stroke-dasharray="60 40"/>` +
+          `<text x="${r1(e.x + e.w / 2)}" y="${r1(e.y + e.h / 2 + 300)}" text-anchor="middle" style="font-family:${esc(fontStack(''))};font-size:900px" fill="#888">${label}</text></g>`;
+        break;
+      }
+      case 'text': {
+        const shape = env.cs(e.cs);
+        s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${esc(e.text)}</text>`;
+        break;
+      }
+      case 'rule':
+        s += `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
+        break;
+      default: break;
+    }
+  }
+  return ctx.defs ? `<defs>${ctx.defs}</defs>${s}` : s;
+}
+
+// Corner marks of the text area (like 한글's 쪽 윤곽 guides).
+export function renderGuides(page) {
+  const b = page.g.body;
+  const L = 600;
+  const corner = (x, y, dx, dy) => `<path d="M${r1(x + dx * L)} ${r1(y)}H${r1(x)}V${r1(y + dy * L)}" fill="none" stroke="#b8b8b8" stroke-width="10"/>`;
+  return corner(b.x, b.y, -1, -1) + corner(b.x + b.w, b.y, 1, -1) + corner(b.x, b.y + b.h, -1, 1) + corner(b.x + b.w, b.y + b.h, 1, 1);
+}

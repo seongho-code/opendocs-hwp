@@ -1,0 +1,334 @@
+# opendocs-hwp
+
+한글과컴퓨터 한글 문서를 공개된 자료만으로 **쓰는(생성·저장)** 라이브러리입니다.
+새 문서를 HWPX(OWPML)와 HWP 5.0(.hwp)으로 쓰고, 기존 HWPX·HWP 5.0 문서를 읽고 고쳐 저장합니다.
+
+> 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+
+(한컴 공개 문서 이용 조건에 따른 고지입니다. 출처마다 문구가 조금씩 달라서 정본 문구는
+[한컴 다운로드 센터](https://www.hancom.com/support/downloadCenter/hwpOwpml) 원문으로 확정해야 합니다.)
+
+## 설치
+
+Python 3.10 이상, 런타임 의존성 없음(표준 라이브러리만 사용).
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev,crosscheck]"   # crosscheck: 교차 검증용 python-hwpx
+```
+
+## 화면에서 편집하기 (`opendocs-hwp edit`)
+
+```sh
+.venv/bin/opendocs-hwp edit 문서.hwp      # .hwpx도 됩니다. 파일 없이 실행하면 새 문서
+```
+
+브라우저에 편집기가 열립니다. 이 컴퓨터(127.0.0.1)에서만 접속되는 서버이고, 터미널에 나온 주소(접근 토큰 포함)로만
+쓸 수 있으며, 문서는 밖으로 보내지 않습니다. 끝내려면 터미널에서 Ctrl+C를 누릅니다.
+`--port N`으로 포트를 정하고, `--no-browser`이면 주소만 출력합니다.
+
+지금 되는 것(1단계):
+
+- 쪽 단위 표시: 용지·여백, 글자·문단 모양, 표(병합·테두리·배경·제목 행 반복·쪽 넘김), 그림, 글상자·도형,
+  캡션, 머리말/꼬리말(양쪽·홀수·짝수), 쪽 번호, 각주·미주, 글머리표·문단 번호, 쪽 테두리/배경
+- 글자 입력(한글 입력기 조합 포함), 지우기(Backspace/Delete, 단어 단위), 문단 나누기(Enter), 줄바꿈(Shift+Enter),
+  쪽 나누기(Ctrl+Enter), 되돌리기·다시 실행, 마우스·키보드 선택(두 번 클릭 단어, 세 번 클릭 문단), 복사·잘라내기·붙이기
+- 표 셀, 머리말/꼬리말, 각주·미주, 글상자, 캡션 안의 글자 편집. 표 안에서 Tab/Shift+Tab은 다음/이전 셀로 이동
+- 저장(Ctrl+S), 다른 이름으로 저장(Ctrl+Shift+S), HWPX 문서를 .hwp로 저장, 확대/축소
+
+macOS에서는 Ctrl 대신 ⌘를 누릅니다.
+
+저장할 때는 고친 문단만 다시 쓰고 나머지는 원본 바이트 그대로 둡니다. 결과를 검증해 오류가 있으면 저장하지 않고,
+임시 파일에 쓴 뒤 바꿔치기하므로 저장 도중 문제가 생겨도 원본이 깨지지 않습니다.
+
+아직 안 되는 것: 글자·문단 모양 바꾸기(서식 도구 모음), 표 구조 바꾸기(줄·칸 추가·삭제, 병합), 그림·도형 넣기와
+옮기기, 찾기·바꾸기, 인쇄, 다단 배치, 수식 표시(자리만 표시), HWP 5.0 문서를 HWPX로 저장.
+줄·쪽 나눔은 이 컴퓨터에 있는 글꼴로 계산하므로 한글과 조금 다를 수 있습니다(파일에는 영향 없음:
+한글이 열 때 다시 배치합니다). 없는 글꼴은 비슷한 글꼴로 대신 보여 줍니다.
+
+## 사용법
+
+```python
+from opendocs_hwp import HwpxDocument, PageSetup, units
+
+doc = HwpxDocument()                       # A4 세로, 한글 빈 문서와 같은 기본 스타일
+doc.metadata.title = "보고서"
+
+doc.add_paragraph("제목", align="center", size=18, bold=True)
+doc.add_paragraph("개요", style="개요 1")   # 한글 기본 스타일 이름(또는 "Outline 1")
+
+p = doc.add_paragraph("본문은 ")
+p.add_run("굵게", bold=True)
+p.add_run(", ")
+p.add_run("빨갛게", color="#FF0000")
+p.add_run(" 쓸 수 있습니다.")
+
+doc.add_paragraph("항목\t값\n다음 줄")      # \t = 탭, \n = 줄바꿈(Shift+Enter)
+doc.add_paragraph("들여쓰기", indent=units.pt(10), line_spacing=200)
+doc.add_paragraph("새 쪽", page_break=True)
+
+doc.add_section(PageSetup(landscape=True))  # 새 구역(가로 용지)
+doc.add_paragraph("가로 용지 구역")
+
+doc.save("out.hwpx")
+```
+
+- 글자 옵션: `bold`, `italic`, `underline`, `strikeout`, `size`(pt), `color`("#RRGGBB"), `font`(글꼴 이름),
+  `superscript`, `subscript`, `char_spacing`(자간 %), `width_ratio`(장평 %)
+- 문단 옵션: `align`(left/right/center/justify/distribute), `line_spacing`(%), `indent`, `margin_left`,
+  `margin_right`, `space_before`, `space_after`(HWPUNIT, `units.pt()`/`units.mm()`로 변환),
+  `keep_with_next`, `keep_lines`, `widow_orphan`
+- 같은 서식은 자동으로 하나의 글자/문단 모양을 공유합니다.
+
+### 표
+
+```python
+table = doc.add_table(3, 3, data=[["항목", "수량", "비고"], ["사과", 3, ""], ["배", 5, "제철"]],
+                      header_rows=1, align="center")
+table.cell(0, 0).background = "#D9E2F3"     # 셀 배경
+table.cell(2, 2).vertical_align = "bottom"   # top / center / bottom
+table.cell(1, 2).paragraphs[0].add_run("굵게", bold=True)
+cell = table.merge(1, 0, 2, 1)               # (1,0)~(2,1) 병합, 병합된 칸의 글자는 첫 칸으로 모임
+cell.add_paragraph("셀 안 둘째 문단", italic=True)
+```
+
+- 너비는 `width`(전체) 또는 `col_widths`(열별, HWPUNIT)로 지정하고, 기본값은 본문 폭입니다.
+- `header_rows`로 지정한 행은 제목 행이 되어 쪽이 넘어가면 반복됩니다.
+- 한 쪽에 들어가는 짧은 표는 글자처럼 취급하고, 긴 표는 자동으로 쪽을 넘어 나뉩니다(`treat_as_char`로 강제 가능).
+
+### 그림
+
+```python
+doc.add_picture("logo.png", align="center")             # 96 DPI 기준 크기, 본문 폭보다 크면 축소
+doc.add_picture(png_bytes, width=units.mm(60))           # 한쪽만 주면 비율 유지
+p = doc.add_paragraph("글자처럼 들어간 그림: ")
+p.add_picture("icon.png", height=units.pt(10))
+```
+
+PNG, JPEG, GIF, BMP를 지원합니다. 같은 이미지를 여러 번 넣어도 파일 안에는 한 번만 저장됩니다.
+
+### 머리말·꼬리말·쪽 번호
+
+```python
+doc.add_header("보고서 제목", align="right", size=9, color="#666666")
+footer = doc.add_footer(align="center")
+footer.paragraphs[0].add_run("- ")
+footer.paragraphs[0].add_page_number()          # 꼬리말 안의 현재 쪽 번호
+footer.paragraphs[0].add_run(" -")
+
+doc.set_page_number("bottom_center")            # 또는 한글의 "쪽 번호 매기기"
+```
+
+`page_type="odd"`/`"even"`으로 홀수·짝수 쪽 머리말을 따로 둘 수 있습니다. 머리말·꼬리말과 쪽 번호는
+현재 구역에 적용됩니다.
+
+### 각주·미주
+
+```python
+p = doc.add_paragraph("각주가 달린 문장입니다")
+p.add_footnote("각주 내용")       # 번호는 저장할 때 문서 순서대로 매겨짐
+p.add_run(". 이어지는 문장")
+p.add_endnote("미주 내용")
+```
+
+### 글머리표·번호 목록
+
+```python
+doc.add_bullet("항목")
+doc.add_bullet("하위 항목", level=1)     # 수준마다 20pt 들여쓰기
+doc.add_bullet("네모 글머리표", char="■")
+doc.add_numbered("첫째")                 # 1.
+doc.add_numbered("둘째")                 # 2.
+doc.add_numbered("하위", level=1)        # 가.
+doc.add_numbered("새 목록", restart=True)  # 다시 1.
+```
+
+전체 예제는 [examples/features.py](examples/features.py)에 있습니다.
+
+### HWP 5.0(.hwp)으로 저장
+
+위 API로 만든 문서는 이름만 `.hwp`로 주면 HWP 5.0 파일로 저장됩니다.
+
+```python
+doc.save("out.hwp")                     # 확장자로 형식 결정 (.hwp → HWP 5.0, 그 밖 → HWPX)
+doc.save(stream, format="hwp")          # 파일 객체에 쓸 때는 format 지정
+data = doc.to_hwp_bytes()
+```
+
+```sh
+.venv/bin/opendocs-hwp convert 문서.hwpx 문서.hwp
+```
+
+- HWPX를 먼저 만든 뒤 요소마다 HWP 5.0 레코드로 옮깁니다(OWPML이 HWP 5.0 레코드의 XML 표현이라 1:1로 대응).
+  출력 버전은 현재 한글이 쓰는 5.1.0.1이고, 스트림은 압축합니다.
+- 위 기능(글자·문단 모양, 스타일, 탭·줄바꿈, 구역·단, 표, 그림, 머리말·꼬리말·쪽 번호, 각주·미주, 글머리표·번호·개요)을
+  모두 옮기며, 그림 효과(그림자·네온·부드러운 가장자리·반사)도 옮깁니다.
+- 옮기지 못하는 요소(누름틀, 글상자·도형, 수식, OLE, 변경 추적 등)를 만나면 버리지 않고 `HwpError`로 알립니다.
+  한글이 저장한 HWPX도 이 범위 안이면 변환됩니다(hwpxlib 시험 파일 17개 중 7개).
+- 줄 배치 정보는 문단마다 한 줄짜리 값만 넣습니다. 한글은 문서를 열 때 다시 배치합니다.
+
+### 기존 HWPX 문서 읽기·수정
+
+```python
+from opendocs_hwp import HwpxFile
+
+doc = HwpxFile.open("양식.hwpx")          # 한글이 저장한 문서
+print(doc.text)                          # 본문·표·각주·머리말까지 문단 순서대로
+
+doc.replace_text("{{이름}}", "홍길동")     # 서식이 다른 런에 걸친 글자도 바꿈
+doc.fields["날짜"] = "2026-12-02"         # 누름틀(이름 붙은 필드) 채우기
+print(dict(doc.fields))
+
+table = doc.tables[0]
+table.cell(1, 2).text = "완료"            # 병합 셀은 덮는 위치 어디로 접근해도 같은 셀
+table.add_row(["새 행", 1, 2])            # 마지막 행 모양을 복사해 추가
+table.cell(0, 0).background = "#FFF2CC"
+
+sec = doc.sections[0]
+p = sec.add_paragraph("추가 문단")         # 스타일을 안 주면 앞 문단 모양을 따라감
+p.add_run(" 굵게", bold=True)
+sec.add_paragraph("제목", style="개요 1", after=doc.paragraphs[0], align="center")
+sec.add_table(2, 2, data=[["키", "값"], ["a", 1]], header_rows=1)
+sec.add_picture("logo.png", align="center")
+
+doc.save("결과.hwpx")
+```
+
+- 건드리지 않은 부분은 한글이 쓴 그대로 둡니다. 다른 ZIP 항목(그림, 스크립트, 미리보기 이미지 등)은 바이트 단위로 같고,
+  수정한 XML 파트 안에서도 손대지 않은 요소·속성·네임스페이스 선언은 그대로입니다.
+- 수정한 문단(과 그 문단을 품은 표의 문단)만 줄 배치 캐시(`linesegarray`)를 지워 한글이 다시 배치하게 합니다.
+- 바꾸기는 표·필드 경계 같은 컨트롤을 넘어가지 않습니다. 새 글자는 일치가 시작된 런의 서식을 따릅니다.
+- 누름틀이 안내문(빨간 글자)을 담고 있으면 채운 값은 주변 글자 모양으로 쓰고 "수정됨"(`dirty="1"`)으로 표시합니다.
+
+명령줄에서도 쓸 수 있습니다.
+
+```sh
+.venv/bin/opendocs-hwp text --fields 양식.hwpx
+.venv/bin/opendocs-hwp fill 양식.hwpx 결과.hwpx 날짜=2026-12-02 이름=홍길동 --replace "0000년=2026년"
+```
+
+### 기존 HWP 5.0(.hwp) 문서 읽기·수정
+
+```python
+from opendocs_hwp import HwpFile
+
+doc = HwpFile.open("양식.hwp")
+print(doc.text)
+doc.replace_text("{{이름}}", "홍길동")
+doc.fields["날짜"] = "2026-12-02"          # 누름틀 채우기
+doc.tables[0].cell(1, 0).text = "첫 줄\n둘째 줄"   # 줄마다 셀 문단 하나
+doc.add_paragraph("추가 문단")              # 앞 문단 모양을 따라감
+doc.add_paragraph("제목", style="개요 1")
+doc.paragraphs[3].delete()
+doc.save("결과.hwp")
+```
+
+- 파일은 새 복합 파일(OLE)로 다시 쓰지만 바꾸지 않은 스트림(그림, 스크립트, 미리보기 이미지, 요약 정보)은 그대로이고,
+  바꾼 스트림 안에서도 손대지 않은 레코드는 바이트 단위로 같습니다. 미리보기 텍스트(PrvText)는 새 본문으로 갱신합니다.
+- 바꾸기는 컨트롤(표, 필드 시작/끝, 구역 정의 등)을 넘어가지 않습니다. 글자 모양 위치, 문단 글자 수,
+  컨트롤 마스크를 함께 고치고, 수정한 문단의 줄 배치 정보는 한 줄로 초기화해 한글이 다시 배치하게 합니다.
+- 암호·배포용·DRM 문서는 열지 않습니다(`HwpError`).
+
+명령줄의 `text`, `fill`, `validate`는 `.hwp`도 받습니다(형식은 파일 내용으로 판별).
+
+### 검증
+
+```sh
+.venv/bin/python -m opendocs_hwp validate out.hwpx 결과.hwp
+```
+
+HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`fontCnt`, id 중복, 모든 `...IDRef`
+참조를 검사합니다. HWP 5.0은 복합 파일·FileHeader·압축·레코드 레벨, DocInfo의 `ID_MAPPINGS` 개수,
+문단마다 글자 수·글자 모양·줄 배치·컨트롤 수, 문단 목록의 마지막 문단 표시와 개수를 검사합니다.
+한글이 저장한 파일(HWPX 한글 2018~2024 저장본, HWP 5.0 hwplib 시험 파일 42개)은 오류 없이 통과합니다.
+다만 이 검사를 통과해도 한글이 거부할 수 있으므로 **최종 확인은 한글(뷰어)로 열어 보는 것**입니다.
+
+## 현재 상태
+
+| 항목 | 상태 |
+|---|---|
+| 텍스트 문단, 글자 모양(굵게·기울임·밑줄·취소선·크기·색·글꼴·위/아래 첨자) | 한글 뷰어(macOS)에서 표시 확인 |
+| 문단 정렬, 줄 간격, 들여쓰기·여백, 문단 위 간격 | 한글 뷰어에서 표시 확인 |
+| 탭, 줄바꿈, 쪽 나누기, 여러 구역, 가로 용지 | 한글 뷰어에서 표시 확인 |
+| 한글 기본 스타일 23종(바탕글·본문·개요 1~10 등) | 생성됨, `개요 1` 자동 번호 확인 |
+| 표: 셀 병합, 셀 배경, 세로 정렬, 제목 행 반복, 쪽을 넘는 긴 표 | 한글 뷰어에서 표시 확인 |
+| 그림: 문단 그림, 글자처럼 취급한 그림(PNG/JPEG/GIF/BMP) | 한글 뷰어에서 표시 확인 |
+| 머리말/꼬리말, 꼬리말 안 쪽 번호, 쪽 번호 매기기 | 한글 뷰어에서 표시 확인 |
+| 각주, 미주 | 한글 뷰어에서 표시 확인 |
+| 글머리표, 번호 목록(수준, 다시 시작) | 한글 뷰어에서 표시 확인 |
+| 기존 HWPX 읽기: 텍스트, 문단, 표(병합 포함), 누름틀 | 한글 2018·2022(Linux)·2024 저장본으로 확인 |
+| 기존 HWPX 수정: 바꾸기, 누름틀 채우기, 셀 글자·배경, 행 추가, 문단·표·그림 추가 | 한글 뷰어에서 표시 확인 |
+| 기존 HWP 5.0 읽기: 텍스트, 표(병합 포함), 누름틀(여러 문단 포함), 스타일 | hwplib 시험 파일 42개(5.0.2.2~5.1.0.1)로 확인 |
+| 기존 HWP 5.0 수정: 바꾸기, 누름틀 채우기, 셀 글자(문단 추가·삭제), 문단 추가·삭제, 머리말 글자 | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 글자·문단 모양, 스타일, 탭·줄바꿈, 쪽 나누기 | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 표(병합, 배경, 세로 정렬, 제목 행 반복, 쪽 넘김) | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 그림(문단·글자처럼 취급·셀 안), 그림 효과 | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 머리말/꼬리말(양쪽·홀수·짝수), 쪽 번호, 각주, 미주 | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 글머리표, 번호 목록, 개요 번호 | 한글 뷰어에서 표시 확인 |
+| HWP 5.0 새 문서: 누름틀, 글상자·도형, 수식 | 미구현(`HwpError`) |
+| 브라우저 편집기: 표시, 글자 입력(한글 조합), 지우기, 문단 나누기, 되돌리기, 선택, 클립보드, 셀·머리말·주석·글상자·캡션 편집 | Chrome에서 확인, 저장본을 한글 뷰어에서 표시 확인(HWPX·HWP) |
+| 브라우저 편집기: 서식 바꾸기, 표 구조, 개체 넣기, 찾기·바꾸기, 인쇄 | 다음 단계 |
+
+확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
+
+## 구조
+
+```
+src/opendocs_hwp/
+  units.py              HWPUNIT 변환 (1pt = 100, 1inch = 7200)
+  hwpx/
+    xmlwriter.py        고정 접두사·결정적 출력용 XML 직렬화기
+    namespaces.py       한글이 쓰는 네임스페이스와 루트 선언 순서
+    header.py           header.xml (글꼴, 테두리/배경, 글자·문단 모양, 스타일, 번호)
+    section.py          sectionN.xml (문단, 런, 구역 정의, 머리말/꼬리말, 쪽 번호)
+    table.py            표 (hp:tbl)
+    picture.py          그림 (hp:pic)과 이미지 크기 읽기
+    notes.py            각주/미주
+    package.py          ZIP 컨테이너와 부속 파트 (content.hpf, container.xml 등)
+    document.py         새 문서 고수준 API (HwpxDocument)
+    xmltree.py          기존 XML 파트를 잃는 것 없이 읽고 다시 쓰기
+    archive.py          기존 HWPX 패키지 열기·저장 (건드리지 않은 항목은 그대로)
+    editor.py           기존 문서 읽기·수정 API (HwpxFile)
+    validate.py         구조 검증기
+  hwp5/
+    cfb.py              복합 파일(MS-CFB) 읽기·쓰기
+    records.py          FileHeader, 압축, 레코드 헤더
+    document.py         기존 문서 읽기·수정 API (HwpFile)
+    writer.py           새 문서 쓰기 (HWPX 파트 → DocInfo·BodyText 레코드)
+    validate.py         구조 검증기
+  app/                  브라우저 편집기 (opendocs-hwp edit)
+    server.py           127.0.0.1 전용 서버: 토큰·Host 검사, 열기·저장 API, 폴더 목록
+    common.py           두 형식이 함께 쓰는 JSON 문서 모델
+    hwpx_model.py       HWPX ↔ 모델 (내보내기, 고친 문단만 되쓰기)
+    hwp5_model.py       HWP 5.0 ↔ 모델 (레코드 트리, 고친 문단만 되쓰기)
+    static/             편집기 화면 (표준 JS 모듈, 빌드 도구 없음)
+      js/model.js       문서 모델 편집 (위치, 삽입, 삭제, 직렬화)
+      js/layout.js      조판: 줄 나눔, 쪽 나눔, 표·개체·주석 배치, 위치 계산
+      js/render.js      쪽마다 SVG로 그리기
+      js/editor.js      캐럿, 선택, 키보드·입력기, 되돌리기, 클립보드
+      js/app.js         도구 모음, 파일 대화상자, 서버와 통신
+```
+
+설계 근거와 한글 실제 출력에서 관찰한 사실은 [docs/hwpx-writing-notes.md](docs/hwpx-writing-notes.md)와
+[docs/hwp5-notes.md](docs/hwp5-notes.md),
+조사 자료는 [reports/HWP 파일 쓰기 구현 자료.md](reports/HWP%20파일%20쓰기%20구현%20자료.md)에 있습니다.
+
+## 테스트
+
+```sh
+.venv/bin/python -m pytest
+```
+
+`tests/test_crosscheck.py`는 독립 구현체(python-hwpx)로 결과물을 다시 읽어 교차 검증하고,
+`tests/test_hwp5.py`는 복합 파일 출력을 olefile로 다시 읽어 봅니다(`crosscheck` 의존성).
+`tests/test_hwp5_writer.py`는 새 HWP 5.0 문서의 레코드 배치(한글 뷰어로 확인한 값)와 검증·다시 읽기를 시험합니다.
+`tests/test_editor_server.py`는 편집기 서버(토큰·Host 검사, 열기·저장·변환, 폴더 목록)를,
+`tests/test_editor_e2e.py`는 헤드리스 Chrome으로 실제 화면에서 입력·한글 조합·되돌리기·셀 편집·저장을 시험합니다
+(Chrome이 없으면 건너뜀, 다른 위치면 `OPENDOCS_HWP_CHROME`에 경로 지정).
+한글이 저장한 문서는 저장소에 넣지 않습니다. 가지고 있는 `.hwpx`/`.hwp` 파일로 읽기·수정·변환을 시험하려면 폴더를 지정합니다.
+
+```sh
+OPENDOCS_HWP_SAMPLES=~/hwp-samples .venv/bin/python -m pytest tests/test_editor.py tests/test_hwp5.py tests/test_hwp5_writer.py
+```
+
+예를 들어 [hwplib](https://github.com/neolord0/hwplib) 저장소의 .hwp 시험 파일을 모은 폴더를 지정하면 됩니다.

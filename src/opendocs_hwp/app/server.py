@@ -1,0 +1,389 @@
+"""Local web server for the browser editor (``opendocs-hwp edit``).
+
+The server listens on 127.0.0.1 only. Every API call must carry the session
+token (header ``X-OpenDocs-Token``, or ``?t=`` for images), and the Host header
+must name the local address, so other sites open in the browser cannot reach
+it. Documents are read and written on this machine only.
+
+API (JSON):
+    POST /api/open        {"path"}                    → document
+    POST /api/new         {}                          → document
+    GET  /api/doc/<id>                                → document
+    POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
+    GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes
+    POST /api/fs          {"path"?}                   → directory listing (folders, .hwp, .hwpx)
+
+A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import secrets
+import tempfile
+import threading
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from ..hwp5.document import HwpFile
+from ..hwp5.records import HwpError
+from ..hwp5.validate import validate_hwp
+from ..hwp5.writer import hwpx_to_hwp
+from ..hwpx.document import HwpxDocument
+from ..hwpx.editor import HwpxFile
+from ..hwpx.validate import validate_hwpx
+from .common import EditError
+from .hwp5_model import Hwp5Adapter
+from .hwpx_model import HwpxAdapter
+
+STATIC = Path(__file__).with_name("static")
+CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+MAX_BODY = 512 * 1024 * 1024
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class OpenDocument:
+    def __init__(self, doc_id: str, adapter, path: Path | None, name: str, save_format: str) -> None:
+        self.id = doc_id
+        self.adapter = adapter
+        self.path = path
+        self.name = name
+        self.save_format = save_format  # format written to ``path``
+        self.lock = threading.Lock()
+
+    def info(self) -> dict:
+        return {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
+                "format": self.adapter.format, "saveFormat": self.save_format}
+
+
+def load(data: bytes):
+    """An adapter for HWPX or HWP 5.0 bytes."""
+    if data[:4] == b"PK\x03\x04":
+        return HwpxAdapter(HwpxFile.open(data))
+    if data[:8] == CFB_MAGIC:
+        return Hwp5Adapter(HwpFile.open(data))
+    raise ApiError("not an HWP or HWPX document")
+
+
+def _format_for(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".hwpx":
+        return "hwpx"
+    if suffix == ".hwp":
+        return "hwp"
+    raise ApiError("the file name must end in .hwp or .hwpx")
+
+
+class Session:
+    def __init__(self) -> None:
+        self.token = secrets.token_hex(16)
+        self.docs: dict[str, OpenDocument] = {}
+        self._lock = threading.Lock()
+        self._counter = 0
+
+    def _add(self, adapter, path: Path | None, name: str, save_format: str) -> OpenDocument:
+        with self._lock:
+            self._counter += 1
+            doc = OpenDocument(f"d{self._counter}", adapter, path, name, save_format)
+            self.docs[doc.id] = doc
+            return doc
+
+    def doc(self, doc_id: str) -> OpenDocument:
+        try:
+            return self.docs[doc_id]
+        except KeyError:
+            raise ApiError("no such document", HTTPStatus.NOT_FOUND) from None
+
+    def open(self, path: str) -> OpenDocument:
+        target = Path(path).expanduser()
+        if not target.is_file():
+            raise ApiError(f"no such file: {target}")
+        for doc in self.docs.values():
+            if doc.path and doc.path.resolve() == target.resolve():
+                return doc
+        try:
+            adapter = load(target.read_bytes())
+        except (HwpError, ValueError, KeyError) as exc:
+            raise ApiError(f"cannot open {target.name}: {exc}") from None
+        return self._add(adapter, target.resolve(), target.name, adapter.format)
+
+    def new(self) -> OpenDocument:
+        adapter = HwpxAdapter(HwpxFile.open(HwpxDocument().to_bytes()))
+        return self._add(adapter, None, "새 문서", "hwpx")
+
+    @staticmethod
+    def payload(doc: OpenDocument) -> dict:
+        with doc.lock:
+            return doc.info() | {"model": doc.adapter.export()}
+
+    def save(self, doc: OpenDocument, model: dict, path: str | None) -> dict:
+        with doc.lock:
+            target = Path(path).expanduser() if path else doc.path
+            if target is None:
+                raise ApiError("choose where to save the new document")
+            save_format = _format_for(target)
+            if doc.adapter.format == "hwp" and save_format == "hwpx":
+                raise ApiError("an HWP 5.0 document cannot be saved as HWPX yet")
+            if not target.parent.is_dir():
+                raise ApiError(f"no such folder: {target.parent}")
+            doc.adapter.created = {}
+            try:
+                doc.adapter.apply(model)
+                data = doc.adapter.to_bytes()
+                if save_format != doc.adapter.format:
+                    data = hwpx_to_hwp(data)
+            except (EditError, HwpError, KeyError, TypeError) as exc:
+                # the adapter state may be half-applied; re-reading the model resets the baseline
+                doc.adapter.export()
+                raise ApiError(f"cannot save: {exc}") from None
+            issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
+            errors = [str(i) for i in issues if i.severity == "error"]
+            if errors:
+                doc.adapter.export()
+                raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+            _write_atomically(target, data)
+            created = dict(doc.adapter.created)
+            doc.adapter.export()  # new baseline: the next save writes only what changes from here
+            doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
+            return doc.info() | {"created": created}
+
+
+def _write_atomically(target: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".~" + target.name, dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if target.exists():
+            os.chmod(tmp, target.stat().st_mode & 0o7777)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def list_dir(path: str | None) -> dict:
+    folder = Path(path).expanduser() if path else Path.home()
+    if folder.is_file():
+        folder = folder.parent
+    if not folder.is_dir():
+        raise ApiError(f"no such folder: {folder}")
+    folder = folder.resolve()
+    entries = []
+    try:
+        children = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+    except PermissionError:
+        raise ApiError(f"cannot read {folder}") from None
+    for child in children:
+        if child.name.startswith("."):
+            continue
+        try:
+            if child.is_dir():
+                entries.append({"name": child.name, "dir": True})
+            elif child.suffix.lower() in (".hwp", ".hwpx"):
+                entries.append({"name": child.name, "dir": False, "size": child.stat().st_size})
+        except OSError:
+            continue
+    return {"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else None,
+            "home": str(Path.home()), "entries": entries}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: "EditorServer"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 - quiet by default
+        if self.server.verbose:
+            super().log_message(format, *args)
+
+    # -- plumbing --
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, value, status: int = HTTPStatus.OK) -> None:
+        self._send(status, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_address[1]
+        return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _refuse(self, status: int, message: str) -> None:
+        # the request body (if any) is not read, so the connection cannot be reused
+        self.close_connection = True
+        self._send(status, message.encode(), "text/plain; charset=utf-8", {"Connection": "close"})
+
+    def _body(self) -> dict:
+        raw = self._raw
+        try:
+            value = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            raise ApiError("bad JSON") from None
+        if not isinstance(value, dict):
+            raise ApiError("expected a JSON object")
+        return value
+
+    def _authorized(self, query: dict) -> bool:
+        token = self.headers.get("X-OpenDocs-Token") or (query.get("t") or [""])[0]
+        return secrets.compare_digest(token, self.server.session.token)
+
+    # -- routes --
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def _dispatch(self, method: str) -> None:
+        self._raw = b""
+        if not self._host_ok():
+            self._refuse(HTTPStatus.FORBIDDEN, "forbidden")
+            return
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        query = parse_qs(url.query)
+        if path.startswith("/api/") and not self._authorized(query):
+            self._refuse(HTTPStatus.FORBIDDEN, "bad token")
+            return
+        # Read the whole body before answering: anything left unread would be
+        # taken as the start of the next request on this keep-alive connection.
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            self._refuse(HTTPStatus.LENGTH_REQUIRED, "Content-Length required")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._refuse(HTTPStatus.BAD_REQUEST, "bad Content-Length")
+            return
+        if length > MAX_BODY:
+            self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
+            return
+        self._raw = self.rfile.read(length) if length else b""
+        try:
+            if path.startswith("/api/"):
+                self._api(method, path[5:].strip("/").split("/"))
+            elif method == "GET":
+                self._static(path)
+            else:
+                raise ApiError("not found", HTTPStatus.NOT_FOUND)
+        except ApiError as exc:
+            self._json({"error": str(exc)}, exc.status)
+        except Exception as exc:  # report instead of dropping the connection
+            self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            if self.server.verbose:
+                raise
+
+    def _static(self, path: str) -> None:
+        if path in ("", "/"):
+            path = "/index.html"
+        target = (STATIC / path.lstrip("/")).resolve()
+        if STATIC.resolve() not in target.parents or not target.is_file():
+            raise ApiError("not found", HTTPStatus.NOT_FOUND)
+        kind = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix == ".js":
+            kind = "text/javascript"
+        if kind.startswith("text/") or kind == "application/json":
+            kind += "; charset=utf-8"
+        csp = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
+               "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'")
+        self._send(HTTPStatus.OK, target.read_bytes(), kind, {"Content-Security-Policy": csp})
+
+    def _api(self, method: str, parts: list[str]) -> None:
+        session = self.server.session
+        if method == "POST" and parts == ["open"]:
+            body = self._body()
+            if not isinstance(body.get("path"), str):
+                raise ApiError("path is required")
+            self._json(session.payload(session.open(body["path"])))
+        elif method == "POST" and parts == ["new"]:
+            self._json(session.payload(session.new()))
+        elif method == "POST" and parts == ["fs"]:
+            body = self._body()
+            self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None))
+        elif method == "GET" and parts == ["docs"]:
+            self._json([d.info() for d in session.docs.values()])
+        elif len(parts) >= 2 and parts[0] == "doc":
+            doc = session.doc(parts[1])
+            rest = parts[2:]
+            if method == "GET" and not rest:
+                self._json(session.payload(doc))
+            elif method == "POST" and rest == ["save"]:
+                body = self._body()
+                if not isinstance(body.get("model"), dict):
+                    raise ApiError("model is required")
+                path = body.get("path")
+                self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+            elif method == "GET" and len(rest) == 2 and rest[0] == "bin":
+                with doc.lock:
+                    try:
+                        data, kind = doc.adapter.binary(rest[1])
+                    except KeyError:
+                        raise ApiError("no such binary", HTTPStatus.NOT_FOUND) from None
+                self._send(HTTPStatus.OK, data, kind)
+            else:
+                raise ApiError("not found", HTTPStatus.NOT_FOUND)
+        else:
+            raise ApiError("not found", HTTPStatus.NOT_FOUND)
+
+
+class EditorServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port: int = 0, *, verbose: bool = False) -> None:
+        super().__init__(("127.0.0.1", port), Handler)
+        self.session = Session()
+        self.verbose = verbose
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/?t={self.session.token}"
+
+
+def run(file: str | None = None, *, port: int = 0, browser: bool = True, verbose: bool = False) -> None:
+    server = EditorServer(port, verbose=verbose)
+    url = server.url
+    if file:
+        doc = server.session.open(file)
+        url += f"#doc={doc.id}"
+    print(f"opendocs-hwp 편집기: {url}")
+    print("끝내려면 Ctrl+C를 누르세요.", flush=True)
+    if browser:
+        threading.Timer(0.3, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+__all__ = ["EditorServer", "Session", "run", "load"]

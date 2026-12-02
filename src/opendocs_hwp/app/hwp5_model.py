@@ -1,0 +1,939 @@
+"""HWP 5.0 document ⇄ editor model.
+
+Section records are read into a tree by level (a paragraph and its records,
+controls and the paragraph lists inside them). Saving rebuilds only the
+paragraphs whose own content changed; their controls are moved as whole
+subtrees, and every other record is written back as it was.
+"""
+
+from __future__ import annotations
+
+import difflib
+import struct
+from typing import Iterable
+
+from ..hwp5 import records as R
+from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
+from .hwpx_model import mat_mul
+from .common import (
+    ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
+    PAGE_NUMBER_POSITIONS, EditError, Registry, check_unique_keys, color_hex, merged_items, shallow,
+)
+
+#: Character controls shown as text in the editor, and back.
+CHAR_OF_CODE = {9: "\t", 10: "\n", 24: "­", 30: " ", 31: " "}
+CODE_OF_CHAR = {v: k for k, v in CHAR_OF_CODE.items()}
+DEFAULT_TAB = struct.pack("<8H", 9, 0, 0, 0, 0, 0, 0, 9)
+DEFAULT_LINE_SEG = struct.pack("<9i", 0, 0, 1000, 1000, 850, 600, 0, 0, 0x60000)
+MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp",
+        "svg": "image/svg+xml", "webp": "image/webp"}
+
+CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer", "fn  ": "footnote",
+              "en  ": "endnote", "atno": "autoNum", "nwno": "newNum", "pgnp": "pageNum", "pghd": "pageHiding",
+              "pgct": "pageOddEven", "tbl ": "table", "eqed": "equation", "bokm": "bookmark",
+              "idxm": "indexMark", "tdut": "dutmal", "tcps": "compose", "tcmt": "comment"}
+
+
+# ---------------------------------------------------------------------------
+# Record tree
+# ---------------------------------------------------------------------------
+
+
+class Node:
+    __slots__ = ("rec", "children")
+
+    def __init__(self, rec: R.Record, children: list["Node"] | None = None) -> None:
+        self.rec = rec
+        self.children = children if children is not None else []
+
+    def child(self, tag: int) -> "Node | None":
+        return next((c for c in self.children if c.rec.tag == tag), None)
+
+
+def build_tree(records: Iterable[R.Record]) -> list[Node]:
+    roots: list[Node] = []
+    stack: list[Node] = []
+    for r in records:
+        node = Node(r)
+        while stack and stack[-1].rec.level >= r.level:
+            stack.pop()
+        (stack[-1].children if stack else roots).append(node)
+        stack.append(node)
+    return roots
+
+
+def flatten(nodes: Iterable[Node]) -> list[R.Record]:
+    out: list[R.Record] = []
+
+    def visit(n: Node) -> None:
+        out.append(n.rec)
+        for c in n.children:
+            visit(c)
+
+    for n in nodes:
+        visit(n)
+    return out
+
+
+def relevel(node: Node, level: int) -> None:
+    delta = level - node.rec.level
+    if not delta:
+        return
+
+    def visit(n: Node) -> None:
+        n.rec.level += delta
+        for c in n.children:
+            visit(c)
+
+    visit(node)
+
+
+def _parent_of(node: "Node", target: "Node") -> "Node | None":
+    for c in node.children:
+        if c is target:
+            return node
+        found = _parent_of(c, target)
+        if found is not None:
+            return found
+    return None
+
+
+def _wstr(data: bytes, pos: int) -> tuple[str, int]:
+    (n,) = struct.unpack_from("<H", data, pos)
+    pos += 2
+    return data[pos: pos + 2 * n].decode("utf-16-le", "replace"), pos + 2 * n
+
+
+def _ctrl_id(data: bytes) -> str:
+    return data[:4][::-1].decode("latin-1")
+
+
+# ---------------------------------------------------------------------------
+# DocInfo
+# ---------------------------------------------------------------------------
+
+
+class DocInfo:
+    """The parts of DocInfo the editor shows (fonts, shapes, numbering, styles, binaries)."""
+
+    def __init__(self, records: list[R.Record]) -> None:
+        self.records = records
+        by_tag: dict[int, list[R.Record]] = {}
+        for r in records:
+            by_tag.setdefault(r.tag, []).append(r)
+        self.by_tag = by_tag
+        counts = [0] * 18
+        mapping = by_tag.get(R.TAG_ID_MAPPINGS)
+        if mapping:
+            data = mapping[0].data
+            counts = list(struct.unpack_from(f"<{len(data) // 4}i", data)) + [0] * 18
+        faces = [self._face(r.data) for r in by_tag.get(R.TAG_FACE_NAME, [])]
+        self.faces: list[list[str]] = []
+        start = 0
+        for lang in range(7):
+            n = counts[1 + lang]
+            self.faces.append(faces[start: start + n])
+            start += n
+        self.bin_items = [self._bin(r.data) for r in by_tag.get(R.TAG_BIN_DATA, [])]
+
+    @staticmethod
+    def _face(data: bytes) -> str:
+        try:
+            return _wstr(data, 1)[0]
+        except struct.error:
+            return ""
+
+    @staticmethod
+    def _bin(data: bytes) -> dict:
+        (attr,) = struct.unpack_from("<H", data)
+        kind = attr & 0xF
+        if kind == 0:
+            return {"kind": "link"}
+        (bin_id,) = struct.unpack_from("<H", data, 2)
+        ext = _wstr(data, 4)[0].lower() if kind == 1 and len(data) > 4 else ""
+        return {"kind": "embed" if kind == 1 else "storage", "id": bin_id, "ext": ext, "compress": attr >> 4 & 3}
+
+    def face(self, lang: int, index: int) -> str:
+        names = self.faces[lang] if lang < len(self.faces) else []
+        return names[index] if 0 <= index < len(names) else (names[0] if names else "")
+
+    def char_shapes(self) -> list[dict]:
+        out = []
+        for k, r in enumerate(self.by_tag.get(R.TAG_CHAR_SHAPE, [])):
+            d = r.data
+            faces = struct.unpack_from("<7H", d, 0)
+            ratio = struct.unpack_from("<7B", d, 14)
+            spacing = struct.unpack_from("<7b", d, 21)
+            rel = struct.unpack_from("<7B", d, 28)
+            offset = struct.unpack_from("<7b", d, 35)
+            height, attr = struct.unpack_from("<iI", d, 42)
+            text_color, underline_color, shade_color = struct.unpack_from("<III", d, 52)
+            strike_color = struct.unpack_from("<I", d, 70)[0] if len(d) >= 74 else 0
+            underline = ["NONE", "BOTTOM", "CENTER", "TOP"][attr >> 2 & 3]
+            out.append({
+                "id": k,
+                "faces": [self.face(lang, faces[lang]) for lang in range(7)],
+                "size": height, "ratio": list(ratio), "spacing": list(spacing), "relSize": list(rel),
+                "offset": list(offset),
+                "italic": bool(attr & 1), "bold": bool(attr & 2),
+                "underline": underline, "underlineColor": color_hex(underline_color) or "#000000",
+                "outline": bool(attr >> 8 & 7), "shadow": bool(attr >> 11 & 3),
+                "emboss": bool(attr >> 13 & 1), "engrave": bool(attr >> 14 & 1),
+                "sup": bool(attr >> 15 & 1), "sub": bool(attr >> 16 & 1),
+                "strike": bool(attr >> 18 & 7), "strikeColor": color_hex(strike_color) or "#000000",
+                "color": color_hex(text_color) or "#000000", "shade": color_hex(shade_color),
+            })
+        return out
+
+    def para_shapes(self) -> list[dict]:
+        out = []
+        for k, r in enumerate(self.by_tag.get(R.TAG_PARA_SHAPE, [])):
+            d = r.data
+            attr1, left, right, indent, prev, nxt, old_spacing = struct.unpack_from("<Iiiiiii", d, 0)
+            tab_def, number_ref, border_fill = struct.unpack_from("<HHH", d, 28)
+            if len(d) >= 54:
+                line_type = struct.unpack_from("<I", d, 46)[0] & 0x1F
+                line_value = struct.unpack_from("<I", d, 50)[0]
+            else:
+                line_type, line_value = attr1 & 3, old_spacing
+            heading = attr1 >> 23 & 3
+            level = struct.unpack_from("<I", d, 54)[0] if len(d) >= 58 else attr1 >> 25 & 7
+            # Margins are stored doubled (see the HwpUnitChar note in the writer).
+            fixed = line_type in (1, 2, 3)
+            out.append({
+                "id": k, "align": ALIGNS[attr1 >> 2 & 7] if (attr1 >> 2 & 7) < len(ALIGNS) else "JUSTIFY",
+                "left": left // 2, "right": right // 2, "indent": indent // 2, "before": prev // 2,
+                "after": nxt // 2,
+                "lineType": LINE_TYPES[line_type] if line_type < 4 else "PERCENT",
+                "lineValue": line_value // 2 if fixed else line_value,
+                "heading": {"type": HEADINGS[heading], "id": number_ref, "level": level},
+                "breakLatin": ["KEEP_WORD", "HYPHENATION", "BREAK_WORD"][min(attr1 >> 5 & 3, 2)],
+                "breakNonLatin": "BREAK_WORD" if attr1 >> 7 & 1 else "KEEP_WORD",
+                "widowOrphan": bool(attr1 >> 16 & 1), "keepWithNext": bool(attr1 >> 17 & 1),
+                "keepLines": bool(attr1 >> 18 & 1), "pageBreakBefore": bool(attr1 >> 19 & 1),
+                "tabDef": tab_def, "borderFill": border_fill,
+            })
+        return out
+
+    def border_fills(self) -> dict[int, dict]:
+        out = {}
+        for k, r in enumerate(self.by_tag.get(R.TAG_BORDER_FILL, []), start=1):
+            d = r.data
+            sides = {}
+            for n, side in enumerate(("left", "right", "top", "bottom", "diagonal")):
+                kind, width, col = struct.unpack_from("<BBI", d, 2 + 6 * n)
+                sides[side] = {"type": BORDER_TYPES[kind] if kind < len(BORDER_TYPES) else "SOLID",
+                               "width": BORDER_WIDTHS[width] if width < len(BORDER_WIDTHS) else 0.12,
+                               "color": color_hex(col) or "#000000"}
+            fill: dict = {}
+            if len(d) >= 36:
+                try:
+                    fill, _ = parse_fill(d, 32)
+                except (struct.error, ValueError, IndexError):
+                    fill = {}
+            entry = {"id": k, "sides": sides, "fill": fill.get("color")}
+            for name in ("gradient", "image"):
+                if fill.get(name):
+                    entry[name] = fill[name]
+            out[k] = entry
+        return out
+
+    @staticmethod
+    def _para_head(d: bytes, pos: int) -> tuple[dict, int]:
+        attr, width_adjust, text_offset, char_shape = struct.unpack_from("<IhhI", d, pos)
+        fmt = attr >> 5 & 0xF
+        return {"align": ["LEFT", "CENTER", "RIGHT"][min(attr & 3, 2)],
+                "numFormat": NUM_FORMATS[fmt] if fmt < len(NUM_FORMATS) else "DIGIT",
+                "textOffset": text_offset, "textOffsetPercent": not attr >> 4 & 1,
+                "charShape": None if char_shape == 0xFFFFFFFF else char_shape}, pos + 12
+
+    def numberings(self) -> dict[int, dict]:
+        out = {}
+        for k, r in enumerate(self.by_tag.get(R.TAG_NUMBERING, []), start=1):
+            d = r.data
+            levels = []
+            pos = 0
+            try:
+                for lv in range(7):
+                    head, pos = self._para_head(d, pos)
+                    head["format"], pos = _wstr(d, pos)
+                    head["level"], head["start"] = lv + 1, 1
+                    levels.append(head)
+                (start,) = struct.unpack_from("<H", d, pos)
+                pos += 2
+                if pos + 28 <= len(d):
+                    for lv in range(7):
+                        levels[lv]["start"] = struct.unpack_from("<I", d, pos + 4 * lv)[0]
+                    pos += 28
+                for lv in range(7, 10):
+                    if pos + 14 > len(d):
+                        break
+                    head, pos = self._para_head(d, pos)
+                    head["format"], pos = _wstr(d, pos)
+                    head["level"], head["start"] = lv + 1, 1
+                    levels.append(head)
+                for lv in range(7, len(levels)):
+                    if pos + 4 <= len(d):
+                        levels[lv]["start"] = struct.unpack_from("<I", d, pos)[0]
+                        pos += 4
+            except struct.error:
+                start = 1
+            out[k] = {"id": k, "start": start, "levels": levels}
+        return out
+
+    def bullets(self) -> dict[int, dict]:
+        out = {}
+        for k, r in enumerate(self.by_tag.get(R.TAG_BULLET, []), start=1):
+            d = r.data
+            char = chr(struct.unpack_from("<H", d, 12)[0]) if len(d) >= 14 else "●"
+            out[k] = {"id": k, "char": char}
+        return out
+
+    def styles(self) -> list[dict]:
+        out = []
+        for k, r in enumerate(self.by_tag.get(R.TAG_STYLE, [])):
+            d = r.data
+            name, pos = _wstr(d, 0)
+            eng, pos = _wstr(d, pos)
+            kind, nxt, _lang, para, char = struct.unpack_from("<BBhHH", d, pos)
+            out.append({"id": k, "name": name, "engName": eng, "type": "CHAR" if kind & 7 else "PARA",
+                        "next": nxt, "paraShape": para, "charShape": char})
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Objects
+# ---------------------------------------------------------------------------
+
+
+SHAPE_TYPES = {"$rec": "rect", "$ell": "ellipse", "$lin": "line", "$pol": "polygon", "$cur": "curve", "$arc": "arc",
+               "$con": "container", "$pic": "pic", "$ole": "ole", "$tat": "textart"}
+GRADIENT_TYPES = {1: "LINEAR", 2: "RADIAL", 3: "CONICAL", 4: "SQUARE"}
+IMAGE_MODES = ["TILE", "TILE_HORZ_TOP", "TILE_HORZ_BOTTOM", "TILE_VERT_LEFT", "TILE_VERT_RIGHT", "TOTAL", "CENTER",
+               "CENTER_TOP", "CENTER_BOTTOM", "LEFT_CENTER", "LEFT_TOP", "LEFT_BOTTOM", "RIGHT_CENTER", "RIGHT_TOP",
+               "RIGHT_BOTTOM", "ZOOM"]
+
+
+def parse_fill(d: bytes, pos: int) -> tuple[dict, int]:
+    """Fill information (solid / gradation / image) → ({"color", "gradient", "image"}, position after it)."""
+    (kind,) = struct.unpack_from("<I", d, pos)
+    pos += 4
+    out: dict = {}
+    if kind & 1:
+        face, _hatch, _pattern = struct.unpack_from("<IIi", d, pos)
+        pos += 12
+        if color_hex(face):
+            out["color"] = color_hex(face)
+    if kind & 4:
+        gtype, angle, cx, cy, _step, num = struct.unpack_from("<hhhhhh", d, pos)
+        pos += 12
+        if not 1 < num <= 64:
+            raise ValueError("bad gradation")
+        if num > 2:
+            pos += 4 * num
+        colors = [color_hex(c) for c in struct.unpack_from(f"<{num}I", d, pos)]
+        pos += 4 * num
+        out["gradient"] = {"type": GRADIENT_TYPES.get(gtype, "LINEAR"), "angle": angle, "cx": cx, "cy": cy,
+                           "colors": [c for c in colors if c]}
+    if kind & 2:
+        mode = d[pos]
+        _bright, _contrast, _effect, bin_id = struct.unpack_from("<bbBH", d, pos + 1)
+        pos += 6
+        out["image"] = {"src": str(bin_id), "mode": IMAGE_MODES[mode] if mode < len(IMAGE_MODES) else "TOTAL"}
+    (extra,) = struct.unpack_from("<I", d, pos)
+    pos += 4 + extra
+    pos += bin(kind & 7).count("1")  # an alpha byte per kind of fill
+    return out, pos
+
+
+def object_common(data: bytes) -> dict:
+    attr, vert, horz, width, height, z, ml, mr, mt, mb = struct.unpack_from("<IiiIIi4H", data, 4)
+    return {
+        "inline": bool(attr & 1), "width": width, "height": height, "zOrder": z,
+        "pos": {"vertRelTo": ["PAPER", "PAGE", "PARA", "PARA"][attr >> 3 & 3],
+                "vertAlign": ["TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE", "TOP", "TOP", "TOP"][attr >> 5 & 7],
+                "horzRelTo": ["PAPER", "PAGE", "COLUMN", "PARA"][attr >> 8 & 3],
+                "horzAlign": ["LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE", "LEFT", "LEFT", "LEFT"][attr >> 10 & 7],
+                "vertOffset": vert, "horzOffset": horz, "flowWithText": bool(attr >> 13 & 1),
+                "textWrap": ["SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT", "SQUARE", "SQUARE",
+                             "SQUARE", "SQUARE"][attr >> 21 & 7]},
+        "outMargin": [ml, mr, mt, mb],
+    }
+
+
+class _Inline:
+    """An inline control (8 WCHARs, no CTRL_HEADER) or a single-WCHAR control kept as is."""
+
+    __slots__ = ("raw", "code")
+
+    def __init__(self, raw: bytes, code: int) -> None:
+        self.raw, self.code = raw, code
+
+
+# ---------------------------------------------------------------------------
+# Adapter
+# ---------------------------------------------------------------------------
+
+
+class Hwp5Adapter:
+    format = "hwp"
+
+    def __init__(self, file: HwpFile) -> None:
+        self.file = file
+        self.reg = Registry("h")
+        self.raw: dict[str, bytes] = {}  # control key → its 8 WCHARs in the text
+        self.baseline: dict[str, dict] = {}
+        self.created: dict[str, str] = {}  # editor "tmp" id → key of the paragraph made for it
+        names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
+        names.sort(key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
+        self.streams = names
+        self.trees = [build_tree(file.records(s)) for s in names]
+
+    # -- export --
+
+    def export(self) -> dict:
+        info = DocInfo(self.file.docinfo)
+        self.info = info
+        self.baseline = {}
+        model = {
+            "format": "hwp",
+            "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
+            "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
+            "styles": info.styles(), "sections": [],
+        }
+        for roots in self.trees:
+            paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
+            model["sections"].append(self._section(roots, paragraphs))
+        return model
+
+    def _section(self, roots: list[Node], paragraphs: list[dict]) -> dict:
+        sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
+                        "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0},
+               "tabStop": 8000, "outline": 1, "pageStart": 0, "paragraphs": paragraphs}
+        first = roots[0] if roots else None
+        secd = None
+        if first is not None:
+            secd = next((c for c in first.children if c.rec.tag == R.TAG_CTRL_HEADER
+                         and _ctrl_id(c.rec.data) == "secd"), None)
+        if secd is not None:
+            d = secd.rec.data
+            if len(d) >= 22:
+                sec["tabStop"] = struct.unpack_from("<I", d, 14)[0] or 8000
+                sec["outline"] = struct.unpack_from("<H", d, 18)[0]
+                sec["pageStart"] = struct.unpack_from("<H", d, 20)[0]
+            borders = {}
+            for name, c in zip(("BOTH", "EVEN", "ODD"), [c for c in secd.children if c.rec.tag == R.TAG_PAGE_BORDER_FILL]):
+                if len(c.rec.data) >= 14:
+                    attr, ol, orr, ot, ob, bf = struct.unpack_from("<I4HH", c.rec.data)
+                    borders[name] = {"borderFill": bf, "textBorder": "PAPER" if attr & 1 else "CONTENT",
+                                     "headerInside": bool(attr & 2), "footerInside": bool(attr & 4),
+                                     "fillArea": ["PAPER", "PAGE", "BORDER", "PAPER"][attr >> 3 & 3],
+                                     "offset": [ol, orr, ot, ob]}
+            if borders:
+                sec["pageBorder"] = borders
+            page = secd.child(R.TAG_PAGE_DEF)
+            if page is not None and len(page.rec.data) >= 40:
+                w, h, left, right, top, bottom, header, footer, gutter, attr = struct.unpack_from("<10I", page.rec.data)
+                sec["page"] = {"width": w, "height": h, "landscape": bool(attr & 1), "left": left, "right": right,
+                               "top": top, "bottom": bottom, "header": header, "footer": footer, "gutter": gutter}
+        return sec
+
+    def _tokens(self, node: Node) -> list[_Tok]:
+        text = node.child(R.TAG_PARA_TEXT)
+        if text is None:
+            return [_Tok(13, "", b"\r\x00")]
+        return decode_text(text.rec.data)
+
+    @staticmethod
+    def _shapes(node: Node) -> list[tuple[int, int]]:
+        rec = node.child(R.TAG_PARA_CHAR_SHAPE)
+        if rec is None:
+            return [(0, 0)]
+        d = rec.rec.data
+        return [struct.unpack_from("<II", d, 8 * k) for k in range(len(d) // 8)] or [(0, 0)]
+
+    def _paragraph(self, node: Node) -> dict:
+        key = self.reg.key(node)
+        _nchars, _mask, ps, st, brk = struct.unpack_from("<IIHBB", node.rec.data)
+        toks = self._tokens(node)
+        shapes = self._shapes(node)
+        ctrls = [c for c in node.children if c.rec.tag == R.TAG_CTRL_HEADER]
+
+        def shape_at(pos: int) -> int:
+            cs = shapes[0][1]
+            for p, s in shapes:
+                if p > pos:
+                    break
+                cs = s
+            return cs
+
+        items: list[dict] = []
+        pos = 0
+        ci = 0
+        ecs = shape_at(0)
+        for tok in toks:
+            cs = shape_at(pos)
+            if tok.code == 13:
+                ecs = cs
+                break
+            if tok.code is None:
+                items.append({"t": tok.ch, "cs": cs})
+            elif tok.code in CHAR_OF_CODE:
+                items.append({"t": CHAR_OF_CODE[tok.code], "cs": cs})
+            elif tok.code in EXTENDED_CONTROLS and ci < len(ctrls):
+                items.append(self._control(ctrls[ci], tok.raw, cs))
+                ci += 1
+            else:
+                holder = _Inline(tok.raw, tok.code)
+                ckey = self.reg.key(holder)
+                self.raw[ckey] = tok.raw
+                kind = "fieldEnd" if tok.code == 4 else "marker"
+                items.append({"c": ckey, "cs": cs, "kind": kind})
+            pos += tok.width
+        paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
+                     "ecs": ecs, "items": merged_items(items)}
+        self.baseline[key] = shallow(paragraph)
+        return paragraph
+
+    def _control(self, node: Node, raw: bytes, cs: int) -> dict:
+        key = self.reg.key(node)
+        self.raw[key] = raw
+        data = node.rec.data
+        cid = _ctrl_id(data)
+        kind = CTRL_KINDS.get(cid)
+        item: dict = {"c": key, "cs": cs, "kind": kind or "other", "ctrlId": cid}
+        if cid.startswith("%"):
+            item["kind"] = "fieldBegin"
+            cdata = node.child(R.TAG_CTRL_DATA)
+            item["name"] = _field_name(cdata.rec.data) if cdata is not None else None
+            item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid, cid)
+        elif kind == "table":
+            item.update(self._table(node))
+        elif cid == "gso ":
+            item.update(object_common(data))
+            comp = node.child(R.TAG_SHAPE_COMPONENT)
+            pic = comp.child(R.TAG_SHAPE_COMPONENT_PICTURE) if comp is not None else None
+            if pic is not None and len(pic.rec.data) >= 73:
+                item["kind"] = "picture"
+                item["src"] = str(struct.unpack_from("<H", pic.rec.data, 71)[0])
+            else:
+                item["kind"] = "shape"
+                lists: list[dict] = []
+                if comp is not None:
+                    try:
+                        item["shape"] = self._shape(comp, lists)
+                    except (struct.error, ValueError, IndexError):
+                        lists = []
+                if lists:
+                    item["lists"] = lists
+        elif kind == "equation":
+            item.update(object_common(data))
+        if item["kind"] in ("table", "picture", "shape", "equation", "ole"):
+            self._caption(node, item)
+        elif kind in ("header", "footer"):
+            (attr,) = struct.unpack_from("<I", data, 4)
+            item["apply"] = ["BOTH", "EVEN", "ODD", "BOTH"][attr & 3]
+            item["lists"] = self._lists(node)
+        elif kind in ("footnote", "endnote"):
+            item["number"] = struct.unpack_from("<I", data, 4)[0] if len(data) >= 8 else 1
+            item["lists"] = self._lists(node)
+        elif kind == "autoNum" and len(data) >= 16:
+            attr, number, user, prefix, suffix = struct.unpack_from("<IHHHH", data, 4)
+            item.update({"numType": AUTO_NUMBER_TYPES[attr & 0xF] if (attr & 0xF) < 6 else "PAGE",
+                         "format": NUM_FORMATS[attr >> 4 & 0xFF] if (attr >> 4 & 0xFF) < len(NUM_FORMATS) else "DIGIT",
+                         "number": number, "prefix": chr(prefix) if prefix else "",
+                         "suffix": chr(suffix) if suffix else "", "sup": bool(attr >> 12 & 1)})
+        elif kind == "pageNum" and len(data) >= 16:
+            attr, _user, prefix, suffix, side = struct.unpack_from("<IHHHH", data, 4)
+            pos = attr >> 8 & 0xF
+            item.update({"format": NUM_FORMATS[attr & 0xFF] if (attr & 0xFF) < len(NUM_FORMATS) else "DIGIT",
+                         "pos": PAGE_NUMBER_POSITIONS[pos] if pos < len(PAGE_NUMBER_POSITIONS) else "BOTTOM_CENTER",
+                         "sideChar": chr(side) if side else "", "prefix": chr(prefix) if prefix else "",
+                         "suffix": chr(suffix) if suffix else ""})
+        return item
+
+    def _caption(self, node: Node, item: dict) -> None:
+        """A caption is the paragraph list placed before the object's own records."""
+        own = next((i for i, c in enumerate(node.children)
+                    if c.rec.tag in (R.TAG_TABLE, R.TAG_SHAPE_COMPONENT, R.TAG_EQEDIT)), len(node.children))
+        for lh, paragraphs in self._list_groups(node):
+            if node.children.index(lh) > own:
+                break
+            d = lh.rec.data
+            if len(d) < 18:
+                break
+            attr, width, gap = struct.unpack_from("<IIH", d, 8)
+            lists = item.setdefault("lists", [])
+            item["caption"] = {"side": ["LEFT", "RIGHT", "TOP", "BOTTOM"][attr & 3], "width": width, "gap": gap,
+                               "list": len(lists)}
+            lists.append({"key": self.reg.key(lh), "caption": True, "vAlign": "TOP",
+                          "paragraphs": [self._paragraph(p) for p in paragraphs]})
+            break
+
+    def _shape(self, comp: Node, lists: list[dict]) -> dict:
+        """A SHAPE_COMPONENT: geometry in its own coordinates, the matrix into
+        its parent's (or the object's) box, line, fill, text box list."""
+        d = comp.rec.data
+        top = d[:4] == d[4:8]  # the top object repeats its id
+        cid = d[:4][::-1].decode("latin-1")
+        pos = 8 if top else 4
+        _ox, _oy, _grp, _ver, ow, oh, _cw, _ch, _attr = struct.unpack_from("<iiHHIIIII", d, pos)
+        pos += 32 + 10
+        (cnt,) = struct.unpack_from("<H", d, pos)
+        pos += 2
+        m = list(struct.unpack_from("<6d", d, pos))
+        pos += 48
+        for _ in range(cnt):
+            sca = list(struct.unpack_from("<6d", d, pos))
+            rot = list(struct.unpack_from("<6d", d, pos + 48))
+            pos += 96
+            m = mat_mul(mat_mul(m, sca), rot)
+        kind = SHAPE_TYPES.get(cid, "other")
+        shape: dict = {"type": kind, "orig": [ow, oh], "m": m}
+        if kind not in ("pic", "ole", "container") and pos + 13 <= len(d):
+            color, width, lattr, _outline = struct.unpack_from("<IiIB", d, pos)
+            pos += 13
+            style = BORDER_TYPES[lattr & 0x3F] if (lattr & 0x3F) < len(BORDER_TYPES) else "SOLID"
+            if style != "NONE":
+                shape["line"] = {"color": color_hex(color) or "#000000", "width": width, "style": style}
+            try:
+                fill, pos = parse_fill(d, pos)
+            except (struct.error, ValueError, IndexError):
+                fill = {}
+            if fill:
+                shape["fill"] = fill
+        geo = {c.rec.tag: c.rec.data for c in comp.children}
+        if R.TAG_SHAPE_COMPONENT_RECTANGLE in geo and len(geo[R.TAG_SHAPE_COMPONENT_RECTANGLE]) >= 33:
+            g = geo[R.TAG_SHAPE_COMPONENT_RECTANGLE]
+            xy = struct.unpack_from("<8i", g, 1)
+            xs, ys = xy[0::2], xy[1::2]
+            shape["box"] = [min(xs), min(ys), max(xs), max(ys)] if max(xs) or max(ys) else [0, 0, ow, oh]
+            shape["radius"] = g[0]
+        for tag in (R.TAG_SHAPE_COMPONENT_ELLIPSE, R.TAG_SHAPE_COMPONENT_ARC):
+            if tag in geo:
+                g = geo[tag]
+                at = 4 if tag == R.TAG_SHAPE_COMPONENT_ELLIPSE else (1 if len(g) % 4 == 1 else 4 if len(g) >= 28 else 0)
+                if len(g) >= at + 24:
+                    cx, cy, a1x, a1y, a2x, a2y = struct.unpack_from("<6i", g, at)
+                    rx = ((a1x - cx) ** 2 + (a1y - cy) ** 2) ** 0.5
+                    ry = ((a2x - cx) ** 2 + (a2y - cy) ** 2) ** 0.5
+                    shape["ellipse"] = [cx, cy, rx or ow / 2, ry or oh / 2]
+        if R.TAG_SHAPE_COMPONENT_LINE in geo and len(geo[R.TAG_SHAPE_COMPONENT_LINE]) >= 16:
+            x1, y1, x2, y2 = struct.unpack_from("<4i", geo[R.TAG_SHAPE_COMPONENT_LINE])
+            shape["points"] = [[x1, y1], [x2, y2]]
+        for tag in (R.TAG_SHAPE_COMPONENT_POLYGON, R.TAG_SHAPE_COMPONENT_CURVE):
+            g = geo.get(tag)
+            if g and len(g) >= 4:
+                (n,) = struct.unpack_from("<i", g)
+                if 0 < n < 100000 and len(g) >= 4 + 8 * n:
+                    shape["points"] = [list(struct.unpack_from("<2i", g, 4 + 8 * k)) for k in range(n)]
+                    shape["closed"] = tag == R.TAG_SHAPE_COMPONENT_POLYGON
+        if kind == "container":
+            shape["children"] = [self._shape(c, lists) for c in comp.children if c.rec.tag == R.TAG_SHAPE_COMPONENT]
+        if kind == "pic":
+            pic = geo.get(R.TAG_SHAPE_COMPONENT_PICTURE)
+            if pic and len(pic) >= 73:
+                shape["src"] = str(struct.unpack_from("<H", pic, 71)[0])
+        for lh, paragraphs in self._list_groups(comp):
+            ld = lh.rec.data
+            prop = struct.unpack_from("<I", ld, 4)[0] if len(ld) >= 8 else 0
+            margin = list(struct.unpack_from("<4H", ld, 8)) if len(ld) >= 16 else [283] * 4
+            shape["text"] = {"list": len(lists), "margin": margin}
+            lists.append({"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
+                          "paragraphs": [self._paragraph(p) for p in paragraphs]})
+            break
+        return shape
+
+    def _list_groups(self, node: Node) -> list[tuple[Node, list[Node]]]:
+        """(LIST_HEADER, its paragraphs) pairs among a control's children."""
+        groups: list[tuple[Node, list[Node]]] = []
+        children = node.children
+        i = 0
+        while i < len(children):
+            c = children[i]
+            if c.rec.tag == R.TAG_LIST_HEADER:
+                paragraphs = []
+                j = i + 1
+                while j < len(children) and children[j].rec.tag == R.TAG_PARA_HEADER:
+                    paragraphs.append(children[j])
+                    j += 1
+                    if struct.unpack_from("<I", paragraphs[-1].rec.data)[0] & 0x80000000:
+                        break
+                groups.append((c, paragraphs))
+                i = j
+            else:
+                i += 1
+        return groups
+
+    def _lists(self, node: Node) -> list[dict]:
+        out = []
+        for lh, paragraphs in self._list_groups(node):
+            d = lh.rec.data
+            prop = struct.unpack_from("<I", d, 4)[0] if len(d) >= 8 else 0
+            entry = {"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
+                     "paragraphs": [self._paragraph(p) for p in paragraphs]}
+            if len(d) >= 16:
+                entry["width"], entry["height"] = struct.unpack_from("<II", d, 8)
+            out.append(entry)
+        return out
+
+    def _table(self, node: Node) -> dict:
+        item = object_common(node.rec.data)
+        table = node.child(R.TAG_TABLE)
+        if table is None:
+            return item
+        d = table.rec.data
+        attr, rows, cols, spacing, ml, mr, mt, mb = struct.unpack_from("<IHHH4H", d)
+        pos = 18 + 2 * rows
+        border_fill = struct.unpack_from("<H", d, pos)[0] if pos + 2 <= len(d) else 1
+        item.update({"rows": rows, "cols": cols, "cellSpacing": spacing, "inMargin": [ml, mr, mt, mb],
+                     "borderFill": border_fill, "pageBreak": ["NONE", "TABLE", "CELL", "CELL"][attr & 3],
+                     "repeatHeader": bool(attr >> 2 & 1)})
+        cells = []
+        after_table = False
+        for lh, paragraphs in self._list_groups(node):
+            # A caption's list comes before the TABLE record; cells follow it.
+            after_table = after_table or node.children.index(lh) > node.children.index(table)
+            if not after_table:
+                continue
+            cd = lh.rec.data
+            prop = struct.unpack_from("<I", cd, 4)[0]
+            col, row, col_span, row_span, w, h, cl, cr, ct, cb, bf = struct.unpack_from("<4HII4HH", cd, 8)
+            cells.append({"key": self.reg.key(lh), "row": row, "col": col, "rowSpan": row_span, "colSpan": col_span,
+                          "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
+                          "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
+                          "header": bool(prop >> 18 & 1),
+                          "paragraphs": [self._paragraph(p) for p in paragraphs]})
+        item["lists"] = cells
+        return item
+
+    # -- binaries --
+
+    def binary(self, key: str) -> tuple[bytes, str]:
+        info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        try:
+            bin_id = int(key)
+        except ValueError:
+            raise KeyError(key) from None
+        item = next((b for b in info.bin_items if b.get("id") == bin_id), None)
+        if item is None:
+            raise KeyError(key)
+        name = f"BinData/BIN{bin_id:04X}.{item['ext']}"
+        if name not in self.file.cfb:
+            raise KeyError(key)
+        data = self.file.cfb.read(name)
+        compressed = item["compress"] == 1 or (item["compress"] == 0 and self.file.header.compressed)
+        if compressed:
+            try:
+                data = R.decompress(data)
+            except Exception:  # some writers store it uncompressed anyway
+                pass
+        return data, MIME.get(item["ext"], "application/octet-stream")
+
+    # -- apply --
+
+    def apply(self, model: dict) -> None:
+        check_unique_keys(model)
+        if len(model["sections"]) != len(self.trees):
+            raise EditError("sections cannot be added or removed yet")
+        self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
+        self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
+        for stream, roots, sec in zip(self.streams, self.trees, model["sections"]):
+            self._changed = False
+            template = roots[0]
+            new_roots = self._apply_list(sec["paragraphs"], 0, template)
+            if [id(n) for n in new_roots] != [id(n) for n in roots]:
+                self._changed = True
+            if self._changed:
+                roots[:] = new_roots
+                self.file._records[stream] = flatten(roots)
+                self.file.mark_dirty(stream)
+                self.file._text_changed = True
+
+    def _check_shape(self, cs: int) -> int:
+        if not isinstance(cs, int) or not 0 <= cs < self.char_count:
+            raise EditError(f"unknown character shape {cs!r}")
+        return cs
+
+    def _apply_list(self, paragraphs: list[dict], level: int, template: Node) -> list[Node]:
+        if not paragraphs:
+            raise EditError("a paragraph list needs at least one paragraph")
+        out = []
+        for k, pj in enumerate(paragraphs):
+            node = self.reg.get(pj["key"]) if pj.get("key") else None
+            if node is not None and not (isinstance(node, Node) and node.rec.tag == R.TAG_PARA_HEADER):
+                raise EditError(f"{pj['key']} is not a paragraph")
+            if node is None:
+                node = Node(R.Record(R.TAG_PARA_HEADER, level, self._blank_header(template)))
+                self._rebuild(node, pj, level, template)
+                if pj.get("tmp"):
+                    self.created[str(pj["tmp"])] = self.reg.key(node)
+            elif shallow(pj) != self.baseline.get(pj["key"]) or node.rec.level != level:
+                self._rebuild(node, pj, level, template)
+            self._apply_nested(pj)
+            self._set_last(node, k == len(paragraphs) - 1)
+            out.append(node)
+        return out
+
+    @staticmethod
+    def _blank_header(template: Node) -> bytes:
+        tail = len(template.rec.data) - 22 if template.rec.tag == R.TAG_PARA_HEADER else 2
+        return struct.pack("<IIHBBHHHI", 0x80000001, 0, 0, 0, 0, 1, 0, 1, 0) + bytes(max(tail, 0))
+
+    def _set_last(self, node: Node, last: bool) -> None:
+        (nchars,) = struct.unpack_from("<I", node.rec.data)
+        want = (nchars & 0x7FFFFFFF) | (0x80000000 if last else 0)
+        if want != nchars:
+            node.rec.data = struct.pack("<I", want) + node.rec.data[4:]
+            self._changed = True
+
+    def _apply_nested(self, pj: dict) -> None:
+        for it in pj["items"]:
+            if "c" not in it or not it.get("lists"):
+                continue
+            ctrl = self.reg.get(it["c"])
+            if not isinstance(ctrl, Node):
+                continue
+            for lst in it["lists"]:
+                lh = self.reg.get(lst["key"])
+                owner = _parent_of(ctrl, lh)  # the control, or a drawing object inside it
+                group = next((g for g in self._list_groups(owner) if g[0] is lh), None) if owner else None
+                if group is None:
+                    raise EditError(f"list {lst['key']} is not in control {it['c']}")
+                _, old = group
+                start = next(i for i, c in enumerate(owner.children) if c is lh) + 1
+                new = self._apply_list(lst["paragraphs"], lh.rec.level, old[0] if old else lh)
+                if [id(n) for n in new] != [id(n) for n in old]:
+                    owner.children[start: start + len(old)] = new
+                    lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
+                    self._changed = True
+
+    def _rebuild(self, node: Node, pj: dict, level: int, template: Node) -> None:
+        self._changed = True
+        old_toks = self._tokens(node) if node.children else []
+        old_header = node.rec.data
+        _nchars, old_mask, _ps, _st, old_brk = struct.unpack_from("<IIHBB", old_header)
+        toks: list[_Tok] = []
+        shapes: list[tuple[int, int]] = []
+        ctrl_nodes: list[Node] = []
+        pos = 0
+
+        def shape(cs: int) -> None:
+            cs = self._check_shape(cs)
+            if shapes and shapes[-1][0] == pos:
+                shapes[-1] = (pos, cs)
+                if len(shapes) > 1 and shapes[-2][1] == cs:
+                    shapes.pop()
+            elif not shapes or shapes[-1][1] != cs:
+                shapes.append((pos, cs))
+
+        for it in pj["items"]:
+            shape(it["cs"])
+            if "t" in it:
+                for u in _units(it["t"]):
+                    code = CODE_OF_CHAR.get(u)
+                    if code == 9:
+                        tok = _Tok(9, u, DEFAULT_TAB)
+                    elif code is not None:
+                        tok = _Tok(code, u, struct.pack("<H", code))
+                    elif ord(u) < 32:
+                        continue
+                    else:
+                        tok = _Tok(None, u, struct.pack("<H", ord(u)))
+                    toks.append(tok)
+                    pos += tok.width
+            else:
+                raw = self.raw.get(it["c"])
+                obj = self.reg.get(it["c"])
+                if raw is None:
+                    raise EditError(f"unknown control {it['c']!r}")
+                code = struct.unpack_from("<H", raw)[0]
+                toks.append(_Tok(code, "", raw))
+                pos += len(raw) // 2
+                if isinstance(obj, Node):
+                    relevel(obj, level + 1)
+                    ctrl_nodes.append(obj)
+        shape(pj.get("ecs", shapes[-1][1] if shapes else 0))
+        toks.append(_Tok(13, "", b"\r\x00"))
+        nchars = pos + 1
+
+        def codes(ts: list[_Tok]) -> int:
+            m = 0
+            for t in ts:
+                if t.code is not None and t.code != 13:
+                    m |= 1 << t.code
+            return m
+
+        mask = (old_mask & ~codes(old_toks)) | codes(toks)
+        brk = (old_brk & 3) | (4 if pj.get("pageBreak") else 0) | (8 if pj.get("columnBreak") else 0)
+        ranges = self._remap_ranges(node, old_toks, toks)
+        ps = pj.get("ps", 0)
+        if not isinstance(ps, int) or not 0 <= ps < self.para_count:
+            raise EditError(f"unknown paragraph shape {ps!r}")
+        header = struct.pack("<IIHBBHHHI", nchars, mask, ps, pj.get("st", 0) & 0xFF, brk, len(shapes),
+                             len(ranges) // 12, 1, struct.unpack_from("<I", old_header, 18)[0])
+        node.rec.data = header + old_header[22:]
+        node.rec.level = level
+        source = node if node.children else (template if template.rec.tag == R.TAG_PARA_HEADER else None)
+        seg = source.child(R.TAG_PARA_LINE_SEG) if source is not None else None
+        seg_data = seg.rec.data[:36] if seg is not None and len(seg.rec.data) >= 36 else DEFAULT_LINE_SEG
+        seg_data = struct.pack("<i", 0) + seg_data[4:]
+        known = {R.TAG_PARA_TEXT, R.TAG_PARA_CHAR_SHAPE, R.TAG_PARA_LINE_SEG, R.TAG_PARA_RANGE_TAG, R.TAG_CTRL_HEADER}
+        others = [c for c in node.children if c.rec.tag not in known]
+        children = []
+        if nchars > 1:
+            children.append(Node(R.Record(R.TAG_PARA_TEXT, level + 1, b"".join(t.raw for t in toks))))
+        children.append(Node(R.Record(R.TAG_PARA_CHAR_SHAPE, level + 1,
+                                      b"".join(struct.pack("<II", p, s) for p, s in shapes))))
+        children.append(Node(R.Record(R.TAG_PARA_LINE_SEG, level + 1, seg_data)))
+        if ranges:
+            children.append(Node(R.Record(R.TAG_PARA_RANGE_TAG, level + 1, ranges)))
+        for o in others:
+            relevel(o, level + 1)
+        node.children = children + others + ctrl_nodes
+
+    @staticmethod
+    def _remap_ranges(node: Node, old: list[_Tok], new: list[_Tok]) -> bytes:
+        rec = node.child(R.TAG_PARA_RANGE_TAG)
+        if rec is None or not rec.rec.data:
+            return b""
+
+        def starts(ts: list[_Tok]) -> list[int]:
+            out, p = [], 0
+            for t in ts:
+                out.append(p)
+                p += t.width
+            out.append(p)
+            return out
+
+        old_pos, new_pos = starts(old), starts(new)
+        matcher = difflib.SequenceMatcher(a=[t.raw for t in old], b=[t.raw for t in new], autojunk=False)
+        index_map: dict[int, int] = {}
+        for a, b, n in matcher.get_matching_blocks():
+            for k in range(n):
+                index_map[a + k] = b + k
+
+        def remap(p: int) -> int:
+            # the token starting at or before p, mapped; unmatched tokens fall back to the nearest earlier match
+            i = max(k for k in range(len(old_pos)) if old_pos[k] <= p)
+            for k in range(i, -1, -1):
+                if k in index_map:
+                    return new_pos[index_map[k]] + (p - old_pos[k]) if k == i else new_pos[index_map[k] + 1]
+            return 0
+
+        d = rec.rec.data
+        out = b""
+        for k in range(len(d) // 12):
+            start, end, tag = struct.unpack_from("<III", d, 12 * k)
+            s, e = remap(start), remap(end)
+            if e > s:
+                out += struct.pack("<III", s, e, tag)
+        return out
+
+    # -- saving --
+
+    def to_bytes(self) -> bytes:
+        return self.file.to_bytes()
+
+
+__all__ = ["Hwp5Adapter", "DocInfo", "Node", "build_tree", "flatten"]

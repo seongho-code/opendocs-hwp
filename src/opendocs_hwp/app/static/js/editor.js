@@ -1,0 +1,947 @@
+// The editing surface: pages, caret, selection, keyboard/IME input, undo,
+// clipboard. The document is immutable; every edit makes a new one.
+
+import * as M from './model.js';
+import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
+import { renderPage, renderGuides } from './render.js';
+
+const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
+const MIME = 'application/x-opendocs-hwp';
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const objIds = new WeakMap();
+let objSerial = 0;
+const oid = o => {
+  if (!o || typeof o !== 'object') return 0;
+  if (!objIds.has(o)) objIds.set(o, ++objSerial);
+  return objIds.get(o);
+};
+
+function flatText(p) {
+  let s = '';
+  for (const it of p.items) s += 't' in it ? it.t : '￼';
+  return s;
+}
+const wordChar = ch => /[\p{L}\p{N}_]/u.test(ch);
+
+export class Editor {
+  constructor(scroller, { binUrl, onChange, onSaveRequest }) {
+    this.scroller = scroller;
+    this.binUrl = binUrl;
+    this.onChange = onChange || (() => {});
+    this.onSaveRequest = onSaveRequest || (() => {});
+    this.zoom = 1;
+    this.pagesEl = document.createElement('div');
+    this.pagesEl.className = 'pages';
+    scroller.appendChild(this.pagesEl);
+    this.caretEl = document.createElement('div');
+    this.caretEl.className = 'caret';
+    this.pagesEl.appendChild(this.caretEl);
+    this.input = document.createElement('textarea');
+    this.input.className = 'ime';
+    this.input.setAttribute('autocapitalize', 'off');
+    this.input.setAttribute('autocomplete', 'off');
+    this.input.setAttribute('autocorrect', 'off');
+    this.input.spellcheck = false;
+    this.input.setAttribute('aria-label', '문서 편집');
+    this.pagesEl.appendChild(this.input);
+    this.pageEls = [];
+    this.visible = new Set();
+    this.observer = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        const i = Number(en.target.dataset.i);
+        if (en.isIntersecting) this.visible.add(i);
+        else this.visible.delete(i);
+      }
+      this.paintPages();
+    }, { root: scroller, rootMargin: '1200px 0px' });
+    this.bind();
+  }
+
+  // ------------------------------------------------------------ document --
+
+  load(model) {
+    this.doc = model;
+    this.saved = model;
+    this.keyOfTmp = new Map();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.lastEdit = null;
+    const pos = this.firstPos('s0');
+    this.sel = { anchor: pos, focus: pos };
+    this.goalX = null;
+    this.update({ scroll: false });
+    this.scroller.scrollTop = 0;
+  }
+
+  get dirty() { return this.doc !== this.saved; }
+
+  firstPos(list, doc = this.doc) {
+    const p = M.paragraphsOf(doc, list)[0];
+    return { list, para: 0, off: M.canonical(p, 0) };
+  }
+
+  lastPos(list, doc = this.doc) {
+    const paras = M.paragraphsOf(doc, list);
+    const p = paras[paras.length - 1];
+    return { list, para: paras.length - 1, off: M.paraLen(p) };
+  }
+
+  para(pos, doc = this.doc) { return M.paraAt(doc, pos); }
+
+  commit(doc, sel, { merge = null } = {}) {
+    const now = Date.now();
+    const canMerge = merge && this.lastEdit && this.lastEdit.kind === merge && now - this.lastEdit.time < 1500 &&
+      this.lastEdit.doc === this.doc;
+    if (!canMerge) this.undoStack.push({ doc: this.doc, sel: this.sel });
+    if (this.undoStack.length > 500) this.undoStack.shift();
+    this.redoStack = [];
+    this.doc = doc;
+    this.sel = sel;
+    this.lastEdit = merge ? { kind: merge, time: now, doc } : null;
+    this.goalX = null;
+    this.update();
+  }
+
+  undo() {
+    const step = this.undoStack.pop();
+    if (!step) return;
+    this.redoStack.push({ doc: this.doc, sel: this.sel });
+    this.doc = step.doc;
+    this.sel = step.sel;
+    this.lastEdit = null;
+    this.update();
+  }
+
+  redo() {
+    const step = this.redoStack.pop();
+    if (!step) return;
+    this.undoStack.push({ doc: this.doc, sel: this.sel });
+    this.doc = step.doc;
+    this.sel = step.sel;
+    this.lastEdit = null;
+    this.update();
+  }
+
+  markSaved(doc, created) {
+    for (const [tmp, key] of Object.entries(created || {})) this.keyOfTmp.set(tmp, key);
+    this.saved = doc;
+    this.onChange(this);
+  }
+
+  serialize() { return M.serialize(this.doc, this.keyOfTmp); }
+
+  // -------------------------------------------------------------- layout --
+
+  update({ scroll = true } = {}) {
+    this.env = makeEnv(this.doc, { binUrl: this.binUrl });
+    this.layout = layoutDocument(this.doc, this.env);
+    this.syncPages();
+    this.paintPages();
+    this.paintSelection();
+    if (scroll) this.scrollToCaret();
+    this.onChange(this);
+  }
+
+  scale() { return PX * this.zoom; }
+
+  setZoom(z) {
+    this.zoom = z;
+    for (const el of this.pageEls) el.dataset.sig = '';
+    this.syncPages();
+    this.paintPages();
+    this.paintSelection();
+    this.scrollToCaret();
+  }
+
+  syncPages() {
+    const pages = this.layout.pages;
+    const s = this.scale();
+    while (this.pageEls.length < pages.length) {
+      const el = document.createElement('div');
+      el.className = 'page';
+      el.dataset.i = String(this.pageEls.length);
+      el.innerHTML = '<svg class="content" xmlns="http://www.w3.org/2000/svg"></svg><svg class="overlay" xmlns="http://www.w3.org/2000/svg"></svg>';
+      this.pagesEl.insertBefore(el, this.caretEl);
+      this.pageEls.push(el);
+      this.observer.observe(el);
+    }
+    while (this.pageEls.length > pages.length) {
+      const el = this.pageEls.pop();
+      this.observer.unobserve(el);
+      this.visible.delete(Number(el.dataset.i));
+      el.remove();
+    }
+    pages.forEach((page, i) => {
+      const el = this.pageEls[i];
+      const w = `${(page.width * s).toFixed(2)}px`;
+      const h = `${(page.height * s).toFixed(2)}px`;
+      if (el.style.width !== w) el.style.width = w;
+      if (el.style.height !== h) el.style.height = h;
+      const vb = `0 0 ${page.width} ${page.height}`;
+      for (const svg of el.children) if (svg.getAttribute('viewBox') !== vb) svg.setAttribute('viewBox', vb);
+    });
+  }
+
+  signature(page) {
+    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), this.env.labelsKey];
+    for (const e of page.items) parts.push(`${e.k}${oid(e.L || e.T || e.O || e.R)}:${e.li ?? ''}:${e.r0 ?? ''}-${e.r1 ?? ''}:${e.repeat ?? ''}@${Math.round(e.x)},${Math.round(e.y)}`);
+    for (const n of page.notes) parts.push(`n${oid(n.R)}`);
+    return parts.join('|');
+  }
+
+  paintPages() {
+    if (!this.layout) return;
+    const pages = this.layout.pages;
+    for (const i of this.visible) {
+      const page = pages[i];
+      const el = this.pageEls[i];
+      if (!page || !el) continue;
+      const sig = this.signature(page);
+      if (el.dataset.sig === sig) continue;
+      el.dataset.sig = sig;
+      el.firstElementChild.innerHTML = renderPage(page, this.env, { binUrl: this.binUrl }) + renderGuides(page);
+    }
+  }
+
+  // ----------------------------------------------------- caret & selection --
+
+  pageOffset(i) {
+    const el = this.pageEls[i];
+    return { left: el.offsetLeft, top: el.offsetTop };
+  }
+
+  caretBox(pos = this.sel.focus) {
+    const r = caretRect(this.layout, pos);
+    if (!r) return null;
+    const s = this.scale();
+    const o = this.pageOffset(r.pageIndex);
+    return { left: o.left + r.x * s, top: o.top + r.y * s, height: Math.max(r.h * s, 8), r };
+  }
+
+  paintSelection() {
+    const box = this.caretBox();
+    const collapsed = M.collapsed(this.sel);
+    if (box) {
+      this.caretEl.style.left = `${box.left}px`;
+      this.caretEl.style.top = `${box.top}px`;
+      this.caretEl.style.height = `${box.height}px`;
+      this.input.style.left = `${box.left}px`;
+      this.input.style.top = `${box.top}px`;
+      this.input.style.height = `${box.height}px`;
+      this.input.style.fontSize = `${Math.max(box.height * 0.8, 8)}px`;
+    }
+    this.caretEl.style.display = box && collapsed ? '' : 'none';
+    this.caretEl.classList.remove('blink');
+    void this.caretEl.offsetWidth;
+    this.caretEl.classList.add('blink');
+    const rects = collapsed ? [] : this.selectionRects();
+    const byPage = new Map();
+    for (const r of rects) {
+      if (!byPage.has(r.pageIndex)) byPage.set(r.pageIndex, '');
+      byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
+    }
+    this.pageEls.forEach((el, i) => {
+      const html = byPage.get(i) || '';
+      const overlay = el.lastElementChild;
+      if (overlay.dataset.html !== html) {
+        overlay.innerHTML = html;
+        overlay.dataset.html = html;
+      }
+    });
+    if (this.comp) this.paintComposition();
+  }
+
+  paintComposition() {
+    const { pos, len } = this.comp;
+    const end = { ...pos, off: pos.off + len };
+    const a = caretRect(this.layout, pos);
+    const b = caretRect(this.layout, end);
+    if (!a || !b || a.pageIndex !== b.pageIndex) return;
+    const overlay = this.pageEls[a.pageIndex].lastElementChild;
+    const y = a.y + a.h;
+    overlay.insertAdjacentHTML('beforeend', `<line class="composing" x1="${a.x}" y1="${y}" x2="${b.x}" y2="${y}"/>`);
+    overlay.dataset.html = '';
+  }
+
+  selectionRects() {
+    const [s, e] = M.orderedSel(this.sel);
+    const { byPara, cells } = indexLines(this.layout);
+    const out = [];
+    const ctrls = new Set();
+    const paras = M.paragraphsOf(this.doc, s.list);
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const p = paras[pi];
+      const a0 = pi === s.para ? s.off : 0;
+      const b0 = pi === e.para ? e.off : M.paraLen(p);
+      let pos = 0;
+      for (const it of p.items) {
+        if (!('t' in it) && pos >= a0 && pos < b0 && it.lists) ctrls.add(it.c);
+        pos += M.itemLen(it);
+      }
+      for (const rec of byPara.get(`${s.list}#${pi}`) || []) {
+        const line = rec.line;
+        const a = pi === s.para ? Math.max(s.off, line.start) : line.start;
+        const b = pi === e.para ? Math.min(e.off, line.end) : line.end;
+        if (a > b || (a === b && !(line.last && pi < e.para))) continue;
+        const x1 = xAt(line, a);
+        let x2 = xAt(line, b);
+        if (line.last && pi < e.para) x2 += this.env.cs(p.ecs).size * 0.5;
+        out.push({ pageIndex: rec.pageIndex, x: rec.x + x1, y: rec.y, w: x2 - x1, h: line.ascent + line.descent });
+      }
+    }
+    if (ctrls.size) {
+      for (const list of cells.values()) {
+        for (const c of list) if (ctrls.has(c.ctrl)) out.push({ pageIndex: c.pageIndex, x: c.x, y: c.y, w: c.w, h: c.h });
+      }
+    }
+    return out;
+  }
+
+  scrollToCaret() {
+    const box = this.caretBox();
+    if (!box) return;
+    const sc = this.scroller;
+    const margin = 40;
+    if (box.top < sc.scrollTop + margin) sc.scrollTop = Math.max(box.top - margin, 0);
+    else if (box.top + box.height > sc.scrollTop + sc.clientHeight - margin) sc.scrollTop = box.top + box.height - sc.clientHeight + margin;
+    if (box.left < sc.scrollLeft + margin) sc.scrollLeft = Math.max(box.left - margin, 0);
+    else if (box.left > sc.scrollLeft + sc.clientWidth - margin) sc.scrollLeft = box.left - sc.clientWidth + margin;
+  }
+
+  setSel(anchor, focus = anchor, { keepGoal = false } = {}) {
+    this.sel = { anchor, focus };
+    if (!keepGoal) this.goalX = null;
+    this.lastEdit = null;
+    this.paintSelection();
+    this.scrollToCaret();
+    this.onChange(this);
+  }
+
+  // Focus clamped into the anchor's paragraph list (a selection never spans lists).
+  clamp(pos) {
+    const a = this.sel.anchor;
+    if (pos.list === a.list) return pos;
+    for (const l of M.ancestry(this.doc, pos.list)) {
+      if (l.parent && l.parent.list === a.list) {
+        const p = M.paragraphsOf(this.doc, a.list)[l.parent.para];
+        const off = M.offsetOfItem(p, l.parent.item);
+        const after = M.comparePos({ para: l.parent.para, off }, a) >= 0;
+        return { list: a.list, para: l.parent.para, off: after ? off + 1 : off };
+      }
+    }
+    const ra = caretRect(this.layout, a);
+    const rp = caretRect(this.layout, pos);
+    const below = rp && ra && (rp.pageIndex > ra.pageIndex || (rp.pageIndex === ra.pageIndex && rp.y > ra.y));
+    return below ? this.lastPos(a.list) : this.firstPos(a.list);
+  }
+
+  // --------------------------------------------------------- hit testing --
+
+  hit(clientX, clientY) {
+    const pagesRect = this.pagesEl.getBoundingClientRect();
+    let best = null;
+    for (let i = 0; i < this.pageEls.length; i++) {
+      const r = this.pageEls[i].getBoundingClientRect();
+      const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+      if (!best || dy < best.dy) best = { i, r, dy };
+      if (dy === 0) break;
+    }
+    if (!best || !pagesRect) return null;
+    const s = this.scale();
+    const x = (clientX - best.r.left) / s;
+    const y = (Math.min(Math.max(clientY, best.r.top), best.r.bottom) - best.r.top) / s;
+    return this.hitPage(best.i, x, y);
+  }
+
+  hitPage(pageIndex, x, y, zone = null) {
+    const page = this.layout.pages[pageIndex];
+    const flat = flatten(page, this.env);
+    const lines = flat.filter(e => e.k === 'line' && (!zone || e.zone === zone));
+    let pick = null;
+    for (const e of lines) {
+      if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + e.line.height) {
+        if (!pick || e.depth > pick.depth) pick = e;
+      }
+    }
+    if (!pick) {
+      let cell = null;
+      for (const c of flat) {
+        if (c.k === 'cell' && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h && (!cell || c.depth > cell.depth)) cell = c;
+      }
+      const g = page.g;
+      const region = zone || (y < g.body.y ? 'header' : y > g.body.y + g.body.h ? 'footer' : null);
+      const pool = cell ? lines.filter(e => e.list === cell.list) : lines.filter(e => (region ? e.zone === region : e.zone !== 'header' && e.zone !== 'footer') && e.depth === 0);
+      const cands = pool.length ? pool : lines.filter(e => e.depth === 0);
+      let bestD = Infinity;
+      for (const e of cands) {
+        const dy = y < e.y ? e.y - y : y > e.y + e.line.height ? y - e.y - e.line.height : 0;
+        const dx = x < e.cx0 ? e.cx0 - x : x > e.cx1 ? x - e.cx1 : 0;
+        const d = dy * 4 + dx;
+        if (d < bestD) { bestD = d; pick = e; }
+      }
+    }
+    if (!pick) return null;
+    return this.posInLine(pick, x);
+  }
+
+  posInLine(rec, x) {
+    const p = M.paragraphsOf(this.doc, rec.list)[rec.pi];
+    let off = offAt(rec.line, x - rec.x);
+    off = M.canonical(p, off);
+    const pos = { list: rec.list, para: rec.pi, off };
+    if (off === rec.line.end && !rec.line.last) pos.stick = 'end';
+    return pos;
+  }
+
+  // ------------------------------------------------------------ movement --
+
+  move(focus, extend) {
+    if (extend) this.setSel(this.sel.anchor, this.clamp(focus), { keepGoal: true });
+    else this.setSel(focus, focus, { keepGoal: true });
+  }
+
+  horizontal(dir, extend, word) {
+    const [s, e] = M.orderedSel(this.sel);
+    if (!extend && !M.collapsed(this.sel)) {
+      this.goalX = null;
+      this.move(dir < 0 ? s : e, false);
+      return;
+    }
+    const f = this.sel.focus;
+    const paras = M.paragraphsOf(this.doc, f.list);
+    const p = paras[f.para];
+    let pos = null;
+    if (word) {
+      const text = flatText(p);
+      let o = f.off;
+      if (dir > 0) {
+        while (o < text.length && !wordChar(text[o])) o++;
+        while (o < text.length && wordChar(text[o])) o++;
+      } else {
+        while (o > 0 && !wordChar(text[o - 1])) o--;
+        while (o > 0 && wordChar(text[o - 1])) o--;
+      }
+      if (o !== f.off) pos = { ...f, off: M.canonical(p, o), stick: undefined };
+    } else {
+      const o = dir > 0 ? M.nextOffset(p, f.off) : M.prevOffset(p, f.off);
+      if (o !== null) pos = { list: f.list, para: f.para, off: o };
+    }
+    if (!pos) {
+      if (dir > 0 && f.para + 1 < paras.length) pos = { list: f.list, para: f.para + 1, off: M.canonical(paras[f.para + 1], 0) };
+      else if (dir < 0 && f.para > 0) pos = { list: f.list, para: f.para - 1, off: M.paraLen(paras[f.para - 1]) };
+    }
+    this.goalX = null;
+    if (pos) this.move(pos, extend);
+  }
+
+  vertical(dir, extend) {
+    const f = this.sel.focus;
+    const cur = lineFor(this.layout, f);
+    if (!cur) return;
+    if (this.goalX === null) this.goalX = cur.x + xAt(cur.line, f.off);
+    const gx = this.goalX;
+    const { byPara, all, cells } = indexLines(this.layout);
+    const inBody = /^s\d+$/.test(f.list);
+    let target = null;
+    if (!inBody) {
+      const recs = byPara.get(`${f.list}#${f.para}`) || [];
+      const k = recs.indexOf(recs.find(r => r.line === cur.line && r.pageIndex === cur.pageIndex));
+      if (dir > 0) target = recs[k + 1] || (byPara.get(`${f.list}#${f.para + 1}`) || [])[0] || null;
+      else target = recs[k - 1] || (() => { const r = byPara.get(`${f.list}#${f.para - 1}`) || []; return r[r.length - 1]; })() || null;
+    }
+    if (!target) {
+      let threshold = dir > 0 ? cur.y + 1 : cur.y - 1;
+      const cell = cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
+      if (cell) threshold = dir > 0 ? cell.y + cell.h - 1 : cell.y + 1;
+      let bestKey = null;
+      const cands = [];
+      for (const r of all) {
+        if (r.zone !== cur.zone) continue;
+        const after = r.pageIndex > cur.pageIndex || (r.pageIndex === cur.pageIndex && r.y > threshold);
+        const before = r.pageIndex < cur.pageIndex || (r.pageIndex === cur.pageIndex && r.y + r.line.height < threshold + (cell ? 0 : 1) && r.y < cur.y);
+        if (dir > 0 ? !after : !before) continue;
+        const key = r.pageIndex * 1e7 + r.y;
+        if (bestKey === null || (dir > 0 ? key < bestKey - 1 : key > bestKey + 1)) {
+          bestKey = key;
+          cands.length = 0;
+          cands.push(r);
+        } else if (Math.abs(key - bestKey) <= 1) {
+          cands.push(r);
+        }
+      }
+      let bestD = Infinity;
+      for (const r of cands) {
+        const d = gx < r.cx0 ? r.cx0 - gx : gx > r.cx1 ? gx - r.cx1 : 0;
+        if (d < bestD) { bestD = d; target = r; }
+      }
+    }
+    if (!target) {
+      const edge = dir > 0 ? this.lastPos(f.list) : this.firstPos(f.list);
+      this.move(edge, extend);
+      return;
+    }
+    this.move(this.posInLine(target, gx), extend);
+  }
+
+  lineEdge(dir, extend) {
+    const f = this.sel.focus;
+    const cur = lineFor(this.layout, f);
+    if (!cur) return;
+    const p = this.para(f);
+    let pos;
+    if (dir < 0) pos = { list: f.list, para: f.para, off: M.canonical(p, cur.line.start) };
+    else {
+      const last = cur.line.boxes[cur.line.boxes.length - 1];
+      if (last && last.type === 'br') pos = { list: f.list, para: f.para, off: last.off };
+      else pos = { list: f.list, para: f.para, off: cur.line.end, stick: cur.line.last ? undefined : 'end' };
+    }
+    this.goalX = null;
+    this.move(pos, extend);
+  }
+
+  docEdge(dir, extend) {
+    const f = this.sel.focus;
+    this.goalX = null;
+    this.move(dir < 0 ? this.firstPos(f.list) : this.lastPos(f.list), extend);
+  }
+
+  pageMove(dir, extend) {
+    const box = caretRect(this.layout, this.sel.focus);
+    if (!box) return;
+    const step = this.scroller.clientHeight / this.scale() * 0.9;
+    let pageIndex = box.pageIndex;
+    let y = box.y + dir * step;
+    const pages = this.layout.pages;
+    while (y < 0 && pageIndex > 0) { pageIndex -= 1; y += pages[pageIndex].height; }
+    while (y > pages[pageIndex].height && pageIndex < pages.length - 1) { y -= pages[pageIndex].height; pageIndex += 1; }
+    const pos = this.hitPage(pageIndex, this.goalX ?? box.x, Math.max(Math.min(y, pages[pageIndex].height), 0), box.rec.zone);
+    if (pos) {
+      this.move(this.clampZone(pos), extend);
+      this.scroller.scrollTop += dir * this.scroller.clientHeight * 0.9;
+    }
+  }
+
+  clampZone(pos) {
+    return pos;
+  }
+
+  selectAll() {
+    const list = this.sel.focus.list;
+    this.setSel(this.firstPos(list), this.lastPos(list));
+  }
+
+  selectWord(pos) {
+    const p = this.para(pos);
+    const text = flatText(p);
+    let a = pos.off;
+    let b = pos.off;
+    const kind = ch => (wordChar(ch) ? 1 : ch === ' ' ? 2 : 3);
+    const k = kind(text[pos.off] ?? text[pos.off - 1] ?? ' ');
+    while (a > 0 && kind(text[a - 1]) === k) a--;
+    while (b < text.length && kind(text[b]) === k) b++;
+    this.setSel({ ...pos, off: M.canonical(p, a), stick: undefined }, { ...pos, off: b, stick: undefined });
+  }
+
+  selectParagraph(pos) {
+    const p = this.para(pos);
+    this.setSel({ list: pos.list, para: pos.para, off: M.canonical(p, 0) }, { list: pos.list, para: pos.para, off: M.paraLen(p) });
+  }
+
+  // --------------------------------------------------------------- edits --
+
+  // The document with the selection removed, and the caret.
+  withoutSelection() {
+    if (M.collapsed(this.sel)) return { doc: this.doc, pos: this.strip(this.sel.focus) };
+    const [s, e] = M.orderedSel(this.sel);
+    const r = M.deleteRange(this.doc, this.strip(s), this.strip(e));
+    const p = M.paraAt(r.doc, r.pos);
+    return { doc: r.doc, pos: { ...r.pos, off: M.canonical(p, r.pos.off) } };
+  }
+
+  strip(pos) {
+    return { list: pos.list, para: pos.para, off: pos.off };
+  }
+
+  caretAt(pos) {
+    const p = M.paraAt(this.doc, pos);
+    return { anchor: pos, focus: pos, p };
+  }
+
+  insertInline(text, { merge = 'type' } = {}) {
+    if (!text) return;
+    const { doc, pos } = this.withoutSelection();
+    const p = M.paraAt(doc, pos);
+    const cs = M.shapeAt(p, pos.off);
+    const r = M.insertChunks(doc, pos, [[{ t: text, cs }]]);
+    this.commit(r.doc, { anchor: r.pos, focus: r.pos }, { merge: M.collapsed(this.sel) ? merge : null });
+  }
+
+  insertText(text) {
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    if (lines.length === 1) {
+      this.insertInline(lines[0], { merge: null });
+      return;
+    }
+    const { doc, pos } = this.withoutSelection();
+    const p = M.paraAt(doc, pos);
+    const cs = M.shapeAt(p, pos.off);
+    const r = M.insertChunks(doc, pos, lines.map(l => (l ? [{ t: l, cs }] : [])));
+    this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+  }
+
+  splitParagraph({ pageBreak = false } = {}) {
+    const { doc, pos } = this.withoutSelection();
+    const paras = M.paragraphsOf(doc, pos.list);
+    const p = paras[pos.para];
+    const first = M.canonical(p, 0);
+    let next;
+    let caret;
+    const leading = M.sliceItems(p.items, 0, pos.off);
+    if (pos.off <= first && !leading.length && !pageBreak) {
+      // at the very start: a new empty paragraph before, the original stays as it is
+      next = [...paras.slice(0, pos.para), M.blankPara(p), ...paras.slice(pos.para)];
+      caret = { list: pos.list, para: pos.para + 1, off: pos.off };
+    } else {
+      const [a, b] = M.splitPara(p, pos.off);
+      const second = pageBreak ? { ...b, pageBreak: true } : b;
+      next = [...paras.slice(0, pos.para), a, second, ...paras.slice(pos.para + 1)];
+      caret = { list: pos.list, para: pos.para + 1, off: M.canonical(second, 0) };
+    }
+    this.commit(M.withList(doc, pos.list, next), { anchor: caret, focus: caret });
+  }
+
+  backspace(word = false) {
+    if (!M.collapsed(this.sel)) {
+      const r = this.withoutSelection();
+      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+      return;
+    }
+    const f = this.strip(this.sel.focus);
+    const paras = M.paragraphsOf(this.doc, f.list);
+    const p = paras[f.para];
+    let prev = M.prevOffset(p, f.off);
+    if (prev !== null && word) {
+      const text = flatText(p);
+      let o = f.off;
+      while (o > 0 && !wordChar(text[o - 1])) o--;
+      while (o > 0 && wordChar(text[o - 1])) o--;
+      prev = M.canonical(p, o) < f.off ? M.canonical(p, o) : prev;
+    }
+    if (prev !== null) {
+      const np = M.replaceInPara(p, prev, f.off);
+      const pos = { ...f, off: M.canonical(np, prev) };
+      this.commit(M.withPara(this.doc, f.list, f.para, np), { anchor: pos, focus: pos }, { merge: 'delete' });
+      return;
+    }
+    if (f.para === 0) return;
+    const before = paras[f.para - 1];
+    const joined = M.joinParas(before, p);
+    const next = [...paras.slice(0, f.para - 1), joined, ...paras.slice(f.para + 1)];
+    const pos = { list: f.list, para: f.para - 1, off: M.paraLen(before) };
+    const doc = M.withList(this.doc, f.list, next);
+    pos.off = M.canonical(joined, pos.off);
+    this.commit(doc, { anchor: pos, focus: pos });
+  }
+
+  deleteForward(word = false) {
+    if (!M.collapsed(this.sel)) {
+      const r = this.withoutSelection();
+      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+      return;
+    }
+    const f = this.strip(this.sel.focus);
+    const paras = M.paragraphsOf(this.doc, f.list);
+    const p = paras[f.para];
+    let next = M.nextOffset(p, f.off);
+    if (next !== null && word) {
+      const text = flatText(p);
+      let o = f.off;
+      while (o < text.length && !wordChar(text[o])) o++;
+      while (o < text.length && wordChar(text[o])) o++;
+      next = Math.max(next, o);
+    }
+    if (next !== null) {
+      const np = M.replaceInPara(p, f.off, next);
+      const pos = { ...f, off: M.canonical(np, f.off) };
+      this.commit(M.withPara(this.doc, f.list, f.para, np), { anchor: pos, focus: pos }, { merge: 'delete' });
+      return;
+    }
+    if (f.para + 1 >= paras.length) return;
+    const joined = M.joinParas(p, paras[f.para + 1]);
+    const list = [...paras.slice(0, f.para), joined, ...paras.slice(f.para + 2)];
+    this.commit(M.withList(this.doc, f.list, list), { anchor: f, focus: f });
+  }
+
+  nextCell(dir) {
+    const f = this.sel.focus;
+    const info = M.indexOf(this.doc).lists.get(f.list);
+    const parent = info?.parent;
+    if (!parent) return false;
+    const owner = M.paragraphsOf(this.doc, parent.list)[parent.para].items[parent.item];
+    if (owner.kind !== 'table') return false;
+    if (owner.lists[parent.k]?.caption) return false;
+    const order = owner.lists.map((c, k) => ({ c, k })).filter(o => !o.c.caption).sort((a, b) => a.c.row - b.c.row || a.c.col - b.c.col);
+    const at = order.findIndex(o => o.k === parent.k);
+    const to = order[at + dir];
+    if (!to) return true;
+    // the caret goes to the start of the cell; nothing is selected, so typing never replaces the cell
+    const pos = this.firstPos(`${owner.c}:${to.k}`);
+    this.setSel(pos, pos);
+    return true;
+  }
+
+  // ----------------------------------------------------------- clipboard --
+
+  selectedFragment() {
+    const [s, e] = M.orderedSel(this.sel);
+    const paras = M.paragraphsOf(this.doc, s.list);
+    const chunks = [];
+    const shapes = [];
+    let text = '';
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const p = paras[pi];
+      const a = pi === s.para ? s.off : 0;
+      const b = pi === e.para ? e.off : M.paraLen(p);
+      const items = M.sliceItems(p.items, a, b).filter(it => 't' in it || !M.STICKY.has(it.kind));
+      chunks.push(items);
+      shapes.push({ ps: p.ps, st: p.st });
+      text += items.map(it => ('t' in it ? it.t : '')).join('').replace(/\n/g, '\n');
+      if (pi < e.para) text += '\n';
+    }
+    return { chunks, shapes, text };
+  }
+
+  onCopy(e, cut = false) {
+    if (M.collapsed(this.sel)) return;
+    e.preventDefault();
+    const frag = this.selectedFragment();
+    e.clipboardData.setData('text/plain', frag.text);
+    e.clipboardData.setData(MIME, JSON.stringify({ doc: this.docId, shapes: this.doc.charShapes.length, chunks: frag.chunks, paraShapes: frag.shapes }));
+    if (cut) {
+      const r = this.withoutSelection();
+      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+    }
+  }
+
+  onPaste(e) {
+    e.preventDefault();
+    const raw = e.clipboardData.getData(MIME);
+    if (raw) {
+      try {
+        const data = JSON.parse(raw);
+        if (data.doc === this.docId && data.shapes <= this.doc.charShapes.length) {
+          const { doc, pos } = this.withoutSelection();
+          const keys = M.controlKeys(doc);
+          const chunks = data.chunks.map(items => items.filter(it => 't' in it || !keys.has(it.c)));
+          const r = M.insertChunks(doc, pos, chunks, data.paraShapes);
+          this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+          return;
+        }
+      } catch (err) {
+        console.warn('paste', err);
+      }
+    }
+    const text = e.clipboardData.getData('text/plain');
+    if (text) this.insertText(text);
+  }
+
+  // -------------------------------------------------------------- events --
+
+  bind() {
+    const inp = this.input;
+    inp.addEventListener('keydown', e => this.onKeyDown(e));
+    inp.addEventListener('beforeinput', e => this.onBeforeInput(e));
+    inp.addEventListener('input', () => {
+      if (!this.comp && !this.composing) inp.value = '';
+    });
+    inp.addEventListener('compositionstart', () => this.compositionStart());
+    inp.addEventListener('compositionupdate', e => this.compositionUpdate(e.data || ''));
+    inp.addEventListener('compositionend', e => this.compositionEnd(e.data || ''));
+    inp.addEventListener('copy', e => this.onCopy(e));
+    inp.addEventListener('cut', e => this.onCopy(e, true));
+    inp.addEventListener('paste', e => this.onPaste(e));
+    inp.addEventListener('focus', () => this.pagesEl.classList.add('focused'));
+    inp.addEventListener('blur', () => this.pagesEl.classList.remove('focused'));
+    this.pagesEl.addEventListener('mousedown', e => this.onMouseDown(e));
+    this.onMove = e => this.onMouseMove(e);
+    this.onUp = () => {
+      this.dragging = false;
+      window.removeEventListener('mousemove', this.onMove);
+      window.removeEventListener('mouseup', this.onUp);
+    };
+  }
+
+  focus() {
+    this.input.focus({ preventScroll: true });
+  }
+
+  onMouseDown(e) {
+    if (e.button !== 0) return;
+    const pos = this.hit(e.clientX, e.clientY);
+    e.preventDefault();
+    this.focus();
+    if (!pos) return;
+    if (e.detail === 2) {
+      this.selectWord(pos);
+      return;
+    }
+    if (e.detail >= 3) {
+      this.selectParagraph(pos);
+      return;
+    }
+    if (e.shiftKey) this.setSel(this.sel.anchor, this.clamp(pos));
+    else this.setSel(pos, pos);
+    this.dragging = true;
+    window.addEventListener('mousemove', this.onMove);
+    window.addEventListener('mouseup', this.onUp);
+  }
+
+  onMouseMove(e) {
+    if (!this.dragging) return;
+    const pos = this.hit(e.clientX, e.clientY);
+    if (pos) this.setSel(this.sel.anchor, this.clamp(pos));
+  }
+
+  onKeyDown(e) {
+    if (e.isComposing || e.keyCode === 229) return;
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const wordMod = isMac ? e.altKey : e.ctrlKey;
+    const k = e.key;
+    if (mod && !e.altKey) {
+      switch (k.toLowerCase()) {
+        case 'z': e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); return;
+        case 'y': e.preventDefault(); this.redo(); return;
+        case 'a': e.preventDefault(); this.selectAll(); return;
+        case 's': e.preventDefault(); this.onSaveRequest(e.shiftKey); return;
+        case 'enter': e.preventDefault(); this.splitParagraph({ pageBreak: true }); return;
+        default: break;
+      }
+    }
+    const ext = e.shiftKey;
+    switch (k) {
+      case 'ArrowLeft':
+        e.preventDefault();
+        if (isMac && e.metaKey) this.lineEdge(-1, ext);
+        else this.horizontal(-1, ext, wordMod);
+        return;
+      case 'ArrowRight':
+        e.preventDefault();
+        if (isMac && e.metaKey) this.lineEdge(1, ext);
+        else this.horizontal(1, ext, wordMod);
+        return;
+      case 'ArrowUp':
+        e.preventDefault();
+        if (isMac && e.metaKey) this.docEdge(-1, ext);
+        else this.vertical(-1, ext);
+        return;
+      case 'ArrowDown':
+        e.preventDefault();
+        if (isMac && e.metaKey) this.docEdge(1, ext);
+        else this.vertical(1, ext);
+        return;
+      case 'Home': e.preventDefault(); if (e.ctrlKey || e.metaKey) this.docEdge(-1, ext); else this.lineEdge(-1, ext); return;
+      case 'End': e.preventDefault(); if (e.ctrlKey || e.metaKey) this.docEdge(1, ext); else this.lineEdge(1, ext); return;
+      case 'PageUp': e.preventDefault(); this.pageMove(-1, ext); return;
+      case 'PageDown': e.preventDefault(); this.pageMove(1, ext); return;
+      case 'Backspace': e.preventDefault(); this.backspace(wordMod); return;
+      case 'Delete': e.preventDefault(); this.deleteForward(wordMod); return;
+      case 'Enter':
+        e.preventDefault();
+        if (e.shiftKey) this.insertInline('\n', { merge: null });
+        else this.splitParagraph();
+        return;
+      case 'Tab':
+        e.preventDefault();
+        if (!this.nextCell(e.shiftKey ? -1 : 1)) this.insertInline('\t', { merge: null });
+        return;
+      case 'Escape':
+        if (!M.collapsed(this.sel)) { e.preventDefault(); this.setSel(this.sel.focus); }
+        return;
+      default:
+        break;
+    }
+  }
+
+  onBeforeInput(e) {
+    if (this.composing || e.isComposing) return;
+    switch (e.inputType) {
+      case 'insertText':
+      case 'insertReplacementText': {
+        e.preventDefault();
+        const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+        if (text) this.insertInline(text);
+        break;
+      }
+      case 'insertLineBreak': e.preventDefault(); this.insertInline('\n', { merge: null }); break;
+      case 'insertParagraph': e.preventDefault(); this.splitParagraph(); break;
+      case 'deleteContentBackward': e.preventDefault(); this.backspace(); break;
+      case 'deleteContentForward': e.preventDefault(); this.deleteForward(); break;
+      case 'insertFromPaste': case 'insertFromDrop': case 'deleteByCut': break;
+      default: e.preventDefault(); break;
+    }
+  }
+
+  compositionStart() {
+    this.composing = true;
+    if (!M.collapsed(this.sel)) {
+      const r = this.withoutSelection();
+      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+    }
+    this.compBase = { doc: this.doc, sel: this.sel };
+    this.comp = null;
+  }
+
+  compositionUpdate(text) {
+    if (!this.compBase) this.compositionStart();
+    const base = this.compBase;
+    const pos = this.strip(base.sel.focus);
+    if (text) {
+      const p = M.paraAt(base.doc, pos);
+      const cs = M.shapeAt(p, pos.off);
+      const r = M.insertChunks(base.doc, pos, [[{ t: text, cs }]]);
+      this.doc = r.doc;
+      this.sel = { anchor: r.pos, focus: r.pos };
+      this.comp = { pos, len: text.length };
+    } else {
+      this.doc = base.doc;
+      this.sel = base.sel;
+      this.comp = null;
+    }
+    this.update();
+  }
+
+  compositionEnd(text) {
+    this.composing = false;
+    const base = this.compBase;
+    this.compBase = null;
+    this.comp = null;
+    if (base) {
+      this.doc = base.doc;
+      this.sel = base.sel;
+    }
+    if (text) this.insertInline(text);
+    else this.update();
+    setTimeout(() => { if (!this.composing) this.input.value = ''; }, 0);
+  }
+
+  // --------------------------------------------------------------- status --
+
+  status() {
+    const f = this.sel.focus;
+    const box = caretRect(this.layout, f);
+    const p = this.para(f);
+    const cs = this.env.cs(M.shapeAt(p, f.off));
+    const lineNo = box ? (indexLines(this.layout).byPara.get(`${f.list}#${f.para}`) || []).indexOf(box.rec) + 1 : 0;
+    return {
+      page: box ? box.pageIndex + 1 : 1,
+      pages: this.layout.pages.length,
+      section: (M.indexOf(this.doc).lists.get(f.list)?.sec ?? 0) + 1,
+      para: f.para + 1,
+      line: lineNo,
+      col: f.off + 1,
+      face: cs.faces[0],
+      size: cs.size / 100,
+      zone: box?.rec.zone || 'body',
+    };
+  }
+}
