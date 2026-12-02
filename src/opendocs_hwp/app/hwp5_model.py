@@ -29,6 +29,8 @@ from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
 from . import equations as EQ
 from . import styles
+from . import tabdefs
+from . import docinfo
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
@@ -467,6 +469,7 @@ class Hwp5Adapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
@@ -495,6 +498,9 @@ class Hwp5Adapter:
             "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
             "styles": info.styles(), "sections": [],
         }
+        model["tabDefs"] = tabdefs.hwp5_export(self.file.docinfo, R.TAG_TAB_DEF)
+        self.meta_base = docinfo.hwp5_export(self.file)
+        model["meta"] = dict(self.meta_base)
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
@@ -913,6 +919,8 @@ class Hwp5Adapter:
         reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_border_fills(model)
+        self._add_tabs(model)
+        docinfo.hwp5_apply(self.file, model.get("meta"), self.meta_base)
         self._add_shapes(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
@@ -1075,6 +1083,20 @@ class Hwp5Adapter:
             counts[kind] = count + len(added)
         self._ref_ids = {k: set(range(1, n + 1)) for k, n in counts.items()}
 
+    def _add_tabs(self, model: dict) -> None:
+        recs = self.file.docinfo
+        count = sum(1 for r in recs if r.tag == R.TAG_TAB_DEF)
+        tabdefs.check_refs(model, count)
+        added = tabdefs.check_new(model, count)
+        for t in added:
+            last = max((i for i, r in enumerate(recs) if r.tag == R.TAG_TAB_DEF), default=None)
+            if last is None:
+                raise EditError("this document has no tab definitions to add to")
+            recs.insert(last + 1, R.Record(R.TAG_TAB_DEF, recs[last].level, tabdefs.hwp5_bytes(t)))
+            self._bump_mapping(10)
+        if added:
+            self.file.mark_dirty("DocInfo")
+
     def _add_shapes(self, model: dict) -> None:
         recs = self.file.docinfo
         changed = False
@@ -1184,6 +1206,8 @@ class Hwp5Adapter:
             struct.pack_into("<H", d, 30, h["id"] if kind in (2, 3) else 0)
             if len(d) >= 58:
                 struct.pack_into("<I", d, 54, h["level"])
+        if "tabDef" in changes:
+            struct.pack_into("<H", d, 28, changes["tabDef"])
         if "borderFill" in changes:
             struct.pack_into("<H", d, 32, changes["borderFill"])
         if "borderOffset" in changes:

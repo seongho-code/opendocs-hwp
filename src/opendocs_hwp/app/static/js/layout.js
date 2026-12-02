@@ -249,6 +249,34 @@ function atomsOf(p, env, width) {
   return atoms;
 }
 
+// Width of the tab atom `j` that starts `abs` from the paragraph's left margin. A tab definition of the
+// paragraph (env.doc.tabDefs[ps.tabDef]) wins over the default stops every `sec`: the next item to the right
+// of `abs` (LEFT: up to it; RIGHT/CENTER/DECIMAL: the text up to the next tab is placed before/around it).
+// The leader of that item is kept on the atom for the renderer. [추정] positions count from the left margin.
+function tabWidth(atoms, j, abs, ps, env, sec) {
+  const a = atoms[j];
+  a.leader = null;
+  const items = env.doc.tabDefs?.[ps.tabDef]?.items;
+  const item = items && items.find(t => t.pos > abs + 1);
+  if (item) {
+    let seg = 0;
+    if (item.type !== 'LEFT') {
+      for (let m = j + 1; m < atoms.length && atoms[m].type !== 'tab' && atoms[m].type !== 'br'; m++) {
+        if (item.type === 'DECIMAL' && atoms[m].ch === '.') break;
+        seg += atoms[m].w;
+      }
+    }
+    const w = item.pos - abs - (item.type === 'CENTER' ? seg / 2 : seg);
+    if (w >= 0) {
+      if (item.leader && item.leader !== 'NONE') a.leader = item.leader;
+      return w;
+    }
+  }
+  let w = (Math.floor(abs / sec) + 1) * sec - abs;
+  if (w < sec / 8) w += sec;
+  return w;
+}
+
 function canBreakBetween(a, b, ps) {
   if (!a || !b) return true;
   if (a.space || a.type === 'tab' || a.type === 'obj' || b.type === 'obj') return true;
@@ -350,9 +378,7 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
       const at = atoms[m];
       let w = at.w;
       if (at.type === 'tab') {
-        const abs = x0 + x - ps.left;
-        w = (Math.floor(abs / sec) + 1) * sec - abs;
-        if (w < sec / 8) w += sec;
+        w = tabWidth(atoms, m, x0 + x - ps.left, ps, env, sec);
       } else if (at.type === 'br') {
         w = 0;
         forced = true;
@@ -451,11 +477,7 @@ function layoutLines(p, width, env, prefix, obs = null) {
         break;
       }
       let w = a.w;
-      if (a.type === 'tab') {
-        const abs = x0 + x - ps.left;
-        w = (Math.floor(abs / sec) + 1) * sec - abs;
-        if (w < sec / 8) w += sec;
-      }
+      if (a.type === 'tab') w = tabWidth(atoms, j, x0 + x - ps.left, ps, env, sec);
       if (x + w > avail && j > i && !a.space && a.type !== 'hidden' && a.type !== 'anchor') {
         if (lastBreak > i) {
           j = lastBreak;

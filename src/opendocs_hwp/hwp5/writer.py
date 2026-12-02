@@ -355,18 +355,25 @@ class DocInfoWriter:
     @staticmethod
     def _tab_def(tp: ET.Element) -> bytes:
         attr = (1 if tp.get("autoTabLeft") == "1" else 0) | (2 if tp.get("autoTabRight") == "1" else 0)
-        items = list(tp.iter(HH + "tabItem"))
+        # 한글 puts each tab in both branches of an hp:switch: the HwpUnitChar case in HWPUNIT, the default with the
+        # doubled value, which is what the binary record holds. Take the default branch (or, without a switch, the
+        # items as they are, doubled).
+        default = next(iter(tp.iter(HP + "default")), None)
+        if default is not None:
+            raw = [(_int(it.get("pos")), it) for it in default.iter(HH + "tabItem")]
+        else:
+            raw = [(_int(it.get("pos")) * 2, it) for it in tp.iter(HH + "tabItem")]
         seen, unique = set(), []
-        for it in items:  # 한글 puts each tab in both branches of an hp:switch
-            key = (it.get("pos"), it.get("type"))
+        for pos, it in raw:
+            key = (pos, it.get("type"))
             if key not in seen:
                 seen.add(key)
-                unique.append(it)
+                unique.append((pos, it))
         data = struct.pack("<Ii", attr, len(unique))
         kinds = {"LEFT": 0, "RIGHT": 1, "CENTER": 2, "DECIMAL": 3}
-        for it in unique:
+        for pos, it in unique:
             leader = it.get("leader", "NONE")
-            data += struct.pack("<iBBH", _int(it.get("pos")), kinds.get(it.get("type", "LEFT"), 0),
+            data += struct.pack("<iBBH", pos, kinds.get(it.get("type", "LEFT"), 0),
                                 BORDER_TYPES.index(leader) if leader in BORDER_TYPES else 0, 0)
         return data
 

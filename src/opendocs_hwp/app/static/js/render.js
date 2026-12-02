@@ -136,6 +136,22 @@ function renderCharBorders(boxes, ox, baseline, env, ctx) {
   return s;
 }
 
+// The leader of a tab (한글's 채움 모양): dots, dashes or a line from the tab's start to its end.
+const LEADER_DASH = { DOT: [0.01, 0.3], DASH: [0.35, 0.2], LONG_DASH: [0.7, 0.3], DASH_DOT: [0.5, 0.2, 0.01, 0.2],
+  DASH_DOT_DOT: [0.5, 0.2, 0.01, 0.2, 0.01, 0.2], CIRCLE: [0.01, 0.3], SOLID: null };
+function renderLeader(b, ox, baseline, env) {
+  const shape = env.cs(b.cs);
+  const size = shape.size;
+  const pat = LEADER_DASH[b.leader];
+  if (pat === undefined) return '';
+  const x1 = ox + b.x + size * 0.1;
+  const x2 = ox + b.x + b.w - size * 0.1;
+  if (x2 <= x1) return '';
+  const y = baseline - size * 0.08;
+  const dash = pat ? ` stroke-dasharray="${pat.map(v => r1(v * size)).join(' ')}" stroke-linecap="round"` : '';
+  return `<line x1="${r1(x1)}" y1="${r1(y)}" x2="${r1(x2)}" y2="${r1(y)}" stroke="${shape.color || '#000'}" stroke-width="${r1(Math.max(size * 0.07, 12))}"${dash}/>`;
+}
+
 function renderLine(e, env, page, ctx) {
   const { line, x: ox, y: top } = e;
   const baseline = top + line.ascent;
@@ -155,6 +171,11 @@ function renderLine(e, env, page, ctx) {
       if (b.page) label = formatNumber(page?.number || 1, b.item.format);
       const y = b.sup ? baseline - shape.size * 0.35 : baseline;
       s += `<text x="${r1(ox + b.x)}" y="${r1(y)}" style="${fontStyle(shape, 1, b.size)}" ${textFill(shape, 1, b.size)}>${esc(label)}</text>`;
+      k += 1;
+      continue;
+    }
+    if (b.type === 'tab' && b.leader && b.w > 0) {
+      s += renderLeader(b, ox, baseline, env);
       k += 1;
       continue;
     }

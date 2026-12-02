@@ -236,7 +236,7 @@ UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
 CHAR_EDITABLE = ("faces", "size", "bold", "italic", "underline", "underlineColor", "strike", "strikeColor",
                  "color", "shade", "sup", "sub", "ratio", "spacing", "borderFill")
 PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue", "heading",
-                 "borderFill", "borderOffset", "borderConnect")
+                 "borderFill", "borderOffset", "borderConnect", "tabDef")
 
 
 def _is_color(value: Any) -> bool:
@@ -281,6 +281,7 @@ _PARA_CHECKS = {
     "borderFill": lambda v: _int_in(v, 0, 65535),
     "borderOffset": lambda v: isinstance(v, list) and len(v) == 4 and all(_int_in(x, 0, 20000) for x in v),
     "borderConnect": lambda v: isinstance(v, bool),
+    "tabDef": lambda v: _int_in(v, 0, 65535),  # must exist: see tabdefs.check_refs
 }
 
 

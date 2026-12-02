@@ -13,6 +13,12 @@ API (JSON):
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
     GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes (also uploaded ones, by their id)
     POST /api/fs          {"path"?}                   → directory listing (folders, .hwp, .hwpx)
+    GET  /api/recent                                  → recently opened/saved files that still exist
+    POST /api/recent/clear                            → forget them
+    POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
+    GET  /api/doc/<id>/autosave                       → {"exists", "usable", "savedAt", ...}
+    GET  /api/doc/<id>/autosave/payload               → the stored payload (when usable)
+    POST /api/doc/<id>/autosave/clear                 → delete the stored copy
 
 A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 """
@@ -39,6 +45,7 @@ from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
 from ..hwpx.validate import validate_hwpx
+from .autosave import MAX_PAYLOAD, Store
 from .common import EditError
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
@@ -63,6 +70,7 @@ class OpenDocument:
         self.name = name
         self.save_format = save_format  # format written to ``path``
         self.lock = threading.Lock()
+        self.saves = 0  # successful saves in this session (an autosave copy is only recoverable after a restart if 0)
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
@@ -90,6 +98,8 @@ def _format_for(path: Path) -> str:
 class Session:
     def __init__(self) -> None:
         self.token = secrets.token_hex(16)
+        self.sid = secrets.token_hex(8)
+        self.store = Store()
         self.docs: dict[str, OpenDocument] = {}
         self._lock = threading.Lock()
         self._counter = 0
@@ -118,7 +128,17 @@ class Session:
             adapter = load(target.read_bytes())
         except (HwpError, ValueError, KeyError) as exc:
             raise ApiError(f"cannot open {target.name}: {exc}") from None
+        self._remember(target)
         return self._add(adapter, target.resolve(), target.name, adapter.format)
+
+    def _remember(self, target: Path) -> None:
+        try:
+            self.store.remember(target)
+        except OSError:
+            pass  # the recent list is a convenience
+
+    def autosave_key(self, doc: OpenDocument) -> str:
+        return self.store.key(doc.path, self.sid, doc.id)
 
     def new(self) -> OpenDocument:
         adapter = HwpxAdapter(HwpxFile.open(HwpxDocument().to_bytes()))
@@ -156,7 +176,12 @@ class Session:
             created = dict(doc.adapter.created)
             style_map = {str(k): v for k, v in getattr(doc.adapter, "style_map", {}).items()}
             doc.adapter.export()  # new baseline: the next save writes only what changes from here
+            old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
+            doc.saves += 1
+            self.store.clear(old_key)
+            self.store.clear(self.autosave_key(doc))
+            self._remember(target)
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
 
 
@@ -287,7 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse(HTTPStatus.BAD_REQUEST, "bad Content-Length")
             return
         is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/bin")
-        if length > (MAX_IMAGE_BYTES if is_upload else MAX_BODY):
+        is_autosave = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/autosave")
+        if length > (MAX_IMAGE_BYTES if is_upload else MAX_PAYLOAD if is_autosave else MAX_BODY):
             self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
             return
         self._raw = self.rfile.read(length) if length else b""
@@ -332,6 +358,11 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "POST" and parts == ["fs"]:
             body = self._body()
             self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None))
+        elif method == "GET" and parts == ["recent"]:
+            self._json(session.store.recent())
+        elif method == "POST" and parts == ["recent", "clear"]:
+            session.store.forget_recent()
+            self._json({"ok": True})
         elif method == "GET" and parts == ["docs"]:
             self._json([d.info() for d in session.docs.values()])
         elif len(parts) >= 2 and parts[0] == "doc":
@@ -345,6 +376,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("model is required")
                 path = body.get("path")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+            elif len(rest) >= 1 and rest[0] == "autosave":
+                self._autosave(session, doc, method, rest[1:])
             elif method == "POST" and rest == ["bin"]:
                 with doc.lock:
                     try:
@@ -361,6 +394,41 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, data, kind)
             else:
                 raise ApiError("not found", HTTPStatus.NOT_FOUND)
+        else:
+            raise ApiError("not found", HTTPStatus.NOT_FOUND)
+
+
+    def _autosave(self, session: Session, doc: OpenDocument, method: str, rest: list[str]) -> None:
+        store = session.store
+        key = session.autosave_key(doc)
+        if method == "POST" and not rest:
+            payload = self._body().get("payload")
+            if not isinstance(payload, dict):
+                raise ApiError("payload is required")
+            try:
+                with doc.lock:
+                    result = store.write(key, name=doc.name, path=doc.path, session=session.sid, saves=doc.saves,
+                                         payload=payload)
+            except (OSError, ValueError) as exc:
+                raise ApiError(f"cannot write the autosave copy: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR) from None
+            self._json(result)
+        elif method == "POST" and rest == ["clear"]:
+            self._json({"cleared": store.clear(key)})
+        elif method == "GET" and rest in ([], ["payload"]):
+            record = store.read(key)
+            if record is None:
+                if rest:
+                    raise ApiError("no autosave copy", HTTPStatus.NOT_FOUND)
+                self._json({"exists": False})
+                return
+            ok, why = store.usable(record, session=session.sid, path=doc.path, saves=doc.saves)
+            if rest:
+                if not ok:
+                    raise ApiError(why or "the autosave copy cannot be used", HTTPStatus.CONFLICT)
+                self._json({"payload": record["payload"]})
+            else:
+                self._json({"exists": True, "usable": ok, "reason": why, "savedAt": record.get("savedAt"),
+                            "name": record.get("name"), "sameSession": record.get("session") == session.sid})
         else:
             raise ApiError("not found", HTTPStatus.NOT_FOUND)
 

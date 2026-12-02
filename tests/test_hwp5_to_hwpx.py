@@ -146,6 +146,10 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
     for k, fill in a.get("borderFills", {}).items():
         if str(fill.get("image", {}).get("src", "")).startswith("missing:") and "image" not in b["borderFills"].get(k, {}):
             fill.pop("image")
+    # - the converter stamps created/modified dates when the HWP file has no summary information
+    for k in ("created", "modified", "lastAuthor"):
+        if not a.get("meta", {}).get(k) and "meta" in b:
+            b["meta"][k] = ""
     issues: list[str] = []
     _drop_where(a, b, "", issues)
     return issues

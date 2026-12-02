@@ -31,6 +31,8 @@ from . import marks
 from . import sections as secs
 from . import columns as COLS
 from . import styles
+from . import tabdefs
+from . import docinfo
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -198,6 +200,7 @@ class HwpxAdapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
@@ -359,6 +362,10 @@ class HwpxAdapter:
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "sections": []}
+        model["tabDefs"] = tabdefs.hwpx_export(self._ref("tabProperties"))
+        self.meta_base = docinfo.hwpx_export(self.file)
+        if self.meta_base is not None:
+            model["meta"] = dict(self.meta_base)
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
         for key, section in zip(keys, sections):
@@ -748,6 +755,10 @@ class HwpxAdapter:
         reflow = COLS.first_changed(model, self.cols_base)
         self._add_definitions(model)
         self._add_border_fills(model)
+        tab_count = len(self._ref("tabProperties"))
+        tabdefs.check_refs(model, tab_count)
+        tabdefs.hwpx_add(self.file._header(), tabdefs.check_new(model, tab_count))
+        docinfo.hwpx_apply(self.file, model.get("meta"), self.meta_base)
         self._add_shapes(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
@@ -1017,6 +1028,8 @@ class HwpxAdapter:
                     border.set(attr, str(v))
             if "borderConnect" in changes:
                 border.set("connect", "1" if changes["borderConnect"] else "0")
+        if "tabDef" in changes:
+            el.set("tabPrIDRef", str(changes["tabDef"]))
         names = {"left": "left", "right": "right", "indent": "intent", "before": "prev", "after": "next"}
         for margin in el.iter(HH + "margin"):
             factor = 1 if id(margin) in cases else 2

@@ -13,6 +13,14 @@ import { setupContextMenu } from './contextmenu.js';
 import { installStyles, setupStylesUi } from './styles.js';
 import { installBorders, openPageBorderDialog } from './borders.js';
 
+import { installView, setupViewUi } from './view.js';
+import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
+import { setupOutlineUi } from './outline.js';
+import { setupTocUi } from './toc.js';
+import { setupDocInfoUi } from './docinfo.js';
+
+installView(Editor);
+installAutosave(Editor);
 installPageSetup(Editor);
 installColumns(Editor);
 installStyles(Editor);
@@ -81,6 +89,7 @@ function refreshStatus() {
   $('#btn-redo').disabled = !editor.redoStack.length;
   refreshFormat(st);
   refreshTableBar();
+  outlineUi.refresh();
   furnitureUi.refresh();
   pageUi.refresh();
   columnsUi.refresh();
@@ -413,11 +422,17 @@ function show(payload) {
   setupFormatBar();
   history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
   refreshStatus();
+  viewUi.refit();
+  autosaveUi.reset();
   editor.focus();
+  return autosaveUi.check();
 }
 
 function confirmDiscard() {
-  return !editor.dirty || confirm('저장하지 않은 내용이 있습니다. 버릴까요?');
+  if (!editor.dirty) return true;
+  if (!confirm('저장하지 않은 내용이 있습니다. 버릴까요?')) return false;
+  autosaveUi.clear(); // the person chose to throw the changes away: no recovery copy of them either
+  return true;
 }
 
 async function newDoc() {
@@ -521,6 +536,8 @@ function openDialog(mode) {
   }
   const start = state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : dialogPath;
   browse(start);
+  if (mode === 'open') showRecent({ call, container: $('#fd-recent'), open: path => { dialog.close(); openPath(path); } });
+  else $('#fd-recent').hidden = true;
   dialog.showModal();
 }
 
@@ -555,17 +572,7 @@ $('#btn-saveas').addEventListener('click', saveAs);
 $('#btn-undo').addEventListener('click', () => { editor.undo(); editor.focus(); });
 $('#btn-redo').addEventListener('click', () => { editor.redo(); editor.focus(); });
 $('#btn-pagebreak').addEventListener('click', () => { editor.splitParagraph({ pageBreak: true }); editor.focus(); });
-$('#zoom').addEventListener('change', e => {
-  const v = e.target.value;
-  if (v === 'fit') {
-    const page = editor.layout.pages[0];
-    const avail = $('#workspace').clientWidth - 48;
-    editor.setZoom(Math.max(0.25, Math.min(4, avail / (page.width * 96 / 7200))));
-  } else {
-    editor.setZoom(Number(v) / 100);
-  }
-  editor.focus();
-});
+// (the zoom box and the view modes are set up in js/view.js)
 for (const b of document.querySelectorAll('.toolbar button')) b.addEventListener('mousedown', e => e.preventDefault());
 
 window.addEventListener('keydown', e => {
@@ -631,6 +638,12 @@ setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), i
 setupObjectUi(editor, { toast });
 setupEquationUi(editor);
 setupMarksUi({ editor, toast, $ });
+const outlineUi = setupOutlineUi({ editor, $ });
+setupTocUi({ editor, toast, $ });
+setupDocInfoUi({ editor, $, name: () => state.info?.name || '' });
+const viewUi = setupViewUi({ editor, $, toast });
+const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
+window.autosaveUi = autosaveUi;
 
 // ------------------------------------------------------------------ start --
 
