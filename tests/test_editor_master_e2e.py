@@ -6,6 +6,7 @@ Skipped when Chrome or Chromium is not installed (see test_editor_e2e.py).
 
 from __future__ import annotations
 
+import json
 import threading
 import zipfile
 
@@ -17,7 +18,7 @@ from opendocs_hwp.app.server import EditorServer
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.validate import validate_hwpx
 from test_editor_e2e import Page
-from test_editor_master import hwp_master_lists
+from test_editor_master import check, hwp_master_lists
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
@@ -175,4 +176,100 @@ def test_master_hwp_offers_only_the_three_types_and_saves(server, chrome, tmp_pa
     page.save()
     assert validate_hwp(path.read_bytes()) == []
     assert hwp_master_lists(path) == 1
+    assert page.errors() == []
+
+
+# -- 각주/미주 모양 -----------------------------------------------------------------------------
+
+
+def end_of(chrome, para):
+    return chrome.js(f"""import('/js/model.js').then(M => ({{ list: 's0', para: {para},
+      off: M.paraLen(editor.doc.sections[0].paragraphs[{para}]) }}))""")
+
+
+def note_at_end(chrome, para, text, kind="footnote"):
+    pos = end_of(chrome, para)
+    chrome.js(f"editor.setSel({json.dumps(pos)})")
+    assert chrome.js(f"editor.insertNote('{kind}')")
+    chrome.type(text)
+
+
+def labels(chrome):
+    return chrome.js("[...editor.env.labels.values()]")
+
+
+def numbers(chrome):
+    return [x for x in labels(chrome) if x.isnumeric()]
+
+
+def rule_of(chrome, i=0):
+    return chrome.js(f"""import('/js/layout.js').then(L => {{
+      const r = L.flatten(editor.layout.pages[{i}], editor.env).find(e => e.k === 'rule'); return r ? [r.w, r.line] : null; }})""")
+
+
+def test_note_shape_dialog_follows_in_layout_and_saves_hwpx(server, chrome, tmp_path):
+    path = two_pages(tmp_path / "n.hwpx")
+    page = Page(chrome, server, path)
+    note_at_end(chrome, 0, "첫 주석")
+    assert labels(chrome)[:1] == ["1"] and "1)" in labels(chrome)  # the default: 1, and 1) inside the note
+    h0 = chrome.js("editor.layout.pages[0].notesH")
+    base = rule_of(chrome)
+    assert base[1] is not None  # the section has a shape: its line is drawn by it
+
+    chrome.js("registry.run('page.noteShape')")
+    chrome.wait("document.getElementById('noteshape-dialog') !== null")
+    chrome.js("""(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; };
+      set('fn-format', 'ROMAN_CAPITAL'); set('fn-prefix', '['); set('fn-suffix', ']');
+      document.getElementById('fn-sup').checked = true;
+      set('fn-lineType', 'DASH'); set('fn-lineColor', '#ff0000'); set('fn-lineMode', 'custom'); set('fn-lineMm', '30');
+      set('fn-above', '12'); document.getElementById('noteshape-dialog-ok').click(); })()""")
+    chrome.wait("!document.getElementById('noteshape-dialog')")
+    assert labels(chrome)[:1] == ["I"] and "[I]" in labels(chrome)
+    w, line = rule_of(chrome)
+    assert line["type"] == "DASH" and line["color"] == "#ff0000"
+    assert abs(w - 30 * 7200 / 25.4) < 2
+    assert chrome.js("editor.layout.pages[0].notesH") > h0  # a wider space above the separator
+    assert chrome.js("editor.noteShapes(0).footnote.sup") is True
+
+    page.save()
+    assert validate_hwpx(path.read_bytes()) == []
+    got = check(path, False)["sections"][0]["noteShapes"]["footnote"]
+    assert got["format"] == "ROMAN_CAPITAL" and got["prefix"] == "[" and got["suffix"] == "]" and got["lineType"] == "DASH"
+    assert page.errors() == []
+
+
+def test_notes_numbered_per_page_and_endnotes_at_section_end(server, chrome, tmp_path):
+    path = two_pages(tmp_path / "p.hwpx")
+    page = Page(chrome, server, path)
+    force_second_page(chrome)
+    note_at_end(chrome, 0, "가")
+    note_at_end(chrome, 2, "나")
+    assert numbers(chrome) == ["1", "2"]
+    chrome.js("editor.setNoteShapes([0], { footnote: { ...editor.noteShapes(0).footnote, numbering: 'ON_PAGE' } })")
+    assert numbers(chrome) == ["1", "1"]  # each page starts over
+
+    # a second section: its endnotes stay at the end of the first section when the place says so
+    chrome.js("editor.setSel({ list: 's0', para: 1, off: 0 }); editor.breakSection()")
+    chrome.wait("editor.doc.sections.length === 2")
+    note_at_end(chrome, 0, "미주 글", kind="endnote")
+    zone_pages = """import('/js/layout.js').then(L => editor.layout.pages.map((p, i) => L.flatten(p, editor.env)
+      .some(e => e.k === 'line' && e.zone === 'endnote') ? i : -1).filter(i => i >= 0))"""
+    last = chrome.js("editor.layout.pages.length") - 1
+    assert chrome.js(zone_pages) == [last]
+    chrome.js("editor.setNoteShapes([0, 1], { endnote: { ...editor.noteShapes(0).endnote, place: 'END_OF_SECTION' } })")
+    got = chrome.js(zone_pages)
+    assert len(got) == 1 and got[0] <= chrome.js("editor.layout.pages.findIndex(p => p.si === 1)")
+    assert page.errors() == []
+
+
+def test_note_shape_saves_hwp(server, chrome, tmp_path):
+    path = two_pages(tmp_path / "n.hwp", hwp=True)
+    page = Page(chrome, server, path)
+    note_at_end(chrome, 0, "주석")
+    chrome.js("""editor.setNoteShapes([0], { footnote: { ...editor.noteShapes(0).footnote, format: 'HANGUL_SYLLABLE',
+      suffix: '.', start: 3, lineType: 'DOT' } })""")
+    assert labels(chrome)[:1] == ["다"]
+    page.save()
+    got = check(path, True)["sections"][0]["noteShapes"]["footnote"]
+    assert got["format"] == "HANGUL_SYLLABLE" and got["suffix"] == "." and got["start"] == 3 and got["lineType"] == "DOT"
     assert page.errors() == []

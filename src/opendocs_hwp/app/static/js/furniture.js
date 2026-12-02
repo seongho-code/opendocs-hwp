@@ -254,6 +254,14 @@ const methods = {
       number, format: mAuto?.format || 'DIGIT', prefix: mAuto?.prefix || '', suffix: mAuto ? mAuto.suffix || '' : ')',
       sup: !!mAuto?.sup,
     };
+    // the 각주/미주 모양 of the section decides the number's look (SYMBOL / USER_CHAR are laid out by the shape only)
+    const shape = doc.sections[M.indexOf(doc).lists.get(pos.list)?.sec ?? 0]?.noteShapes?.[kind];
+    if (shape) {
+      auto.format = ['SYMBOL', 'USER_CHAR'].includes(shape.format) ? 'DIGIT' : shape.format;
+      auto.prefix = shape.prefix || '';
+      auto.suffix = shape.suffix || '';
+      auto.sup = !!shape.sup;
+    }
     const item = {
       tmp, c: `~${tmp}`, cs: M.shapeAt(p, pos.off), kind, number,
       lists: [{ tmp: M.newTmp(), vAlign: 'TOP', paragraphs: [{

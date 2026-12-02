@@ -28,7 +28,7 @@ export const MENUS = [
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
   { label: '쪽', items: [
     'page.setup', 'page.border', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
-    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', '-',
+    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
     'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'file.recover'] },
   { label: '검토', items: [
@@ -69,7 +69,7 @@ export const RIBBON_TABS = [
       'insert.curve', 'insert.textart', 'insert.connect', { html: CONN_TYPE }] },
     { label: '넣기', items: ['insert.link', 'insert.bookmark', 'insert.click', 'insert.comment'] },
     { label: '문자', items: ['insert.charmap', 'insert.date'] },
-    { label: '주석', items: ['insert.footnote', 'insert.endnote'] },
+    { label: '주석', items: ['insert.footnote', 'insert.endnote', 'page.noteShape'] },
     { label: '차례', items: ['insert.toc', 'insert.tocrefresh'] },
   ] },
   { id: 'format', label: '서식', groups: [
@@ -81,7 +81,7 @@ export const RIBBON_TABS = [
     { label: '나누기', items: ['page.break', 'page.section', 'page.colbreak', 'page.colsplit'] },
     { label: '다단', items: ['page.columns'] },
     { label: '머리말/꼬리말', items: [{ html: APPLY }, 'page.header', 'page.footer', 'page.furnitureDel'] },
-    { label: '번호', items: ['page.number', 'page.newnum'] },
+    { label: '번호', items: ['page.number', 'page.newnum', 'page.noteShape'] },
     { label: '바탕쪽', items: ['page.master', 'page.masterParent'] },
   ] },
   { id: 'master', label: '바탕쪽', context: 'master', groups: [

@@ -397,7 +397,8 @@ export function renderPage(page, env, { binUrl }) {
         for (const x of e.xs) s += border(e.line, x, e.y0, x, e.y1);
         break;
       case 'rule':
-        s += `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
+        s += e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
+          : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
         break;
       default: break;
     }

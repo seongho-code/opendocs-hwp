@@ -14,6 +14,7 @@ import { gotoPageIndex } from './outline.js';
 import { formatShortcut } from './commands.js';
 import * as M from './model.js';
 import { defineMasterCommands } from './masterpage.js';
+import { defineNoteCommands } from './noteshape.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -23,6 +24,7 @@ const heading = ctx => ctx.st?.paraShape?.heading || { type: 'NONE', level: 0 };
 export function defineBuiltins(registry, app) {
   const { toast } = app;
   defineMasterCommands(registry, app);
+  defineNoteCommands(registry, app);
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;
