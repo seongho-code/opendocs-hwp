@@ -140,10 +140,15 @@ def test_uncompressed_documents_are_read_and_saved_uncompressed():
     assert not again.header.compressed and again.paragraphs[0].text == "안녕하세요 World"
 
 
-@pytest.mark.parametrize("flag", [R.FLAG_ENCRYPTED, R.FLAG_DISTRIBUTION, R.FLAG_DRM])
+@pytest.mark.parametrize("flag", [R.FLAG_ENCRYPTED, R.FLAG_DRM])
 def test_protected_documents_are_refused(flag):
     with pytest.raises(R.HwpError, match="not supported"):
         HwpFile.open(B.build(flags=flag))
+
+
+def test_distribution_flag_without_viewtext_is_refused():
+    with pytest.raises(R.HwpError, match="ViewText"):
+        HwpFile.open(B.build(flags=R.FLAG_DISTRIBUTION))
 
 
 def test_save_without_changes_keeps_every_stream():

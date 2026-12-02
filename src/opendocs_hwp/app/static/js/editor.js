@@ -1036,6 +1036,7 @@ export class Editor {
   }
 
   onCopy(e, cut = false) {
+    if (this.readOnly && (cut || this.noCopy)) { e.preventDefault(); return; }
     if (M.collapsed(this.sel)) return;
     e.preventDefault();
     const frag = this.selectedFragment();
@@ -1049,6 +1050,7 @@ export class Editor {
 
   onPaste(e) {
     e.preventDefault();
+    if (this.readOnly) return;
     this.expandUntouched();
     const image = [...(e.clipboardData.files || [])].find(f => f.type.startsWith('image/'));
     if (image && !e.clipboardData.getData(MIME) && !e.clipboardData.getData('text/plain') && this.onPasteImage) {
@@ -1133,7 +1135,21 @@ export class Editor {
     if (pos) this.extendTo(pos);
   }
 
+  // Read-only documents (배포용 문서): navigation, selection, find and save requests pass; everything else is blocked.
+  readOnlyKey(e) {
+    const k = e.key;
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (/^(Arrow|Page|Home$|End$|Shift$|Control$|Meta$|Alt$|Escape$|F\d)/.test(k)) return false;
+    if (mod && ['a', 'c', 'f', 's', 'p', 'g', 'h'].includes(k.toLowerCase())) {
+      if (k.toLowerCase() === 'c' && this.noCopy) e.preventDefault();
+      return false;
+    }
+    e.preventDefault();
+    return true;
+  }
+
   onKeyDown(e) {
+    if (this.readOnly && this.readOnlyKey(e)) return;
     if (this.trackKey?.(e)) return;
     if (this.marksKey(e)) return;
     if (this.furnitureKey(e)) return;
@@ -1214,6 +1230,7 @@ export class Editor {
   }
 
   onBeforeInput(e) {
+    if (this.readOnly) { e.preventDefault(); return; }
     if (this.composing || e.isComposing) return;
     switch (e.inputType) {
       case 'insertText':

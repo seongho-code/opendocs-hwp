@@ -307,9 +307,11 @@ def test_summary_information_of_hancom_files_round_trips_and_keeps_unknown_prope
         if docinfo.SUMMARY not in cfb:
             continue
         try:
-            HwpFile.open(sample.read_bytes())
+            opened = HwpFile.open(sample.read_bytes())
         except Exception:
-            continue  # distribution documents cannot be opened
+            continue
+        if opened.distribution is not None:
+            continue  # 배포용 문서 open read-only: they are never saved
         data = cfb.read(docinfo.SUMMARY)
         ps = docinfo.PropertySet.parse(data)
         assert ps.to_bytes() == data, sample.name

@@ -202,3 +202,29 @@ HWP 5.0
   본문 표시는 확장 컨트롤(8 WCHAR): 코드 5 = 시작, 6 = 끝, 정보 12바이트 = u32 변경 id, u32 표시 id, u32 플래그(bit0 paraend, bit1 삭제).
 - 위 내용은 한글에서 열어 확인하지 못했습니다. 한글이 거절하면 `hwpx_to_hwp(track_changes="final"|"original")`로 변경 내용을 풀어 쓸 수 있습니다.
 - 읽기: `Paragraph.text`는 삭제된 글을 뺀 최종본 글이고 `text_with_deleted`는 포함합니다.
+
+## 배포용 문서 (distribution document)
+
+읽기: `HwpFile.open()`이 열고, `HwpFile.distribution`(`DistributionInfo`)에 제한 정보가 들어 있습니다. 구현은 `hwp5/distribution.py`, `hwp5/aes.py`(순수 Python AES-128/ECB, FIPS-197 시험 벡터로 검증).
+
+- [스펙] FileHeader 속성 bit 2 = 배포용 문서. 본문은 `BodyText/SectionN`(자리 채움 내용)이 아니라 `ViewText/SectionN`에 있고, 각 스트림 맨 앞에
+  `HWPTAG_DISTRIBUTE_DOC_DATA`(tag 28, 256바이트) 레코드가 있다고만 적혀 있습니다(4.2.13). 키 만드는 방법은 공개 스펙에 없습니다.
+- [관찰] hwplib/rhwp 같은 공개 구현과 한글이 저장한 샘플(distribution.hwp)로 확인한 방법:
+  1. 레코드 첫 4바이트 = seed(LE). 나머지 252바이트는 MSVC `rand()`(seed·214013+2531011, `>>16 & 0x7fff`)로 만든 바이트열과 XOR합니다.
+     키 바이트 = `rand() & 0xFF`를 `(rand() & 0xF) + 1`바이트마다 새로 뽑습니다. seed 4바이트도 키 바이트열은 소비합니다.
+  2. `offset = 4 + (seed & 0xF)`. AES 키 = 풀린 데이터의 `offset`부터 16바이트(그 뒤 80바이트는 UTF-16 16진 문자열). SHA-1은 쓰지 않습니다.
+  3. 레코드 뒤 나머지를 AES-128/ECB로 풀면 BodyText와 같은 내용(압축 플래그가 있으면 raw deflate)이고 PKCS#5 채움이 붙습니다.
+- [추정] 제한 플래그: 풀린 레코드의 `offset + 80`에 있는 WORD. 샘플은 0x8001이고, 0이면 제한 없음. 어느 비트가 복사/인쇄인지는 공개 자료에 없어서
+  라이브러리는 "비트가 하나라도 있으면 제한"으로만 다룹니다(`copy_allowed`, `print_allowed`, `convert_allowed`는 모두 `not restricted`).
+- 구현 방식: 열 때 ViewText를 풀어 메모리 안의 CFB에서 `BodyText/SectionN`으로 옮기고 ViewText와 FileHeader의 배포용 비트를 지웁니다.
+  그래서 `.text`, 표, HWPX 변환, 편집기 모델이 일반 문서와 똑같이 동작합니다.
+
+정책 (한글이 배포용 문서를 읽기 전용으로 보여 주고 복사·인쇄를 막는 뜻을 따릅니다)
+- 읽기(`.text`, 표시)는 항상 됩니다. 풀어서 보여 주는 것은 공개 스펙이 읽는 쪽에 기대하는 동작입니다.
+- `HwpFile.save()/to_bytes()`는 `HwpError`로 거절합니다. 제한 없는 일반 사본을 만들려면 `allow_restricted_save()`를 명시적으로 호출해야 합니다.
+- HWPX 변환(`to_hwpx`, `convert_ex`, CLI `convert`)은 제한 비트가 있으면 거절합니다. `allow_restricted=True` / `--allow-restricted`를 주면 됩니다.
+  제한 비트가 없는 배포용 문서는 그냥 변환됩니다.
+- 편집기: 읽기 전용으로 열고 안내 줄(배너)을 보여 줍니다. 입력·붙여넣기·잘라내기를 막고, 제한이 있으면 복사·인쇄도 막습니다.
+  원본에는 저장하지 않으며 '다른 이름으로 저장'은 제한 비트가 없을 때만 됩니다(제한이 있으면 저장·변환 모두 거절). 저장한 사본은 일반 문서입니다.
+- 한계: 암호 설정, DRM, 공인인증서 문서는 여전히 열지 않습니다. 배포용 문서를 새로 만드는 쪽(쓰기)은 없습니다.
+  `distribution.hwp`는 제한 비트가 있어 기본으로는 변환되지 않습니다.

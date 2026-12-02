@@ -6,6 +6,9 @@
                                                  fill 누름틀 fields and replace text
     opendocs-hwp convert IN.hwpx OUT.hwp         write an HWPX document as HWP 5.0
     opendocs-hwp convert IN.hwp OUT.hwpx         write an HWP 5.0 document as HWPX
+    opendocs-hwp convert OLD.hwp OUT.hwpx|.hwp   an HWP 3.0 file (found by its signature) as HWPX or HWP 5.0
+    opendocs-hwp convert IN.hwp OUT.hwpx --allow-restricted
+                                                 also convert a 배포용 문서 whose copy/print restrictions are set
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
 """
@@ -20,6 +23,7 @@ from .hwp5.cfb import SIGNATURE as CFB_SIGNATURE
 from .hwp5.document import HwpFile
 from .hwp5.records import HwpError
 from .hwp5.validate import validate_hwp
+from .hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from .hwp5.writer import hwpx_to_hwp
 from .hwpx.editor import HwpxFile
 from .hwpx.validate import Issue, validate_hwpx
@@ -30,7 +34,16 @@ def _is_hwp5(path: str) -> bool:
         return f.read(8) == CFB_SIGNATURE
 
 
+def _is_hwp3(path: str) -> bool:
+    with open(path, "rb") as f:
+        return is_hwp3(f.read(32))
+
+
 def _open(path: str) -> HwpFile | HwpxFile:
+    if _is_hwp3(path):
+        from .hwp3 import convert
+
+        return HwpxFile.open(convert(path))  # read-only view of the converted document
     return HwpFile.open(path) if _is_hwp5(path) else HwpxFile.open(path)
 
 
@@ -96,8 +109,29 @@ def _fill(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def _convert_hwp3(args: argparse.Namespace, suffix: str) -> int:
+    if suffix not in (".hwpx", ".hwp"):
+        print("an HWP 3.0 input needs an output name ending in .hwpx or .hwp", file=sys.stderr)
+        return 1
+    try:
+        data, warnings = hwp3_convert_ex(args.input)
+        for line in warnings:
+            print(f"warning: {line}", file=sys.stderr)
+        if suffix == ".hwp":
+            data = hwpx_to_hwp(data)
+    except ValueError as exc:  # Hwp3Error and HwpError are ValueErrors
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    Path(args.output).write_bytes(data)
+    errors = [i for i in (validate_hwp(data) if suffix == ".hwp" else validate_hwpx(data)) if i.severity == "error"]
+    print(f"wrote {args.output} (from HWP 3.0)" + (f" ({len(errors)} validation error(s))" if errors else ""))
+    return 1 if errors else 0
+
+
 def _convert(args: argparse.Namespace) -> int:
     suffix = Path(args.output).suffix.lower()
+    if _is_hwp3(args.input):
+        return _convert_hwp3(args, suffix)
     to_hwpx = _is_hwp5(args.input)
     if to_hwpx and suffix == ".hwp":
         print(f"{args.input} is already HWP 5.0", file=sys.stderr)
@@ -112,7 +146,7 @@ def _convert(args: argparse.Namespace) -> int:
         if to_hwpx:
             from .hwp5.to_hwpx import convert_ex
 
-            data, warnings = convert_ex(args.input)
+            data, warnings = convert_ex(args.input, allow_restricted=args.allow_restricted)
             for line in warnings:
                 print(f"warning: {line}", file=sys.stderr)
         else:
@@ -163,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     convert = sub.add_parser("convert", help="convert between HWPX and HWP 5.0 (by the input kind: .hwpx -> .hwp, .hwp -> .hwpx)")
     convert.add_argument("input")
     convert.add_argument("output")
+    convert.add_argument("--allow-restricted", action="store_true",
+                         help="convert a 배포용 문서 even though its copy/print restrictions are set (see docs/hwp5-notes.md)")
     convert.set_defaults(run=_convert)
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")

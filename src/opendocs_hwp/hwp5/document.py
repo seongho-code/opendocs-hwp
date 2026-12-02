@@ -33,6 +33,7 @@ from typing import BinaryIO
 from . import records as R
 from . import track as TRACK
 from .cfb import CompoundFile
+from .distribution import DistributionInfo, decrypt_stream
 
 #: Control characters that occupy a single WCHAR (table 6); all other codes
 #: below 32 are inline/extended controls of 8 WCHARs.
@@ -883,12 +884,46 @@ class HwpFile:
     def __init__(self, cfb: CompoundFile) -> None:
         self.cfb = cfb
         self.header = R.FileHeader.parse(cfb.read("FileHeader"))
-        protected = R.FLAG_ENCRYPTED | R.FLAG_DISTRIBUTION | R.FLAG_DRM | R.FLAG_CERT_ENCRYPTED | R.FLAG_CERT_DRM
+        protected = R.FLAG_ENCRYPTED | R.FLAG_DRM | R.FLAG_CERT_ENCRYPTED | R.FLAG_CERT_DRM
         if self.header.flags & protected:
-            raise R.HwpError("password-protected, distribution (배포용) and DRM documents are not supported")
+            raise R.HwpError("password-protected and DRM documents are not supported")
+        #: Set for 배포용 문서: copy/print restriction info (see :mod:`.distribution`). The ViewText sections are
+        #: decrypted into BodyText in memory, so everything else reads the document like any other.
+        self.distribution: DistributionInfo | None = None
+        self._allow_restricted_save = False
+        if self.header.flags & R.FLAG_DISTRIBUTION:
+            self._unlock_distribution()
         self._records: dict[str, list[R.Record]] = {}
         self._dirty: set[str] = set()
         self._text_changed = False
+
+    def _unlock_distribution(self) -> None:
+        info = None
+        for name in [n for n in self.cfb.streams() if n.startswith("ViewText/Section")]:
+            info, plain = decrypt_stream(self.cfb.read(name))
+            self.cfb.write("BodyText/" + name.split("/", 1)[1], plain)
+        if info is None:
+            raise R.HwpError("distribution document without ViewText sections")
+        for name in [n for n in self.cfb.streams() if n.startswith("ViewText/")]:
+            self.cfb.delete(name)
+        if "ViewText" in self.cfb:
+            self.cfb.delete("ViewText")
+        self.distribution = info
+        # The in-memory file now looks like an ordinary one; the header must agree with it.
+        self.header.flags &= ~R.FLAG_DISTRIBUTION
+        self.cfb.write("FileHeader", self.header.to_bytes())
+
+    def check_convertible(self) -> None:
+        """Raise :class:`HwpError` for a restricted 배포용 문서 unless :meth:`allow_restricted_save` was called."""
+        if self.distribution is not None and self.distribution.restricted and not self._allow_restricted_save:
+            raise R.HwpError(
+                "this 배포용 문서 has copy/print restrictions (distribution document); converting it is refused "
+                "unless explicitly allowed (HwpFile.allow_restricted_save(), CLI --allow-restricted)"
+            )
+
+    def allow_restricted_save(self) -> None:
+        """Explicitly allow :meth:`save` of a 배포용 문서 (as an ordinary, unrestricted document)."""
+        self._allow_restricted_save = True
 
     @classmethod
     def open(cls, source: str | PathLike | bytes | BinaryIO) -> "HwpFile":
@@ -979,6 +1014,11 @@ class HwpFile:
     # -- saving --
 
     def to_bytes(self) -> bytes:
+        if self.distribution is not None and not self._allow_restricted_save:
+            raise R.HwpError(
+                "this is a 배포용 문서 (distribution document); saving it would drop its restrictions. "
+                "Call allow_restricted_save() to write an ordinary copy"
+            )
         for stream in sorted(self._dirty):
             data = R.serialize_records(self._records[stream])
             self.cfb.write(stream, R.compress(data) if self.header.compressed else data)
