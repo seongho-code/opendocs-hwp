@@ -76,6 +76,7 @@ class ExtraPart:
     media_type: str
     data: bytes
     spine: bool = False
+    listed: bool = True  # False: written to the package but not listed in the manifest (한글 does not list charts)
 
 
 # Already-compressed formats are stored as-is.
@@ -234,7 +235,8 @@ def content_hpf(
                          "isEmbeded": 1 if item.embedded else 0}
         )
     for part in extra_parts:
-        manifest.sub("opf:item", {"id": part.item_id, "href": part.href, "media-type": part.media_type})
+        if part.listed:
+            manifest.sub("opf:item", {"id": part.item_id, "href": part.href, "media-type": part.media_type})
 
     spine = root.sub("opf:spine")
     spine.sub("opf:itemref", {"idref": "header", "linear": "yes"})

@@ -43,7 +43,7 @@ hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모�
 
 ## 한계
 
-- 차트(OOXMLChartContents)는 `hp:chart`가 아니라 OLE 개체로 옮깁니다 [추정: 한글에서 확인하지 않음].
+- 차트: 저장소에 `OOXMLChartContents`가 있으면 `hp:switch > hp:case(ooxmlchart 이름공간) > hp:chart(chartIDRef="Chart/chartN.xml")`와 같은 내용의 부품 `Chart/chartN.xml`로 옮기고, `hp:default`에 옛 방식 `hp:ole`을 남깁니다 [관찰: 한글 2024가 저장한 형태, hwpx-docs 프로젝트의 CH01~CH14 노트]. 부품은 `content.hpf`에 올리지 않습니다(한글도 올리지 않음). 옛 `Contents` 스트림만 있는 차트(한글 Neo의 VtChart)는 읽을 수 있는 OOXML이 없어 그냥 OLE 개체로 둡니다 [관찰: basic_차트.hwp].
 - 그림자 종류가 0이 아닌 도형은 값을 확인한 샘플이 없어 `HwpError`입니다.
 - 금칙 문자 표, 변경 추적, 호환 레이아웃 플래그는 옮기지 않고 경고합니다(샘플에는 모두 0이거나 기본값).
 - 파일 밖에 연결된 그림(링크 BinData)을 쓰는 그림 컨트롤은 `HwpError`, 채우기에 쓰였으면 버리고 경고.

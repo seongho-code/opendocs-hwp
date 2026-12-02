@@ -24,6 +24,10 @@ from . import sections as secs
 from . import columns as COLS
 from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furniture
 from . import marks
+from . import ole as OLEA
+from .. import chart as CH
+from .. import ole as OLE
+import xml.etree.ElementTree as ET
 from .hwpx_model import mat_mul, table_shell
 from .pictures import UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
@@ -467,6 +471,7 @@ class Hwp5Adapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
@@ -486,6 +491,7 @@ class Hwp5Adapter:
         self.mark_names = {}
         self.page_base = {}
         self.obj_base = {}
+        self.chart_base = {}
         self.cols_base = {}
         self.eq_base = {}
         self.cap_base = {}
@@ -637,6 +643,16 @@ class Hwp5Adapter:
                     item["crop"] = list(struct.unpack_from("<4i", pic.rec.data, 44))
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
+            elif comp is not None and comp.child(R.TAG_SHAPE_COMPONENT_OLE) is not None \
+                    and len(comp.child(R.TAG_SHAPE_COMPONENT_OLE).rec.data) >= 14:
+                item["kind"] = "ole"
+                bin_id = struct.unpack_from("<H", comp.child(R.TAG_SHAPE_COMPONENT_OLE).rec.data, 12)[0]
+                item.update(self._transform(comp))
+                item.update(self._ole_item(bin_id))
+                self.pic_base[key] = (item["width"], item["height"])
+                self.obj_base[key] = OBJ.snapshot(item)
+                if item.get("chart"):
+                    self.chart_base[key] = copy.deepcopy(item["chart"])
             else:
                 item["kind"] = "shape"
                 lists: list[dict] = []
@@ -874,10 +890,129 @@ class Hwp5Adapter:
 
     # -- binaries --
 
+    # -- OLE objects and charts (app/ole.py) --
+
+    def _ole_storage(self, bin_id: int) -> tuple[str, bytes] | None:
+        """(stream name, the OLE item's bytes) of a BinData storage, or None."""
+        want = f"bindata/bin{bin_id:04x}."
+        name = next((n for n in self.file.cfb.streams() if n.lower().startswith(want)), None)
+        if name is None:
+            return None
+        info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        item = next((b for b in info.bin_items if b.get("id") == bin_id), {"compress": 0})
+        data = self.file.cfb.read(name)
+        if item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed):
+            try:
+                data = R.decompress(data)
+            except Exception:  # some writers store it uncompressed anyway
+                pass
+        return name, data
+
+    def _ole_item(self, bin_id: int) -> dict:
+        found = self._ole_storage(bin_id)
+        out = OLEA.view_fields(found[1]) if found else {}
+        out["src"] = f"ole~{bin_id}"
+        return out
+
+    def _apply_chart(self, ctrl: Node, it: dict) -> bool:
+        """A known chart whose data, title, legend or kind the editor changed: its OOXMLChartContents stream is rewritten."""
+        old = self.chart_base[it["c"]]
+        new = OLEA.check_chart(it.get("chart"), old)
+        if not OLEA.chart_edited(old, new):
+            return False
+        comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        rec = comp.child(R.TAG_SHAPE_COMPONENT_OLE) if comp is not None else None
+        if rec is None or len(rec.rec.data) < 14:
+            raise EditError(f"{it['c']} is not an OLE object")
+        bin_id = struct.unpack_from("<H", rec.rec.data, 12)[0]
+        found = self._ole_storage(bin_id)
+        info = OLE.describe(found[1]) if found else None
+        if info is None or info.chart_xml is None:
+            raise EditError("this OLE object is not a chart that can be edited")
+        try:
+            xml = CH.apply_chart(info.chart_xml, old, new)
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        name, data = found
+        data = OLE.chart_storage(xml, data)
+        bins = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        item = next((b for b in bins.bin_items if b.get("id") == bin_id), {"compress": 0})
+        compressed = item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed)
+        self.file.cfb.write(name, R.compress(data) if compressed else data)
+        self.chart_base[it["c"]] = copy.deepcopy(new)
+        self._changed = True
+        return True
+
+    def _add_storage(self, data: bytes) -> int:
+        """Store an OLE item as a BinData storage (stream, BIN_DATA record, ID_MAPPINGS count); its 1-based index."""
+        recs = self.file.docinfo
+        where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BIN_DATA]
+        used = {struct.unpack_from("<H", recs[i].data, 2)[0] for i in where
+                if len(recs[i].data) >= 4 and struct.unpack_from("<H", recs[i].data)[0] & 0xF != 0}
+        index = len(where) + 1
+        storage = index
+        names = [n.lower() for n in self.file.cfb.streams()]
+        while storage in used or any(n.startswith(f"bindata/bin{storage:04x}.") for n in names):
+            storage += 1
+        if storage > 0xFFFF:
+            raise EditError("too many embedded objects")
+        mapping = next((i for i, r in enumerate(recs) if r.tag == R.TAG_ID_MAPPINGS), None)
+        if mapping is None:
+            raise EditError("this document has no ID_MAPPINGS record")
+        # STORAGE (type 2), default compression, storage id, extension "OLE" [관찰: basic_ole.hwp]
+        rec = R.Record(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0002, storage) + _wstr_out("OLE"))
+        recs.insert(where[-1] + 1 if where else mapping + 1, rec)
+        self._bump_mapping(0)
+        self.file.cfb.write(f"BinData/BIN{storage:04X}.OLE", R.compress(data) if self.file.header.compressed else data)
+        self.file.mark_dirty("DocInfo")
+        return index
+
+    def _build_chart(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new chart: an OLE storage with ``OOXMLChartContents`` and the gso records of an OLE object."""
+        chart, width, height = OLEA.new_chart_item(it)
+        try:
+            xml = CH.build_chart_xml(chart)
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        index = self._add_storage(OLE.chart_storage(xml))
+        HPN = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
+        el = ET.Element(HPN + "chart", {"id": str(1_000_000_001 + secrets.randbelow(1_000_000_000)),
+                                        "zOrder": str(1000 + len(self.created)), "numberingType": "PICTURE",
+                                        "textWrap": "TOP_AND_BOTTOM", "textFlow": "BOTH_SIDES", "lock": "0"})
+        ET.SubElement(el, HPN + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                       "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HPN + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                        "vertRelTo": "PARA", "horzRelTo": "COLUMN", "vertAlign": "TOP",
+                                        "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HPN + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        sw = SectionWriter(None, {})
+        records = [R.Record(R.TAG_CTRL_HEADER, 0, sw.object_common(el, _cid("gso "), 1))]
+        records += [R.Record(r.tag, r.level + 1, r.data) for r in sw.ole_component(el, True, index, 0)]
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        self.chart_base[key] = copy.deepcopy(chart)
+        if not it["inline"]:
+            self._apply_object(ctrl, {**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        return raw, ctrl
+
     def binary(self, key: str) -> tuple[bytes, str]:
         up = self.uploads.get(key)
         if up is not None:
             return up.data, up.media_type
+        if key.startswith("ole~"):  # the picture of an OLE object
+            try:
+                found = self._ole_storage(int(key[4:]))
+            except ValueError:
+                raise KeyError(key) from None
+            if found is None:
+                raise KeyError(key)
+            return OLE.view(found[1])
         info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
         try:
             bin_id = int(key)
@@ -1272,8 +1407,10 @@ class Hwp5Adapter:
                 continue
             if it["c"] in self.cap_base and self._apply_caption(ctrl, it) and para:
                 self._reset_lines(para)
-            if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
+            if it.get("kind") in ("picture", "shape", "ole") and it["c"] in self.obj_base and self._apply_object(ctrl, it) and para:
                 self._reset_lines(para)
+            if it.get("kind") == "ole" and it["c"] in self.chart_base:
+                self._apply_chart(ctrl, it)
             if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
                 if ctrl.rec.tag != R.TAG_CTRL_HEADER or ctrl.rec.data[:4] != _cid("cold"):
                     raise EditError(f"{it['c']} is not a column definition")
@@ -1463,6 +1600,8 @@ class Hwp5Adapter:
             return self._build_shape(it, level)
         if it.get("kind") == "equation":
             return self._build_equation(it, level)
+        if it.get("kind") == "ole":
+            return self._build_chart(it, level)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwp5(self, it, level)
         if it.get("kind") in secs.SECTION_KINDS:

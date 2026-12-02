@@ -10,6 +10,7 @@ import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
 import { installFurniture } from './furniture.js';
 import { installEquations } from './equation.js';
+import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
@@ -1286,4 +1287,5 @@ installObjects(Editor);
 installObjects2(Editor);
 installFurniture(Editor);
 installEquations(Editor);
+installCharts(Editor);
 installMarks(Editor);

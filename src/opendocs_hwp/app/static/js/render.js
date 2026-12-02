@@ -5,6 +5,7 @@ import { fontStack, boldWorks } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { visibleBorderFill } from './parabox.js';
+import { renderOleEntry } from './chart.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -334,7 +335,7 @@ export function renderPage(page, env, { binUrl }) {
       case 'shape': s += renderShape(e, ctx); break;
       case 'pbox': s += renderParaBox(e, ctx); break;
       case 'line': s += renderLine(e, env, page, ctx); break;
-      case 'picture': s += renderPicture(e, binUrl, ctx); break;
+      case 'picture': s += (e.item?.kind === 'ole' && renderOleEntry(e, ctx)) || renderPicture(e, binUrl, ctx); break;
       case 'object': {
         if (e.item?.kind === 'equation' && e.item.eq) {
           s += renderEquation(e);

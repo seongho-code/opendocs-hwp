@@ -28,6 +28,9 @@ from . import equations as EQ
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import marks
+from . import ole as OLEA
+from .. import chart as CH
+from .. import ole as OLE
 from . import sections as secs
 from . import columns as COLS
 from . import styles
@@ -118,7 +121,7 @@ def mat_mul(a: list[float], b: list[float]) -> list[float]:
 
 
 SHAPE_TAGS = {"rect", "ellipse", "line", "polygon", "curve", "arc", "container", "pic", "textart", "connectLine",
-              "ole", "equation"}
+              "ole", "equation", "chart"}
 
 
 def _branch(parent: ET.Element, tag: str) -> tuple[ET.Element | None, int]:
@@ -198,6 +201,7 @@ class HwpxAdapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
@@ -355,6 +359,7 @@ class HwpxAdapter:
         self.obj_base = {}
         self.cols_base = {}
         self.eq_base = {}
+        self.chart_base = {}
         self.cap_base = {}
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
                  "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
@@ -517,9 +522,15 @@ class HwpxAdapter:
             elif kind == "comment":
                 item["lists"] = self._lists(inner)
             return item
+        target = el
+        if name == "switch":  # a chart: hp:case > hp:chart, with hp:default > hp:ole for older readers
+            target = next((c for c in el.iter() if _local(c.tag) == "chart"), None)
+            if target is None:
+                target = next((c for c in el.iter() if _local(c.tag) in ("ole", "pic", "rect")), el)
+            name = _local(target.tag)
         kind = OBJECT_KINDS.get(name, "other")
         item["kind"] = kind
-        item.update(self._object_common(el))
+        item.update(self._object_common(target))
         if kind == "table":
             item.update(self._table(el))
             self.table_base[key] = table_struct(item)
@@ -533,6 +544,12 @@ class HwpxAdapter:
                 item["crop"] = [_int(clip.get(k)) for k in ("left", "top", "right", "bottom")]
             self.pic_base[key] = (item["width"], item["height"])
             self.obj_base[key] = OBJ.snapshot(item)
+        elif kind == "ole":
+            item.update(self._ole_item(target))
+            self.pic_base[key] = (item["width"], item["height"])
+            self.obj_base[key] = OBJ.snapshot(item)
+            if item.get("chart"):
+                self.chart_base[key] = copy.deepcopy(item["chart"])
         elif kind == "equation":
             item["eq"] = EQ.export_hwpx(el)
             self.eq_base[key] = EQ.snapshot(item)
@@ -727,6 +744,11 @@ class HwpxAdapter:
         up = self.uploads.get(key)
         if up is not None:
             return up.data, up.media_type
+        if key.startswith("ole~"):  # the picture of an OLE object (app/ole.py)
+            data = self._ole_bytes(key[4:])
+            if data is None:
+                raise KeyError(key)
+            return OLE.view(data)
         for item in self.file.package.manifest():
             if item.id == key and item.href in self.file.package:
                 return self.file.package.read(item.href), item.media_type or "application/octet-stream"
@@ -1083,8 +1105,10 @@ class HwpxAdapter:
                 changed = True
             if it["c"] in self.cap_base:
                 changed |= self._apply_caption(it)
-            if it.get("kind") in ("picture", "shape") and it["c"] in self.obj_base:
+            if it.get("kind") in ("picture", "shape", "ole") and it["c"] in self.obj_base:
                 changed |= self._apply_object(it)
+            if it.get("kind") == "ole" and it["c"] in self.chart_base:
+                changed |= self._apply_chart(it)
             if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
                 colpr = COLS.hwpx_colpr(self.reg.get(it["c"]))
                 if colpr is None:
@@ -1259,6 +1283,8 @@ class HwpxAdapter:
             return self._build_shape(it)
         if it.get("kind") == "equation":
             return self._build_equation(it)
+        if it.get("kind") == "ole":
+            return self._build_chart(it)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwpx(self, it)
         if it.get("kind") in secs.SECTION_KINDS:
@@ -1354,24 +1380,36 @@ class HwpxAdapter:
         self._new_caption(it, key)
         return el
 
-    def _apply_object(self, it: dict) -> bool:
-        """A known picture or shape: size, placement and (shapes) line and fill, only what the editor changed."""
-        el = self.reg.get(it["c"])
+    def _object_els(self, key: str) -> list[ET.Element]:
+        """The elements that carry the size and placement of an object: itself, or both branches of an hp:switch."""
+        el = self.reg.get(key)
+        if isinstance(el, ET.Element) and _local(el.tag) == "switch":
+            return [c for c in el.iter() if _local(c.tag) in ("chart", "ole")]
         if not isinstance(el, ET.Element) or _local(el.tag) not in SHAPE_TAGS:
-            raise EditError(f"{it['c']} is not a picture or a shape")
+            raise EditError(f"{key} is not a picture or a shape")
+        return [el]
+
+    def _apply_object(self, it: dict) -> bool:
+        """A known picture, shape, OLE object or chart: size, placement and (shapes) line and fill, only what the
+        editor changed."""
+        els = self._object_els(it["c"])
         ch = OBJ.changes(self.obj_base[it["c"]], it)
         if not ch:
             return False
         if "size" in ch:
             self._resize_picture(it, ch["size"])
-        OBJ.hwpx_apply(el, ch)
+        for el in els:
+            OBJ.hwpx_apply(el, ch)
+            if "rot" in ch:
+                if el.find(HP + "rotationInfo") is None:
+                    raise EditError("this object cannot be turned")
+                OBJ.hwpx_rot_apply(el, ch["rot"])
+            if "crop" in ch:
+                OBJ.hwpx_crop_apply(el, ch["crop"])
+            if "z" in ch:
+                el.set("zOrder", str(ch["z"]))
         if "rot" in ch:
-            OBJ.hwpx_rot_apply(el, ch["rot"])
             self.pic_base[it["c"]] = (it["width"], it["height"])
-        if "crop" in ch:
-            OBJ.hwpx_crop_apply(el, ch["crop"])
-        if "z" in ch:
-            el.set("zOrder", str(ch["z"]))
         self.obj_base[it["c"]] = OBJ.snapshot(it)
         return True
 
@@ -1382,11 +1420,15 @@ class HwpxAdapter:
         old_w, old_h = self.pic_base[it["c"]]
         if (width, height) == (old_w, old_h):
             return False
-        pic = self.reg.get(it["c"])
-        if not isinstance(pic, ET.Element) or _local(pic.tag) not in SHAPE_TAGS:
-            raise EditError(f"{it['c']} is not a picture or a shape")
         kw = width / old_w if old_w and width else 1.0
         kh = height / old_h if old_h and height else 1.0
+        for pic in self._object_els(it["c"]):
+            self._resize_element(pic, width, height, kw, kh)
+        self.pic_base[it["c"]] = (width, height)
+        return True
+
+    @staticmethod
+    def _resize_element(pic: ET.Element, width: int, height: int, kw: float, kh: float) -> None:
         draw = pic.find(HP + "drawText")
         if draw is not None and draw.get("lastWidth") is not None:
             draw.set("lastWidth", str(width))
@@ -1408,8 +1450,114 @@ class HwpxAdapter:
         if scale is not None:
             for key, k in (("e1", kw), ("e5", kh)):
                 scale.set(key, f"{float(scale.get(key, 1)) * k:.6f}")
-        self.pic_base[it["c"]] = (width, height)
+
+    # -- OLE objects and charts (app/ole.py) --
+
+    def _ole_bytes(self, ref: str) -> bytes | None:
+        for m in self.file.package.manifest():
+            if m.id == ref and m.href in self.file.package:
+                return self.file.package.read(m.href)
+        return None
+
+    def _ole_item(self, el: ET.Element) -> dict:
+        """class name, picture and chart data of an hp:ole or hp:chart; the transform fields of pictures."""
+        out = dict(self._transform(el))
+        if _local(el.tag) == "chart":
+            ref = el.get("chartIDRef", "")
+            chart = CH.parse_chart(self.file.package.read(ref)) if ref in self.file.package else None
+            out["className"] = "한글 차트"
+            if chart is not None:
+                out["chart"] = chart
+            return out
+        ref = el.get("binaryItemIDRef", "")
+        out.update(OLEA.view_fields(self._ole_bytes(ref)))
+        out["src"] = f"ole~{ref}"
+        return out
+
+    def _chart_els(self, key: str) -> tuple[ET.Element | None, ET.Element | None]:
+        """(hp:chart, hp:ole) of a chart control: the chart part's holder and the OLE storage that may carry the data."""
+        el = self.reg.get(key)
+        if not isinstance(el, ET.Element):
+            raise EditError(f"{key} is not a chart")
+        found = {_local(c.tag): c for c in el.iter() if _local(c.tag) in ("chart", "ole")}
+        return found.get("chart"), found.get("ole")
+
+    def _apply_chart(self, it: dict) -> bool:
+        """A known chart whose data, title, legend or kind the editor changed: the chart part is rewritten."""
+        key = it["c"]
+        old = self.chart_base[key]
+        new = OLEA.check_chart(it.get("chart"), old)
+        if not OLEA.chart_edited(old, new):
+            return False
+        chart_el, ole_el = self._chart_els(key)
+        pkg = self.file.package
+        try:
+            if chart_el is not None:
+                name = chart_el.get("chartIDRef", "")
+                if name not in pkg:
+                    raise EditError("the chart part is missing")
+                xml = CH.apply_chart(pkg.read(name), old, new)
+                pkg.write(name, xml)
+            elif ole_el is not None:  # an OLE storage that holds the chart stream
+                m = next((m for m in pkg.manifest() if m.id == ole_el.get("binaryItemIDRef")), None)
+                info = OLE.describe(pkg.read(m.href)) if m is not None else None
+                if info is None or info.chart_xml is None:
+                    raise EditError("this OLE object is not a chart that can be edited")
+                xml = CH.apply_chart(info.chart_xml, old, new)
+                pkg.write(m.href, OLE.chart_storage(xml, pkg.read(m.href)))
+                return self._chart_done(key, new)
+            else:
+                raise EditError("this object is not a chart")
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        if chart_el is not None and ole_el is not None:  # keep the OLE branch of the hp:switch in step
+            m = next((m for m in pkg.manifest() if m.id == ole_el.get("binaryItemIDRef")), None)
+            if m is not None and m.href in pkg:
+                data = pkg.read(m.href)
+                info = OLE.describe(data)
+                if info is not None and info.chart_xml is not None:
+                    pkg.write(m.href, OLE.chart_storage(xml, data))
+        return self._chart_done(key, new)
+
+    def _chart_done(self, key: str, new: dict) -> bool:
+        self.chart_base[key] = copy.deepcopy(new)
         return True
+
+    def _build_chart(self, it: dict) -> ET.Element:
+        """A new chart: the part ``Chart/chartN.xml`` and ``hp:switch`` > ``hp:case`` > ``hp:chart`` as 한글 writes it
+        (no OLE branch: 한글 2024 opens that form without a prompt; see docs/editor-notes.md)."""
+        chart, width, height = OLEA.new_chart_item(it)
+        pkg = self.file.package
+        n = 1
+        while f"Chart/chart{n}.xml" in pkg:
+            n += 1
+        name = f"Chart/chart{n}.xml"
+        try:
+            pkg.write(name, CH.build_chart_xml(chart))
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        ctx = self.file._context()
+        oid = str(ctx.new_id())
+        switch = ET.Element(HP + "switch")
+        case = ET.SubElement(switch, HP + "case", {HP + "required-namespace": "http://www.hancom.co.kr/hwpml/2016/ooxmlchart"})
+        el = ET.SubElement(case, HP + "chart", {
+            "id": oid, "zOrder": str(OBJ.new_z(it) or 0), "numberingType": "PICTURE", "textWrap": "TOP_AND_BOTTOM",
+            "textFlow": "BOTH_SIDES", "lock": "0", "dropcapstyle": "None", "chartIDRef": name})
+        ET.SubElement(el, HP + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                      "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HP + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                       "holdAnchorAndSO": "0", "vertRelTo": "PARA", "horzRelTo": "COLUMN",
+                                       "vertAlign": "TOP", "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HP + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        key = self.reg.key(switch)
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        self.chart_base[key] = copy.deepcopy(chart)
+        if not it["inline"]:
+            self._apply_object({**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        return switch
 
     def _rebuild(self, p: ET.Element, pj: dict) -> None:
         for name, ids in (("ps", self.para_ids), ("st", self.style_ids)):

@@ -388,3 +388,19 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay polygon.pic-frame { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .page svg.overlay polygon.pic-frame.dragging { stroke-dasharray: 5 3; }
 #object-dialog button.zbtn { margin-right: 4px; }
+
+/* 차트 dialog (js/chart.js) */
+.ch-dialog { width: min(760px, 94vw); }
+.ch-dialog .ch-title { width: 100%; min-height: 2.2em; resize: vertical; }
+.ch-dialog .ch-axis { width: 9em; }
+.ch-dialog .ch-note { margin: 0 0 8px; color: #8a4b00; }
+.ch-dialog .ch-tablewrap { max-height: 240px; overflow: auto; margin: 8px 0; border: 1px solid var(--line, #ccc); }
+.ch-dialog table.ch-table { border-collapse: collapse; width: 100%; }
+.ch-dialog table.ch-table th, .ch-dialog table.ch-table td { border: 1px solid var(--line, #ddd); padding: 1px; white-space: nowrap; font-weight: normal; }
+.ch-dialog table.ch-table input { width: 7.5em; border: 0; padding: 3px 4px; background: transparent; font: inherit; }
+.ch-dialog table.ch-table input.ch-val { text-align: right; }
+.ch-dialog table.ch-table th input { font-weight: 600; }
+.ch-dialog .ch-del { border: 0; background: transparent; cursor: pointer; color: #a00; padding: 0 3px; }
+.ch-dialog .ch-del:disabled { color: #bbb; cursor: default; }
+.ch-dialog .ch-tools { display: flex; gap: 8px; margin-bottom: 8px; }
+.ch-dialog .ch-preview { display: flex; justify-content: center; margin: 4px 0 8px; overflow: auto; }

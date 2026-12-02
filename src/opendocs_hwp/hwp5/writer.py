@@ -240,6 +240,9 @@ class DocInfoWriter:
         out = [_rec(R.TAG_DOCUMENT_PROPERTIES, 0, props),
                _rec(R.TAG_ID_MAPPINGS, 0, struct.pack("<18i", *counts))]
         for k, (_, ext) in enumerate(self.bin_items):
+            if ext == "ole":  # STORAGE (type 2), storage id k+1 and the extension as 한글 writes it [관찰: basic_ole.hwp]
+                out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0002, k + 1) + _wstr("OLE")))
+                continue
             # EMBEDDING (type 1), default compression, storage id k+1, extension.
             out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0001, k + 1) + _wstr(ext)))
         for lang in LANGS:
@@ -536,6 +539,11 @@ class SectionWriter:
     def __init__(self, info: DocInfoWriter, bin_index: dict[str, int]) -> None:
         self.info = info
         self.bin_index = bin_index
+        # OLE objects: the package (to read chart parts and OLE fallbacks) and the compound files made for charts,
+        # which become BinData items after the ones of the manifest (see hwpx_to_hwp).
+        self.package: HwpxPackage | None = None
+        self.ole_hrefs: dict[str, str] = {}  # manifest id -> href of an OLE item
+        self.new_bins: list[bytes] = []
         self.serials: dict[str, int] = {}
         self.fields: dict[str, tuple[bytes, int, int]] = {}  # field id → (control id, other byte, attribute)
 
@@ -604,6 +612,10 @@ class SectionWriter:
             para.control(11, _cid("eqed"), self.equation(el))
         elif tag in SHAPES:
             para.control(11, _cid("gso "), self.drawing_object(el))
+        elif tag == HP + "ole":
+            para.control(11, _cid("gso "), self.ole(el))
+        elif tag in (HP + "chart", HP + "switch"):
+            self.switch(para, el, level)
         elif tag in (HP + "dutmal", HP + "compose"):
             self.ctrl(para, el, level)
         else:
@@ -941,6 +953,81 @@ class SectionWriter:
         return [_rec(R.TAG_SHAPE_COMPONENT, 0, self.shape_component(pic, _cid("$pic"), top)),
                 _rec(R.TAG_SHAPE_COMPONENT_PICTURE, 1, data)]
 
+    # -- OLE objects and charts --
+
+    OLE_KINDS = ["UNKNOWN", "EMBEDDED", "LINK", "STATIC", "EQUATION"]
+    OLE_ASPECTS = {"CONTENT": 1, "THUMB_NAIL": 2, "ICON": 4, "DOC_PRINT": 8}
+
+    def ole(self, el: ET.Element) -> list[R.Record]:
+        """An ``hp:ole``: the gso control with SHAPE_COMPONENT ($ole) and SHAPE_COMPONENT_OLE (spec 4.3.9.5)."""
+        numbering = {"NONE": 0, "PICTURE": 1, "TABLE": 2, "EQUATION": 3}.get(el.get("numberingType", "PICTURE"), 1)
+        out = [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(el, _cid("gso "), numbering))] + self.caption(el)
+        return out + self.shifted(self.ole_component(el, True), 1)
+
+    def ole_component(self, el: ET.Element, top: bool, bin_id: int | None = None, kind: int | None = None) -> list[R.Record]:
+        ref = el.get("binaryItemIDRef")
+        if bin_id is None:
+            if ref not in self.bin_index:
+                raise R.HwpError("an OLE object refers to data that is not in the package")
+            bin_id = self.bin_index[ref]
+        extent = el.find(HC + "extent")
+        org = el.find(HP + "orgSz")
+        ex, ey = ((_int(extent.get("x")), _int(extent.get("y"))) if extent is not None else
+                  (_int(org.get("width")), _int(org.get("height"))) if org is not None else (7200, 7200))
+        if kind is None:
+            kind = self.OLE_KINDS.index(el.get("objectType")) if el.get("objectType") in self.OLE_KINDS else 1
+        attr = self.OLE_ASPECTS.get(el.get("drawAspect", "CONTENT"), 1) | (1 if el.get("hasMoniker") == "1" else 0) << 8
+        attr |= (_int(el.get("eqBaseLine")) & 0x7F) << 9 | kind << 16
+        line = el.find(HP + "lineShape")
+        if line is not None and line.get("style", "NONE") != "NONE":
+            border = struct.pack("<IiI", color(line.get("color", "#000000")), _int(line.get("width")), self.line_attr(line))
+        else:
+            border = struct.pack("<IiI", 0, 0, 0)
+        data = struct.pack("<IiiH", attr, ex, ey, bin_id) + border
+        return [_rec(R.TAG_SHAPE_COMPONENT, 0, self.shape_component(el, _cid("$ole"), top)),
+                _rec(R.TAG_SHAPE_COMPONENT_OLE, 1, data)]
+
+    def switch(self, para: _Para, el: ET.Element, level: int) -> None:
+        """``hp:switch`` as 한글 2018+ writes charts: ``hp:case`` holds the ``hp:chart``, ``hp:default`` an ``hp:ole``.
+
+        A chart becomes the OLE object of the old format: a compound file whose ``OOXMLChartContents`` stream is the
+        chart part [스펙 4.3.9.6]. When the default branch has the OLE storage 한글 saved, that storage is kept
+        and only its chart stream is replaced if the part differs.
+        """
+        chart = el if el.tag == HP + "chart" else el.find(f"{HP}case/{HP}chart")
+        if chart is None:
+            for branch in ("default", "case"):
+                inner = el.find(HP + branch)
+                if inner is not None and len(inner):
+                    for child in inner:
+                        self.run_child(para, child, level)
+                    return
+            raise R.HwpError("cannot write an empty hp:switch to HWP 5.0")
+        fallback = el.find(f"{HP}default/{HP}ole") if el.tag == HP + "switch" else None
+        para.control(11, _cid("gso "), self.chart(chart, fallback))
+
+    def chart(self, el: ET.Element, fallback: ET.Element | None) -> list[R.Record]:
+        from .. import ole as OLE
+        if self.package is None:
+            raise R.HwpError("a chart can only be written from a package")
+        name = el.get("chartIDRef", "")
+        if name not in self.package:
+            raise R.HwpError(f"the chart part {name!r} is missing from the package")
+        xml = self.package.read(name)
+        base = None
+        if fallback is not None and fallback.get("binaryItemIDRef") in self.ole_hrefs:
+            base = self.package.read(self.ole_hrefs[fallback.get("binaryItemIDRef")])
+        data = OLE.chart_storage(xml, base)
+        if base is not None and data == base:
+            bin_id = self.bin_index[fallback.get("binaryItemIDRef")]
+        else:
+            self.new_bins.append(data)
+            bin_id = len(self.bin_index) + len(self.new_bins)
+        numbering = {"NONE": 0, "PICTURE": 1, "TABLE": 2, "EQUATION": 3}.get(el.get("numberingType", "PICTURE"), 1)
+        out = [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(el, _cid("gso "), numbering))] + self.caption(el)
+        # 한글 writes the chart's OLE record with kind 0 (unknown) and 7200 x 7200 as its extent [관찰: basic_차트.hwp].
+        return out + self.shifted(self.ole_component(el, True, bin_id, 0), 1)
+
     # -- drawing objects --
 
     @staticmethod
@@ -1012,12 +1099,15 @@ class SectionWriter:
         name = el.tag.split("}")[-1]
         if name == "pic":
             return self.picture_component(el, top)
+        if name == "ole":
+            return self.ole_component(el, top)
         if el.tag not in SHAPES:
             raise R.HwpError(f"cannot write {name} to HWP 5.0 yet")
         ctrl_id = _cid(SHAPES[el.tag])
         if name == "container":
-            children = [c for c in el if c.tag in SHAPES or c.tag == HP + "pic"]
-            ids = [_cid("$pic") if c.tag == HP + "pic" else _cid(SHAPES[c.tag]) for c in children]
+            children = [c for c in el if c.tag in SHAPES or c.tag in (HP + "pic", HP + "ole")]
+            ids = [_cid("$pic") if c.tag == HP + "pic" else _cid("$ole") if c.tag == HP + "ole" else _cid(SHAPES[c.tag])
+                   for c in children]
             data = self.shape_component(el, ctrl_id, top) + struct.pack("<H", len(ids)) + b"".join(ids)
             out = [_rec(R.TAG_SHAPE_COMPONENT, 0, data + struct.pack("<I", 0))]
             for c in children:
@@ -1355,16 +1445,23 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
         data = R.serialize_records(recs)
         return R.compress(data) if compress else data
 
+    writer.package = pkg
+    writer.ole_hrefs = {m.id: m.href for m, (_, ext) in zip(binaries, bin_items) if ext == "ole"}
     cfb.write("FileHeader", header.to_bytes())
-    cfb.write("DocInfo", stream(info.records()))
     texts = []
     for k, sec in enumerate(sections):
         recs = writer.records(sec)
         cfb.write(f"BodyText/Section{k}", stream(recs))
         texts.append(sec)
+    # DocInfo after the body: charts made while writing it add BinData items (their OLE storages)
+    info.bin_items += [(f"chart{n + 1}", "ole") for n in range(len(writer.new_bins))]
+    cfb.write("DocInfo", stream(info.records()))
     for k, m in enumerate(binaries):
         data = pkg.read(m.href)
-        cfb.write(f"BinData/BIN{k + 1:04X}.{bin_items[k][1]}", R.compress(data) if compress else data)
+        name = f"BinData/BIN{k + 1:04X}." + ("OLE" if bin_items[k][1] == "ole" else bin_items[k][1])
+        cfb.write(name, R.compress(data) if compress else data)
+    for n, data in enumerate(writer.new_bins):
+        cfb.write(f"BinData/BIN{len(binaries) + n + 1:04X}.OLE", R.compress(data) if compress else data)
     preview = "Preview/PrvText.txt"
     if preview in pkg:
         cfb.write("PrvText", pkg.read(preview).decode("utf-8", "replace").encode("utf-16-le"))

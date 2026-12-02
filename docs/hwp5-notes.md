@@ -163,5 +163,14 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 
 ### 아직 옮기지 않는 것
 
-OLE(`hp:ole`), 변경 추적(`insertBegin` 등), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
+변경 추적(`insertBegin` 등), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
 화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
+
+### OLE 개체와 차트
+
+- [스펙] 개체 `CTRL_HEADER 'gso '` 아래 `SHAPE_COMPONENT`(ID `$ole`) + `SHAPE_COMPONENT_OLE`. [관찰: basic_ole.hwp, basic_차트.hwp] 레코드는 속성 u32(그리기 모양 0~7비트, 모니커 8비트, 기준선 9~15비트, 종류 16~21비트: 0 알 수 없음·1 포함·2 연결·3 정적·4 수식), 크기 확장 i32 x2, BinData 번호 u16(오프셋 12), 테두리(색 u32, 굵기 i32, 선 속성 u32). 실제 차트는 종류 0, 크기 7200x7200이었습니다.
+- DocInfo `BIN_DATA`는 속성 0x0002(STORAGE) + 저장소 번호 u16 + 확장자 "OLE"(WSTR) [관찰]. 본문은 `BinData/BIN%04X.OLE`이고 머리 플래그가 압축이면 deflate입니다.
+- OLE 본문은 4바이트 크기 + 복합 파일(CFB)이며, HWPX의 `BinData/oleN.ole`과 바이트가 같습니다 [관찰].
+- 복합 파일 안: `\x01CompObj`(클래스 이름·ProgID), `\x02OlePres000`(머리 `ffffffff, 클립 형식(3 METAFILEPICT·8 DIB·14 EMF), 장치 크기(4), 면, lindex, advf, 예약, 너비, 높이, 크기` 뒤에 데이터; 시험 파일은 WMF), PBrush는 `\x01Ole10Native`(4바이트 크기 + BMP 파일) [관찰].
+- 차트 저장소는 `Contents`(옛 한글 Neo "VtChart" 바이너리) 또는 `OOXMLChartContents`(OOXML `c:chartSpace`) 스트림을 가집니다 [스펙 4.3.9.6]. 한컴 차트 문서(revision 1.2)는 개체 속성만 싣고 바이너리 배치는 싣지 않아, `Contents`는 basic_차트.hwp 한 개로만 읽습니다 [추정]: 토큰 5=문자열(u16 길이 + ANSI), 7=int32, 6=클래스 소개이고, 앞쪽 문자열은 열 이름, 마지막 문자열이 첫 행 이름입니다(5행 x 4계열이 맞음). 읽기 전용이고 종류는 읽지 못해 세로 막대로 그립니다.
+- 쓰기: HWPX의 `hp:ole`은 그대로 STORAGE로, `hp:chart`는 `OOXMLChartContents`만 가진 새 저장소로 씁니다(CLSID와 CompObj 없음 [추정: 한글이 받아 줄지 뷰어 확인 필요]). `hp:switch`는 차트 가지를 쓰고 `hp:default`의 OLE에 같은 저장소가 있으면 그 나머지 스트림을 이어받되 옛 `Contents`는 버립니다.

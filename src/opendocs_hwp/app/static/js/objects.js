@@ -18,7 +18,7 @@ const MIN_SIZE = 150; // HWPUNIT
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const GRAB = 7; // CSS px around a handle or an outline that grab it
 const NUDGE = Math.round(MM); // arrow keys move a floating object by 1 mm
-const OBJ_KINDS = new Set(['picture', 'shape']);
+const OBJ_KINDS = new Set(['picture', 'shape', 'ole']);
 const DEFAULT_W = Math.round(30 * MM);
 const DEFAULT_H = Math.round(20 * MM);
 
@@ -213,7 +213,7 @@ const methods = {
     const r = this.pageEls[rect.pageIndex].getBoundingClientRect();
     const s = this.scale();
     const near = p => Math.abs(r.left + p.x * s - clientX) <= GRAB && Math.abs(r.top + p.y * s - clientY) <= GRAB;
-    if (near(rotHandlePoint(rect, s))) return 'rot';
+    if (rect.item?.kind !== 'ole' && near(rotHandlePoint(rect, s))) return 'rot';
     if (rect.item?.angle) return null;
     for (const h of HANDLES) {
       if (near(handlePoint(rect, h))) return h;
@@ -337,7 +337,7 @@ const methods = {
 
   beginResize(item, rect, handle, e) {
     const corner = handle.length === 2;
-    const keep = item.kind === 'picture' ? !e.shiftKey : e.shiftKey;
+    const keep = item.kind === 'picture' || item.kind === 'ole' ? !e.shiftKey : e.shiftKey;
     const drag = { mode: 'resize', ctrl: item.c, rect, handle, startX: e.clientX, startY: e.clientY, x: rect.x, y: rect.y,
       w: rect.w, h: rect.h, width: item.width, height: item.height };
     this.objDrag = drag;
@@ -446,6 +446,7 @@ const methods = {
         s += `<rect class="pic-handle${crop ? ' crop' : ''}" data-handle="${hd}" x="${p.x - size / 2}" y="${p.y - size / 2}" width="${size}" height="${size}"/>`;
       }
     }
+    if (item.kind === 'ole') return s;
     const rp = rotHandlePoint({ x, y, w, h }, this.scale());
     s += `<line class="rot-stem" x1="${x + w / 2}" y1="${y}" x2="${rp.x}" y2="${rp.y}"/>` +
       `<circle class="rot-handle" data-handle="rot" cx="${rp.x}" cy="${rp.y}" r="${size / 2 + 0.5 * u}"/>`;
@@ -708,7 +709,7 @@ export function openObjectDialog(editor, item) {
   const sync = () => {
     const inline = q('od-inline').checked;
     q('od-w').disabled = q('od-h').disabled = turned0;
-    q('od-cap-gap').disabled = q('od-cap-width').disabled = !q('od-cap-side').value;
+    if (q('od-cap-side')) q('od-cap-gap').disabled = q('od-cap-width').disabled = !q('od-cap-side').value; // not for OLE
     for (const id of ['od-vrel', 'od-valign', 'od-voff', 'od-hrel', 'od-halign', 'od-hoff', 'od-wrap', 'od-flow']) q(id).disabled = inline;
     if (styled) {
       q('od-line-color').disabled = q('od-line-width').disabled = q('od-line-style').disabled = !q('od-line-on').checked;
