@@ -1306,7 +1306,9 @@ class Hwp5Adapter:
         self.raw[key] = raw
         self.created[str(it["tmp"])] = key
         self.pic_base[key] = (width, height)
-        self.obj_base[key] = OBJ.snapshot(it)
+        self.obj_base[key] = OBJ.new_base(it)
+        if not it["inline"]:
+            self._apply_object(ctrl, {**it, "c": key})
         return raw, ctrl
 
     def _build_shape(self, it: dict, level: int) -> tuple[bytes, Node]:

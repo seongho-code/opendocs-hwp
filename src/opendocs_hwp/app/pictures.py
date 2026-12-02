@@ -10,7 +10,7 @@ A new picture item (new-control protocol, see common.py)::
     {"tmp", "cs", "kind": "picture", "src": "<upload id>", "inline": true,
      "width", "height" (HWPUNIT), "zOrder": 0, "pos": {...}, "outMargin": [0, 0, 0, 0]}
 
-Only pictures treated as a character (``inline``) can be made. The original
+New pictures are made inline; a floating one gets its placement afterwards (objects.py). The original
 image size (``imgDim``) comes from the upload (pixels at 96 dpi, 75 HWPUNIT each).
 """
 
@@ -79,8 +79,8 @@ def check_new_picture(it: dict, uploads: UploadStore) -> tuple[Upload, int, int]
     up = uploads.get(it.get("src")) if isinstance(it.get("src"), str) else None
     if up is None:
         raise EditError(f"the picture refers to an image that was not uploaded: {it.get('src')!r}")
-    if it.get("inline") is not True:
-        raise EditError("only pictures treated as a character can be created")
+    if not isinstance(it.get("inline"), bool):
+        raise EditError("inline must be true or false")
     if not (_size_ok(it.get("width")) and _size_ok(it.get("height"))):
         raise EditError("bad picture size")
     return up, it["width"], it["height"]

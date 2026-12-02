@@ -106,6 +106,16 @@ def snapshot(it: dict) -> dict:
     return snap
 
 
+def new_base(it: dict) -> dict:
+    """The baseline of a picture just built inline with the default placement: every placement field the editor
+    sent counts as changed, so a floating new picture gets its wrap and offsets written."""
+    snap = snapshot(it)
+    snap["inline"] = True
+    snap["outMargin"] = [0, 0, 0, 0]
+    snap["pos"] = {k: None for k in snap["pos"]}
+    return snap
+
+
 def changes(base: dict, it: dict) -> dict:
     """The parts of a known object that the editor changed: {"size", "inline", "pos": {...}, "outMargin", "style"}.
 
@@ -454,13 +464,14 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
     """(tag, data) of the SHAPE_COMPONENT_RECTANGLE / ELLIPSE / LINE record of a new shape."""
     w, h = spec["width"], spec["height"]
     if spec["type"] == "rect":
-        return R.TAG_SHAPE_COMPONENT_RECTANGLE, bytes([spec["radius"]]) + struct.pack(
-            "<8i", 0, w, w, 0, 0, 0, h, h)
+        # the corners as (x, y) pairs, clockwise from the top left [관찰: basic_글상자.hwp; the spec lists the x
+        # values and then the y values]
+        return R.TAG_SHAPE_COMPONENT_RECTANGLE, bytes([spec["radius"]]) + struct.pack("<8i", 0, 0, w, 0, w, h, 0, h)
     if spec["type"] == "ellipse":
         return R.TAG_SHAPE_COMPONENT_ELLIPSE, struct.pack(
             "<I14i", 0, w // 2, h // 2, w, h // 2, w // 2, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     (x1, y1), (x2, y2) = spec["points"]
-    return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iH", x1, y1, x2, y2, 0)
+    return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iI", x1, y1, x2, y2, 0)  # 20 bytes in 한글's files
 
 
 def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:

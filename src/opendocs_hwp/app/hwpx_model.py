@@ -1086,7 +1086,9 @@ class HwpxAdapter:
         key = self.reg.key(pic)
         self.created[str(it["tmp"])] = key
         self.pic_base[key] = (width, height)
-        self.obj_base[key] = OBJ.snapshot(it)
+        self.obj_base[key] = OBJ.new_base(it)
+        if not it["inline"]:
+            self._apply_object({**it, "c": key})
         return pic
 
     def _build_shape(self, it: dict) -> ET.Element:

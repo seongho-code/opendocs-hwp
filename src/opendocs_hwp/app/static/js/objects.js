@@ -142,7 +142,7 @@ const methods = {
       for (const e of flatten(this.layout.pages[i], this.env)) {
         if ((e.k === 'picture' || e.k === 'shape') && e.item?.c && this.objectHit(e, x, y, 1 / s) !== null) found = e;
       }
-      return found ? { item: found.item, pageIndex: i, rect: found } : null;
+      return found ? { item: found.item, pageIndex: i, rect: { ...found, pageIndex: i } } : null;
     }
     return null;
   },
@@ -539,7 +539,7 @@ function select(id, options, value) {
   return s;
 }
 
-const num = (id, value, extra = {}) => h('input', { id, type: 'number', value: String(value), step: '0.1', class: 'num', ...extra });
+const num = (id, value, extra = {}) => h('input', { id, type: 'number', value: String(value), step: 'any', class: 'num', ...extra });
 const row = (label, ...controls) => h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
 
 export function openObjectDialog(editor, item) {
@@ -571,7 +571,7 @@ export function openObjectDialog(editor, item) {
     rows.push(
       row('선', h('label', { class: 'inline' }, h('input', { id: 'od-line-on', type: 'checkbox', checked: !!line }), ' 선 있음'),
         h('input', { id: 'od-line-color', type: 'color', value: (line?.color || '#000000').toLowerCase() })),
-      row('선 굵기 (mm)', num('od-line-width', initial.lw, { min: 0, step: '0.01' }), select('od-line-style', LINE_STYLES, line?.style || 'SOLID')),
+      row('선 굵기 (mm)', num('od-line-width', initial.lw, { min: 0, step: 'any' }), select('od-line-style', LINE_STYLES, line?.style || 'SOLID')),
     );
     if (sh.type !== 'line') {
       const solid = !fill || (fill.color && !fill.gradient && !fill.image);
