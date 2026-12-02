@@ -284,6 +284,9 @@ export function renderPage(page, env, { binUrl }) {
         s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${esc(e.text)}</text>`;
         break;
       }
+      case 'colsep':
+        for (const x of e.xs) s += border(e.line, x, e.y0, x, e.y1);
+        break;
       case 'rule':
         s += `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
         break;

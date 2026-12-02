@@ -26,6 +26,25 @@ export function zeroWidth(it) {
   return OBJECT_KINDS.has(it.kind) && !it.inline;
 }
 
+// Stored line layout (paragraph.lines, read-only from the file) is only valid while the
+// paragraph is as loaded: stampLines() records its content, layout compares it.
+export function paraSig(p) {
+  let s = `${p.ps}|${p.st}|${p.ecs}`;
+  for (const it of p.items) s += 't' in it ? `|${it.cs}:${it.t}` : `|#${it.c}`;
+  return s;
+}
+
+export function stampLines(doc) {
+  const list = paragraphs => {
+    for (const p of paragraphs) {
+      if (p.lines) p.lineSig = paraSig(p);
+      for (const it of p.items) if (it.lists) for (const l of it.lists) list(l.paragraphs);
+    }
+  };
+  for (const sec of doc.sections) list(sec.paragraphs);
+  return doc;
+}
+
 const lenCache = new WeakMap();
 export function paraLen(p) {
   let n = lenCache.get(p);

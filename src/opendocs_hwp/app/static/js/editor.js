@@ -65,6 +65,7 @@ export class Editor {
   // ------------------------------------------------------------ document --
 
   load(model) {
+    M.stampLines(model);
     this.doc = model;
     this.saved = model;
     this.keyOfTmp = new Map();
@@ -337,7 +338,8 @@ export class Editor {
     }
     const ra = caretRect(this.layout, a);
     const rp = caretRect(this.layout, pos);
-    const below = rp && ra && (rp.pageIndex > ra.pageIndex || (rp.pageIndex === ra.pageIndex && rp.y > ra.y));
+    const ord = r => (r.rec.zone === 'body' ? r.rec.cser : r.pageIndex);
+    const below = rp && ra && (ord(rp) > ord(ra) || (ord(rp) === ord(ra) && rp.y > ra.y));
     return below ? this.lastPos(a.list) : this.firstPos(a.list);
   }
 
@@ -365,7 +367,7 @@ export class Editor {
     const lines = flat.filter(e => e.k === 'line' && (!zone || e.zone === zone));
     let pick = null;
     for (const e of lines) {
-      if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + e.line.height) {
+      if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + Math.max(e.line.height, e.line.ascent + e.line.descent)) {
         if (!pick || e.depth > pick.depth) pick = e;
       }
     }
@@ -459,14 +461,18 @@ export class Editor {
       let threshold = dir > 0 ? cur.y + 1 : cur.y - 1;
       const cell = cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
       if (cell) threshold = dir > 0 ? cell.y + cell.h - 1 : cell.y + 1;
+      const ord = r => (r.zone === 'body' ? r.cser : r.pageIndex);
+      const co = ord(cur);
       let bestKey = null;
       const cands = [];
       for (const r of all) {
         if (r.zone !== cur.zone) continue;
-        const after = r.pageIndex > cur.pageIndex || (r.pageIndex === cur.pageIndex && r.y > threshold);
-        const before = r.pageIndex < cur.pageIndex || (r.pageIndex === cur.pageIndex && r.y + r.line.height < threshold + (cell ? 0 : 1) && r.y < cur.y);
+        // reading order: columns follow each other, then the next page
+        const ro = ord(r);
+        const after = ro > co || (ro === co && r.y > threshold);
+        const before = ro < co || (ro === co && r.y + r.line.height < threshold + (cell ? 0 : 1) && r.y < cur.y);
         if (dir > 0 ? !after : !before) continue;
-        const key = r.pageIndex * 1e7 + r.y;
+        const key = ro * 1e7 + r.y;
         if (bestKey === null || (dir > 0 ? key < bestKey - 1 : key > bestKey + 1)) {
           bestKey = key;
           cands.length = 0;

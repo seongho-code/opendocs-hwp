@@ -5,7 +5,10 @@
 // absolute display list used both for drawing and for hit testing.
 
 import { width100, langOf, isCJK } from './fonts.js';
-import { zeroWidth, OBJECT_KINDS } from './model.js';
+import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
+
+// useStored: break lines where the file's stored line layout says (off: measure only).
+export const options = { useStored: true };
 
 export const MM = 7200 / 25.4;
 
@@ -282,6 +285,90 @@ function prefixBox(prefix, env) {
   return { text: prefix.text, cs: prefix.cs, w: w + gap, tw: w, size: shape.size };
 }
 
+// Lines from the stored line segments of an unedited paragraph, or null when they do not
+// apply (edited, other width, placeholder written by a program, no matching positions).
+function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
+  const segs = p.lines;
+  if (!options.useStored || !segs || p.lineSig !== paraSig(p)) return null;
+  const n = atoms.length;
+  const total = n ? atoms[n - 1].off + atoms[n - 1].len : 0;
+  const tol = Math.max(120, width * 0.004);
+  const startAt = [];
+  let a = 0;
+  for (let k = 0; k < segs.length; k++) {
+    const seg = segs[k];
+    while (a < n && atoms[a].off < seg.start) a++;
+    if (seg.start !== (a < n ? atoms[a].off : total)) return null;
+    startAt.push(a);
+    const x0 = k === 0 ? firstX : restX;
+    const shared = (k > 0 && segs[k - 1].vpos === seg.vpos) || (k + 1 < segs.length && segs[k + 1].vpos === seg.vpos);
+    const avail = width - ps.right - x0;
+    if (seg.x + seg.width > width + tol || seg.x < -tol) return null;
+    if (!shared && Math.abs(seg.width - avail) > tol) return null;
+  }
+  if (segs.length === 1) {
+    // a placeholder segment for a paragraph 한글 has not laid out yet
+    let nat = 0;
+    for (const at of atoms) if (at.type === 'ch') nat += at.w;
+    if (nat > segs[0].width * 1.5) return null;
+  }
+  const sec = env.tabStop || 8000;
+  const lines = [];
+  segs.forEach((seg, k) => {
+    const i = startAt[k];
+    const j = k + 1 < segs.length ? startAt[k + 1] : n;
+    const first = k === 0;
+    const x0 = seg.x;
+    const avail = Math.max(seg.width, 1);
+    const preW = first && pre ? pre.w : 0;
+    let x = preW;
+    const widths = [];
+    let forced = false;
+    for (let m = i; m < j; m++) {
+      const at = atoms[m];
+      let w = at.w;
+      if (at.type === 'tab') {
+        const abs = x0 + x - ps.left;
+        w = (Math.floor(abs / sec) + 1) * sec - abs;
+        if (w < sec / 8) w += sec;
+      } else if (at.type === 'br') {
+        w = 0;
+        forced = true;
+      }
+      widths.push(w);
+      x += w;
+    }
+    let end = i;
+    for (let m = i; m < j; m++) {
+      const at = atoms[m];
+      if (!(at.space || at.type === 'br' || at.type === 'hidden' || at.type === 'anchor')) end = m + 1;
+    }
+    let text = 0;
+    for (let m = i; m < end; m++) text += widths[m - i];
+    // our fonts are wider than the document's: squeeze the line into its stored width
+    const room = avail - preW;
+    if (text > room + 0.5 && text > 0) {
+      const f = Math.max(room / text, 0.6);
+      for (let m = 0; m < widths.length; m++) widths[m] *= f;
+    }
+    const boxes = [];
+    let bx = x0 + preW;
+    for (let m = i; m < j; m++) {
+      boxes.push({ ...atoms[m], x: bx, w: widths[m - i] });
+      bx += widths[m - i];
+    }
+    const next = segs[k + 1];
+    const metrics = lineMetrics(boxes, p, env, ps);
+    lines.push({ start: i < n ? atoms[i].off : total, end: j < n ? atoms[j].off : total, x0, avail, boxes, forced,
+      prefix: first ? pre : null, ...metrics, ascent: seg.baseline, descent: Math.max(seg.height - seg.baseline, 0),
+      text: seg.textHeight, height: next && next.vpos === seg.vpos ? 0 : Math.max(seg.height + seg.spacing, 1),
+      vpos: seg.vpos, stored: true });
+  });
+  lines[lines.length - 1].last = true;
+  for (const line of lines) align(line, ps);
+  return lines;
+}
+
 function layoutLines(p, width, env, prefix) {
   const ps = env.ps(p.ps);
   const sec = env.tabStop || 8000;
@@ -289,6 +376,8 @@ function layoutLines(p, width, env, prefix) {
   const firstX = ps.left + Math.max(ps.indent, 0);
   const restX = ps.left + Math.max(-ps.indent, 0);
   const pre = prefixBox(prefix, env);
+  const fixed = storedLines(p, width, env, ps, atoms, pre, firstX, restX);
+  if (fixed) return { lines: fixed, atoms, ps, stored: true };
   const lines = [];
   let i = 0;
   const n = atoms.length;
@@ -404,12 +493,12 @@ export function layoutParagraph(p, width, env) {
     if (env.labels.has(it.c)) labels += env.labels.get(it.c) + ',';
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
-  const key = `${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}`;
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.text + '/' + prefix.cs : ''}|${labels}|${env.tabStop || 8000}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
   if (hit && hit.env === env.shapesKey) return hit.L;
-  const { lines, atoms, ps } = layoutLines(p, width, env, prefix);
+  const { lines, atoms, ps, stored } = layoutLines(p, width, env, prefix);
   const blocks = [];
   const floats = [];
   for (const a of atoms) {
@@ -420,7 +509,7 @@ export function layoutParagraph(p, width, env) {
     if (wrap === 'BEHIND_TEXT' || wrap === 'IN_FRONT_OF_TEXT' || vrel === 'PAPER' || vrel === 'PAGE') floats.push(a);
     else blocks.push(a);
   }
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats };
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: ps.before || 0, after: ps.after || 0, blocks, floats, stored: !!stored };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
   return L;
@@ -584,11 +673,14 @@ export function placeList(listId, paragraphs, width, env) {
     listCache.set(paragraphs, (byWidth = new Map()));
   }
   let y = 0;
+  let anchor = null; // y of stored vpos 0 while the list is as loaded
+  let dirty = false;
   const entries = [];
   paragraphs.forEach((p, pi) => {
     const L = layoutParagraph(p, width, env);
     const top = y;
     y += L.before;
+    if (!L.stored) dirty = true;
     const blocks = [];
     for (const b of L.blocks) {
       const it = b.item;
@@ -596,9 +688,14 @@ export function placeList(listId, paragraphs, width, env) {
       y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
       blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width), y });
       y += (b.obj.fullH ?? b.obj.h) + m[3];
+      anchor = null;
     }
     const lineYs = [];
     for (const line of L.lines) {
+      if (L.stored && !dirty) {
+        if (anchor === null) anchor = y - line.vpos;
+        y = anchor + line.vpos;
+      }
       lineYs.push(y);
       y += line.height;
     }
@@ -647,6 +744,33 @@ function blockX(it, w, colX, colW, bodyX, bodyW, pageW) {
 
 // ----------------------------------------------------------------- pages --
 
+// Column rectangles of a column definition (item.cols; null: one column) in a page geometry.
+export function columnsOf(def, g) {
+  const W = g.body.w;
+  const n = Math.max(def?.count || 1, 1);
+  const line = def?.line && def.line.type !== 'NONE' ? def.line : null;
+  if (n < 2) return { n: 1, xs: [g.body.x], ws: [W], line: null };
+  let ws;
+  let gaps;
+  if (def.same || !def.widths?.length) {
+    const gap = def.gap || 0;
+    ws = Array(n).fill(Math.max((W - gap * (n - 1)) / n, 500));
+    gaps = Array(n).fill(gap);
+  } else {
+    ws = def.widths.slice(0, n);
+    gaps = (def.gaps?.length ? def.gaps : Array(n).fill(def.gap || 0)).slice(0, n);
+    while (ws.length < n) ws.push(ws[ws.length - 1] || W / n);
+    while (gaps.length < n) gaps.push(def.gap || 0);
+  }
+  const xs = [];
+  let x = g.body.x;
+  for (let k = 0; k < n; k++) {
+    xs.push(x);
+    x += ws[k] + gaps[k];
+  }
+  return { n, xs, ws, line };
+}
+
 export function geometry(sec) {
   const pg = sec.page;
   let W = pg.width;
@@ -683,14 +807,77 @@ export function layoutDocument(doc, env) {
   let empty = true;
   let g = null;
   let si = 0;
+  // columns: the definition in force, the current column and the region they started at
+  let cols = null;
+  let col = 0;
+  let cx = 0;
+  let cw = 0;
+  let regionTop = 0;
+  let regionMax = 0;
+  let serial = 0; // reading order of columns, over the whole document
+  // unedited text keeps 한글's vertical positions (anchor = y of vpos 0); lastV: vpos of the previous line
+  let anchor = null;
+  let lastV = null;
+  let dirty = false;
 
+  const syncCols = () => {
+    cx = cols.xs[col];
+    cw = cols.ws[col];
+    serial += 1;
+  };
+  // Separator lines of the columns that ended at `y`.
+  const finishRegion = () => {
+    if (!page || cols.n < 2 || !cols.line) return;
+    const y1 = Math.max(regionMax, y);
+    if (y1 <= regionTop) return;
+    const xs = [];
+    for (let k = 0; k + 1 < cols.n; k++) xs.push((cols.xs[k] + cols.ws[k] + cols.xs[k + 1]) / 2);
+    page.items.push({ k: 'colsep', xs, y0: regionTop, y1, line: cols.line, cs: serial });
+  };
   const newPage = () => {
+    if (page) finishRegion();
     pageNo += 1;
     page = { index: pages.length, si, number: pageNo, width: g.width, height: g.height, g, items: [], notes: [],
       notesH: 0, header: pickFurniture(headers, pageNo), footer: pickFurniture(footers, pageNo), pageNum };
     pages.push(page);
     y = g.body.y;
     empty = true;
+    col = 0;
+    regionTop = y;
+    regionMax = y;
+    anchor = null;
+    lastV = null;
+    syncCols();
+  };
+  // Next column, or the next page after the last column.
+  const advance = () => {
+    if (col + 1 < cols.n) {
+      regionMax = Math.max(regionMax, y);
+      col += 1;
+      y = regionTop;
+      empty = true;
+      anchor = null;
+      lastV = null;
+      syncCols();
+    } else {
+      newPage();
+    }
+  };
+  const setCols = def => {
+    const same = cols && def.n === cols.n && def.xs.every((v, k) => Math.abs(v - cols.xs[k]) < 1) &&
+      def.ws.every((v, k) => Math.abs(v - cols.ws[k]) < 1) && JSON.stringify(def.line) === JSON.stringify(cols.line);
+    if (same) return;
+    if (page) {
+      finishRegion();
+      y = Math.max(y, regionMax);
+    }
+    cols = def;
+    col = 0;
+    regionTop = y;
+    regionMax = y;
+    anchor = null;
+    lastV = null;
+    syncCols();
   };
   const bottom = () => g.body.y + g.body.h - page.notesH;
   const furniture = it => {
@@ -736,11 +923,11 @@ export function layoutDocument(doc, env) {
     const it = a.item;
     const T = a.obj;
     const m = it.outMargin || [0, 0, 0, 0];
-    const x = blockX(it, T.w, g.body.x, g.body.w, g.body.x, g.body.w, g.width);
+    const x = blockX(it, T.w, cx, cw, g.body.x, g.body.w, g.width);
     y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
     const cap = T.cap;
     if (cap && cap.side === 'TOP') {
-      if (y + cap.h > bottom() && !empty) newPage();
+      if (y + cap.h > bottom() && !empty) advance();
       page.items.push({ k: 'caption', R: cap.R, x, y, zone });
       y += cap.h + cap.gap;
     }
@@ -752,7 +939,8 @@ export function layoutDocument(doc, env) {
       while (r1 < T.rows && y + head + (T.yb[r1 + 1] - T.yb[r]) <= bottom()) r1 += 1;
       if (r1 === r) {
         if (!empty) {
-          newPage();
+          advance();
+          dirty = true;
           repeat = r > 0 ? T.headerRows : 0;
           continue;
         }
@@ -763,13 +951,14 @@ export function layoutDocument(doc, env) {
       empty = false;
       r = r1;
       if (r < T.rows) {
-        newPage();
+        advance();
+        dirty = true;
         repeat = T.headerRows && r >= T.headerRows ? T.headerRows : 0;
       }
     }
     if (cap && cap.side !== 'TOP') {
       y += cap.gap;
-      if (y + cap.h > bottom() && !empty) newPage();
+      if (y + cap.h > bottom() && !empty) advance();
       page.items.push({ k: 'caption', R: cap.R, x, y, zone });
       y += cap.h;
     }
@@ -779,8 +968,8 @@ export function layoutDocument(doc, env) {
     const it = a.item;
     const m = it.outMargin || [0, 0, 0, 0];
     const h = a.obj.h + m[2] + m[3] + Math.max(it.pos?.vertOffset || 0, 0);
-    if (y + h > bottom() && !empty) newPage();
-    const x = blockX(it, a.obj.w, g.body.x, g.body.w, g.body.x, g.body.w, g.width);
+    if (y + h > bottom() && !empty) advance();
+    const x = blockX(it, a.obj.w, cx, cw, g.body.x, g.body.w, g.width);
     y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
     page.items.push({ k: 'object', O: a.obj, x, y, list, pi, zone });
     y += a.obj.h + m[3];
@@ -789,7 +978,7 @@ export function layoutDocument(doc, env) {
   const placeFloat = (a, paraTop, list, pi) => {
     const it = a.item;
     const pos = it.pos || {};
-    const [fx, fy] = floatXY(it, a.obj.w, a.obj.h, paraTop, g.body.x, g.body.w, g);
+    const [fx, fy] = floatXY(it, a.obj.w, a.obj.h, paraTop, cx, cw, g);
     const entry = a.obj.kind === 'table'
       ? { k: 'table', T: a.obj, x: fx, y: fy, r0: 0, r1: a.obj.rows, repeat: 0, list, pi, float: true }
       : { k: 'object', O: a.obj, x: fx, y: fy, list, pi, float: true };
@@ -797,22 +986,41 @@ export function layoutDocument(doc, env) {
     page.items.push(entry);
   };
 
-  const flow = (list, paragraphs, zone, width) => {
+  const flow = (list, paragraphs, zone) => {
+    anchor = null;
+    lastV = null;
+    dirty = false;
     paragraphs.forEach((p, pi) => {
-      const L = layoutParagraph(p, width, env);
+      for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols) setCols(columnsOf(it.cols, g));
+      const L = layoutParagraph(p, cw, env);
       if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
+      else if (p.columnBreak && !empty) advance();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
+      if (!L.stored) dirty = true;
       const paraTop = y;
       const paraPage = page;
       y += L.before;
       for (const b of L.blocks) {
         if (b.obj.kind === 'table') placeTable(b, list, pi, zone);
         else placeObject(b, list, pi, zone);
+        anchor = null;
+        lastV = null;
       }
       L.lines.forEach((line, li) => {
-        const need = line.ascent + line.descent + noteHeight(line, L);
-        if (y + need > bottom() && !empty) newPage();
-        page.items.push({ k: 'line', list, pi, L, li, x: g.body.x, y, zone, cx0: g.body.x, cx1: g.body.x + g.body.w });
+        const snap = L.stored && !dirty;
+        if (snap) {
+          // 한글 started a new column or page where the stored position goes back
+          if (lastV !== null && line.vpos < lastV && !empty) advance();
+        } else {
+          const need = line.ascent + line.descent + noteHeight(line, L);
+          if (y + need > bottom() && !empty) advance();
+        }
+        if (snap) {
+          if (anchor === null) anchor = y - line.vpos;
+          y = anchor + line.vpos;
+          lastV = line.vpos;
+        }
+        page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial });
         addNotes(line);
         y += line.height;
         empty = false;
@@ -832,9 +1040,11 @@ export function layoutDocument(doc, env) {
     g = geometry(sec);
     env.tabStop = sec.tabStop || 8000;
     if (sec.pageStart) pageNo = sec.pageStart - 1;
+    setCols(columnsOf(null, g));
     newPage();
-    flow(`s${k}`, sec.paragraphs, 'body', g.body.w);
+    flow(`s${k}`, sec.paragraphs, 'body');
   });
+  if (page) finishRegion();
 
   // endnotes follow the text of the last section
   const endnotes = [];
@@ -847,12 +1057,13 @@ export function layoutDocument(doc, env) {
   };
   for (const sec of doc.sections) collect(sec.paragraphs);
   if (endnotes.length) {
+    setCols(columnsOf(null, g));
     y += NOTE_GAP_ABOVE;
     if (y > bottom()) newPage();
     page.items.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
     y += NOTE_GAP_BELOW;
     for (const it of endnotes) {
-      if (it.lists?.[0]) flow(`${it.c}:0`, it.lists[0].paragraphs, 'endnote', g.body.w);
+      if (it.lists?.[0]) flow(`${it.c}:0`, it.lists[0].paragraphs, 'endnote');
       y += NOTE_BETWEEN;
     }
   }
@@ -876,6 +1087,7 @@ export function flatten(page, env) {
   const front = page.items.filter(e => !e.behind);
   for (const e of behind) emit(e, out, env, 0);
   // header and footer
+  curSerial = 0;
   const g = page.g;
   for (const [ctrl, box, zone] of [[page.header, g.headerBox, 'header'], [page.footer, g.footerBox, 'footer']]) {
     if (!ctrl || !ctrl.lists?.[0]) continue;
@@ -887,6 +1099,7 @@ export function flatten(page, env) {
   }
   for (const e of front) emit(e, out, env, 0, page);
   // footnotes at the bottom of the body
+  curSerial = 0;
   if (page.notes.length) {
     let y = g.body.y + g.body.h - page.notesH + NOTE_GAP_ABOVE;
     out.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
@@ -958,7 +1171,10 @@ function pageNumberShape(env) {
   return st ? st.charShape : 0;
 }
 
+let curSerial = 0; // reading-order id of the column being emitted
+
 function emit(e, out, env, depth, page) {
+  curSerial = e.cs ?? 0;
   if (e.k === 'line') {
     emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page);
   } else if (e.k === 'table') {
@@ -967,7 +1183,7 @@ function emit(e, out, env, depth, page) {
     emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page);
   } else if (e.k === 'caption') {
     emitList(e.R, e.x, e.y, out, env, depth, e.zone || 'body', e.x, e.x + e.R.width, page);
-  } else if (e.k === 'rule') {
+  } else if (e.k === 'rule' || e.k === 'colsep') {
     out.push(e);
   }
 }
@@ -990,7 +1206,7 @@ function emitObject(O, x, y, out, env, depth, zone, page) {
 
 function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page) {
   const line = L.lines[li];
-  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number });
+  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial });
   for (const b of line.boxes) {
     if (b.type !== 'obj') continue;
     const it = b.item;

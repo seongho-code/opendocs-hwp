@@ -17,8 +17,8 @@ from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _unit
 from .hwpx_model import mat_mul
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_unique_keys, color_hex, merged_items, new_shapes,
-    shallow,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_unique_keys, color_hex, line_list, merged_items,
+    new_shapes, shallow,
 )
 
 #: Character controls shown as text in the editor, and back.
@@ -382,6 +382,35 @@ class _Inline:
 # ---------------------------------------------------------------------------
 
 
+def _column_def(data: bytes) -> dict:
+    """CTRL_HEADER of a column definition ("cold") -> {"count", "type", ...} (see common.py)."""
+    attr, gap = struct.unpack_from("<HH", data, 4) if len(data) >= 8 else (4, 0)
+    count = max(attr >> 2 & 0xFF, 1)
+    same = bool(attr >> 12 & 1)
+    rest = data[8:]
+    widths: list[int] = []
+    gaps: list[int] = []
+    if not same:
+        size = len(rest) - 8  # minus attr2, line type, line width, color
+        if size >= 4 * count:  # (width, gap) per column
+            pairs = struct.unpack_from(f"<{2 * count}H", rest)
+            widths, gaps = list(pairs[0::2]), list(pairs[1::2])
+        elif size >= 2 * count:
+            widths = list(struct.unpack_from(f"<{count}H", rest))
+            gaps = [gap] * (count - 1) + [0]
+        else:
+            same = True
+    line = None
+    if len(rest) >= 8:
+        _a2, ltype, lwidth, lcolor = struct.unpack_from("<HBBI", rest, len(rest) - 8)
+        if ltype and ltype < len(BORDER_TYPES) and BORDER_TYPES[ltype] != "NONE":
+            line = {"type": BORDER_TYPES[ltype], "width": BORDER_WIDTHS[lwidth] if lwidth < len(BORDER_WIDTHS) else 0.12,
+                    "color": color_hex(lcolor) or "#000000"}
+    return {"count": count, "type": ["NEWSPAPER", "BALANCED_NEWSPAPER", "PARALLEL"][min(attr & 3, 2)],
+            "layout": ["LEFT", "RIGHT", "MIRROR"][min(attr >> 10 & 3, 2)], "same": same, "gap": gap,
+            "widths": widths, "gaps": gaps, "line": line}
+
+
 class Hwp5Adapter:
     format = "hwp"
 
@@ -478,7 +507,9 @@ class Hwp5Adapter:
         pos = 0
         ci = 0
         ecs = shape_at(0)
+        offsets: dict[int, int] = {}  # text position (as the line segments count) -> model offset
         for tok in toks:
+            offsets[pos] = len(items)  # every character and control is one model position
             cs = shape_at(pos)
             if tok.code == 13:
                 ecs = cs
@@ -500,6 +531,12 @@ class Hwp5Adapter:
         paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
                      "ecs": ecs, "items": merged_items(items)}
         self.baseline[key] = shallow(paragraph)
+        seg = node.child(R.TAG_PARA_LINE_SEG)
+        if seg is not None and len(seg.rec.data) >= 36:
+            d = seg.rec.data
+            lines = line_list([struct.unpack_from("<8iI", d, 36 * k) for k in range(len(d) // 36)], offsets)
+            if lines:
+                paragraph["lines"] = lines
         return paragraph
 
     def _control(self, node: Node, raw: bytes, cs: int) -> dict:
@@ -535,6 +572,8 @@ class Hwp5Adapter:
                     item["lists"] = lists
         elif kind == "equation":
             item.update(object_common(data))
+        elif kind == "cold":
+            item["cols"] = _column_def(data)
         if item["kind"] in ("table", "picture", "shape", "equation", "ole"):
             self._caption(node, item)
         elif kind in ("header", "footer"):

@@ -15,6 +15,13 @@ lists (table cells, headers, notes) carry ``"lists": [{"key", "paragraphs", ...}
 Special characters inside text: tab "\\t", line break "\\n", non-breaking space
 U+00A0, fixed-width space U+2007, hyphen U+00AD.
 
+A paragraph that still has its stored line layout also carries ``"lines"``: one
+``{"start", "vpos", "height", "textHeight", "baseline", "spacing", "x", "width", "flags"}``
+per stored line segment (``start`` as a model offset, the rest in HWPUNIT). It is read-only
+display information: not part of ``shallow()`` and never sent back. Control items
+``kind == "cold"`` carry ``"cols"`` (the column definition: ``count``, ``type``, ``layout``,
+``same``, ``gap``, ``widths``, ``gaps``, ``line``).
+
 Keys name the original objects (paragraph elements or records) so that saving
 writes back only what changed and moves controls instead of re-creating them.
 """
@@ -90,6 +97,37 @@ def shallow(paragraph: dict) -> dict:
     out = {k: paragraph.get(k) for k in PARAGRAPH_FIELDS}
     out["items"] = [{"c": it["c"], "cs": it["cs"]} if "c" in it else {"t": it["t"], "cs": it["cs"]}
                     for it in paragraph["items"]]
+    return out
+
+
+def line_list(segs: list[tuple], offsets: dict[int, int]) -> list[dict] | None:
+    """Stored line segments as model lines, or None when they cannot be trusted.
+
+    ``segs`` are (start, vpos, height, textHeight, baseline, spacing, x, width, flags)
+    with ``start`` counted like the file counts text (an extended control or tab
+    takes 8 positions); ``offsets`` maps each such position that begins an item (and
+    the paragraph end) to its model offset. Segments written by this library's
+    writers (width 0: a placeholder that 한글 lays out again) are not trusted.
+    """
+    if not segs:
+        return None
+    ordered = sorted(offsets)
+    out: list[dict] = []
+    last = -1
+    for k, (start, vpos, height, text_h, base, spacing, x, width, flags) in enumerate(segs):
+        if width <= 0 or height <= 0 or (k == 0 and start != 0):
+            return None
+        at = offsets.get(start)
+        if at is None:
+            nxt = next((w for w in ordered if w >= start), None)
+            if nxt is None:
+                return None
+            at = offsets[nxt]
+        if at <= last:
+            return None
+        last = at
+        out.append({"start": at, "vpos": vpos, "height": height, "textHeight": text_h, "baseline": base,
+                    "spacing": spacing, "x": x, "width": width, "flags": flags})
     return out
 
 

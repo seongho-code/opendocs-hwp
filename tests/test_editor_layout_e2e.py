@@ -1,0 +1,205 @@
+"""Layout fidelity in the browser editor: stored line breaks and page breaks of
+unedited paragraphs, re-flow after an edit, and multi-column sections.
+
+Skipped when Chrome or Chromium is not installed (see test_editor_e2e.py).
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from cdp import Chrome, CDPError, find_chrome
+from layout_helpers import hwp_with_lines, hwpx_with_columns, hwpx_with_lines
+from opendocs_hwp import HwpxDocument
+from opendocs_hwp.app.server import EditorServer
+from opendocs_hwp.hwp5.validate import validate_hwp
+from opendocs_hwp.hwpx.editor import HwpxFile
+from opendocs_hwp.hwpx.validate import validate_hwpx
+from test_editor_e2e import Page
+
+pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = EditorServer(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    try:
+        c = Chrome(1280, 1000)
+    except CDPError as exc:
+        pytest.skip(f"Chrome did not start: {exc}")
+    yield c
+    c.close()
+
+
+LONG = "가나다라마바사아자차카타파하"  # 14 characters: one line when measured
+
+
+def stored_document(path, fmt: str):
+    """Three paragraphs; the first has 3 stored lines (breaks after 5 and 9 characters), the
+    third starts again at vpos 0 (한글 began a second page there)."""
+    doc = HwpxDocument()
+    doc.add_paragraph(LONG)
+    doc.add_paragraph("둘째 문단")
+    doc.add_paragraph("셋째 문단")
+    # secd + cold take 16 text positions in the first paragraph
+    segs = [[(0, 0), (16 + 5, 1600), (16 + 9, 3200)], [(0, 4800)], [(0, 0)]]
+    if fmt == "hwpx":
+        path.write_bytes(hwpx_with_lines(doc.to_bytes(), segs))
+    else:
+        path.write_bytes(hwp_with_lines(doc.to_hwp_bytes(), segs))
+    return path
+
+
+def breaks(chrome, list_id="s0", para=0):
+    return chrome.js(f"""(async () => {{
+      const L = await import('/js/layout.js');
+      return L.indexLines(editor.layout).byPara.get('{list_id}#{para}').map(r => r.line.start);
+    }})()""")
+
+
+@pytest.mark.parametrize("fmt", ["hwpx", "hwp"])
+def test_unedited_paragraph_breaks_where_the_file_says(server, chrome, tmp_path, fmt):
+    path = stored_document(tmp_path / f"stored.{fmt}", fmt)
+    page = Page(chrome, server, path)
+    # model offsets: secd 0, cold 1, then the text; breaks after 5 and 9 characters
+    assert breaks(chrome) == [0, 7, 11]
+    # the stored vpos of the third paragraph goes back to 0: a second page
+    assert chrome.js("editor.layout.pages.length") == 2
+    assert chrome.js("editor.layout.pages[1].items.some(e => e.k === 'line' && e.pi === 2)") is True
+
+    # typing into it re-flows it with the measuring layout (the paragraph is a new object without lines)
+    chrome.js("(() => { const e = {list: 's0', para: 0, off: 16}; editor.setSel(e, e); })()")
+    chrome.type("!")
+    assert page.texts()[0] == LONG + "!"
+    assert breaks(chrome) == [0]
+    # the paragraphs after the edit follow the text flow instead of the stored page break
+    assert chrome.js("editor.layout.pages.length") == 1
+    # undo brings the stored layout back
+    page.key("z", mod=True)
+    assert page.texts()[0] == LONG
+    assert breaks(chrome) == [0, 7, 11]
+    assert chrome.js("editor.layout.pages.length") == 2
+
+    # caret moves down through the stored lines and a click lands in the right line
+    chrome.js("editor.setSel({list: 's0', para: 0, off: 3}, {list: 's0', para: 0, off: 3})")
+    page.key("ArrowDown")
+    assert chrome.js("[editor.sel.focus.para, editor.sel.focus.off >= 7 && editor.sel.focus.off <= 11]") == [0, True]
+    page.key("ArrowDown")
+    page.key("ArrowDown")
+    assert chrome.js("editor.sel.focus.para") == 1
+    x, y = page.line_point("s0", 0)
+    page.click(x, y)
+    assert chrome.js("editor.sel.focus.para") == 0 and chrome.js("editor.sel.focus.off") <= 7
+
+    # saving writes the edit; the other paragraphs keep their stored layout
+    page.click(*page.line_point("s0", 1))
+    page.key("End")
+    chrome.type("?")
+    page.save()
+    data = path.read_bytes()
+    assert (validate_hwpx(data) if fmt == "hwpx" else validate_hwp(data)) == []
+    text = HwpxFile.open(path).text if fmt == "hwpx" else None
+    if text is not None:
+        assert "둘째 문단?" in text
+    from opendocs_hwp.app.server import load
+    saved = load(data).export()["sections"][0]["paragraphs"]
+    assert [l["start"] for l in saved[0]["lines"]] == [0, 7, 11]
+    assert page.errors() == []
+
+
+def columns_document(path, *, count=2, rows=70, fmt="hwpx"):
+    doc = HwpxDocument()
+    for k in range(rows):
+        doc.add_paragraph(f"줄 {k}")
+    data = hwpx_with_columns(doc.to_bytes(), count, 2000)
+    if fmt == "hwp":
+        from opendocs_hwp.hwp5.writer import hwpx_to_hwp
+        data = hwpx_to_hwp(data)
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.parametrize("fmt", ["hwpx", "hwp"])
+def test_two_columns(server, chrome, tmp_path, fmt):
+    path = columns_document(tmp_path / f"cols.{fmt}", fmt=fmt)
+    page = Page(chrome, server, path)
+    info = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      const recs = L.indexLines(editor.layout).all.filter(r => r.zone === 'body');
+      const xs = [...new Set(recs.map(r => Math.round(r.x)))].sort((a, b) => a - b);
+      const col2 = recs.filter(r => Math.round(r.x) === xs[1]);
+      const seps = editor.layout.pages[0].flat.filter(e => e.k === 'colsep');
+      return {pages: editor.layout.pages.length, xs, col1: recs.filter(r => Math.round(r.x) === xs[0]).length,
+              col2: col2.length, firstCol2: col2[0].pi, seps: seps.map(s => ({xs: s.xs, y0: s.y0, y1: s.y1})),
+              widths: [...new Set(recs.map(r => Math.round(r.cx1 - r.cx0)))]};
+    })()""")
+    assert info["pages"] == 1
+    assert len(info["xs"]) == 2 and info["xs"][0] == 8504 and info["xs"][1] == 8504 + 20260 + 2000
+    assert info["widths"] == [20260]
+    assert info["col1"] + info["col2"] == 70 and info["col2"] > 0 and info["col1"] > 30
+    assert info["firstCol2"] == info["col1"]
+    assert len(info["seps"]) == 1 and info["seps"][0]["xs"] == [8504 + 20260 + 1000]
+    assert info["seps"][0]["y1"] > info["seps"][0]["y0"]
+    assert chrome.js("document.querySelector('.page svg.content').innerHTML.includes('<line')") is True
+
+    last1, first2 = info["col1"] - 1, info["col1"]
+    # arrow down at the end of the first column continues at the top of the second
+    chrome.js(f"editor.setSel({{list: 's0', para: {last1}, off: 4}}, {{list: 's0', para: {last1}, off: 4}})")
+    page.key("ArrowDown")
+    assert chrome.js("editor.sel.focus.para") == first2
+    page.key("ArrowUp")
+    assert chrome.js("editor.sel.focus.para") == last1
+    # hit testing in the second column
+    x, y = page.line_point("s0", first2 + 3)
+    page.click(x, y)
+    assert chrome.js("editor.sel.focus.para") == first2 + 3
+    chrome.type("X")
+    assert page.texts()[first2 + 3].endswith("X") or "X" in page.texts()[first2 + 3]
+    page.save()
+    data = path.read_bytes()
+    assert (validate_hwpx(data) if fmt == "hwpx" else validate_hwp(data)) == []
+    assert page.errors() == []
+
+
+def test_stored_positions_decide_where_columns_break(server, chrome, tmp_path):
+    """The stored vpos goes back to 0 after 30 lines: 한글 started the second column there
+    (measuring alone would fill 41 lines first); an edit before it drops that rule."""
+    doc = HwpxDocument()
+    for k in range(70):
+        doc.add_paragraph(f"줄 {k}")
+    data = hwpx_with_columns(doc.to_bytes(), 2, 2000)
+    segs = [[(0, (k % 30) * 1600)] for k in range(70)]
+    path = tmp_path / "stored_cols.hwpx"
+    path.write_bytes(hwpx_with_lines(data, segs, width=20260))
+    page = Page(chrome, server, path)
+
+    def column_of(para):
+        return chrome.js(f"""(async () => {{
+          const L = await import('/js/layout.js');
+          const r = L.indexLines(editor.layout).byPara.get('s0#{para}')[0];
+          return [Math.round(r.x), Math.round(r.y)];
+        }})()""")
+
+    assert column_of(29)[0] == 8504 and column_of(30)[0] == 8504 + 22260
+    assert column_of(30)[1] == column_of(0)[1]  # the second column starts level with the first
+    assert column_of(60)[0] == 8504  # a third run of 30 lines goes back to a new page, first column
+    assert chrome.js("editor.layout.pages.length") == 2
+    page.click(*page.line_point("s0", 3))
+    page.key("End")
+    chrome.type("!")
+    # after the edit the lines flow by measure: the first column holds more than 30 lines
+    assert column_of(35)[0] == 8504
+    assert chrome.js("editor.layout.pages.length") == 1
+    page.save()
+    assert validate_hwpx(path.read_bytes()) == []
+    assert page.errors() == []

@@ -16,7 +16,7 @@ from ..hwpx import namespaces as ns
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
 from ..hwpx.header import Font
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_unique_keys, merged_items, new_shapes, shallow,
+    BORDER_TYPES, LANGS, EditError, Registry, check_unique_keys, line_list, merged_items, new_shapes, shallow,
 )
 
 HP = "{%s}" % ns.HP
@@ -349,7 +349,42 @@ class HwpxAdapter:
                      "pageBreak": p.get("pageBreak") == "1", "columnBreak": p.get("columnBreak") == "1",
                      "ecs": ecs, "items": merged_items(items)}
         self.baseline[key] = shallow(paragraph)
+        cache = p.find(HP + "linesegarray")
+        if cache is not None and len(cache):
+            # text positions count like HWP 5.0: a tab or any control takes 8
+            offsets: dict[int, int] = {}
+            wpos = moff = 0
+            for it in items:
+                if "c" in it:
+                    offsets[wpos] = moff
+                    wpos += 8
+                    moff += 1
+                else:
+                    for ch in it["t"]:
+                        offsets[wpos] = moff
+                        n = 2 if ord(ch) > 0xFFFF else 1
+                        wpos += 8 if ch == "\t" else n
+                        moff += n
+            offsets[wpos] = moff
+            segs = [tuple(_int(s.get(k)) for k in ("textpos", "vertpos", "vertsize", "textheight", "baseline",
+                                                   "spacing", "horzpos", "horzsize", "flags")) for s in cache]
+            lines = line_list(segs, offsets)
+            if lines:
+                paragraph["lines"] = lines
         return paragraph
+
+    @staticmethod
+    def _column_def(cp: ET.Element) -> dict:
+        sizes = cp.findall(HP + "colSz")
+        same = cp.get("sameSz", "1") == "1" or not sizes
+        line = cp.find(HP + "colLine")
+        ltype = line.get("type", "NONE") if line is not None else "NONE"
+        return {"count": max(_int(cp.get("colCount"), 1), 1), "type": cp.get("type", "NEWSPAPER"),
+                "layout": cp.get("layout", "LEFT"), "same": same, "gap": _int(cp.get("sameGap")),
+                "widths": [] if same else [_int(c.get("width")) for c in sizes],
+                "gaps": [] if same else [_int(c.get("gap")) for c in sizes],
+                "line": {"type": ltype, "width": _width_mm(line.get("width")), "color": _color(line.get("color")) or "#000000"}
+                if line is not None and ltype != "NONE" else None}
 
     def _control(self, el: ET.Element, cs: int) -> dict:
         key = self.reg.key(el)
@@ -365,7 +400,9 @@ class HwpxAdapter:
             item["kind"] = kind
             if inner is None:
                 return item
-            if kind in ("header", "footer"):
+            if kind == "cold":
+                item["cols"] = self._column_def(inner)
+            elif kind in ("header", "footer"):
                 item["apply"] = inner.get("applyPageType", "BOTH")
                 item["lists"] = self._lists(inner)
             elif kind in ("footnote", "endnote"):
