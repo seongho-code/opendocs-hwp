@@ -23,7 +23,7 @@ html, body {
 
 body {
   display: grid;
-  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: auto auto auto 1fr auto;
   height: 100vh;
 }
 
@@ -69,6 +69,28 @@ body {
 .toolbar button:disabled { opacity: 0.4; cursor: default; }
 .toolbar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 .zoom { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+
+.formatbar { padding: 3px 8px; }
+.formatbar .group { align-items: center; }
+.formatbar select, .formatbar input:not([type="color"]) {
+  font: inherit; height: 26px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: var(--text);
+}
+.formatbar .w-style { width: 120px; }
+.formatbar .w-face { width: 140px; }
+.formatbar .w-size { width: 62px; }
+.formatbar button.fmt { min-width: 28px; height: 26px; justify-content: center; padding: 2px 5px; }
+.formatbar button.fmt[aria-pressed="true"] { background: #dbe6fd; border-color: #b9cdf6; }
+.formatbar .glyph { font-family: "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; font-size: 14px; line-height: 1; }
+.formatbar .glyph sup, .formatbar .glyph sub { font-size: 9px; }
+.formatbar .swatch {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 30px; height: 26px; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+.formatbar .swatch:hover { background: #e9ecf1; border-color: #dde1e7; }
+.formatbar .swatch svg { width: 15px; height: 15px; }
+.formatbar .swatch .bar { width: 16px; height: 3px; margin-top: 1px; border-radius: 1px; background: #000; }
+.formatbar .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.formatbar .inline-label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .zoom select { font: inherit; padding: 2px 4px; border-radius: 5px; border: 1px solid var(--line); background: #fff; }
 
 #workspace {
@@ -199,3 +221,4 @@ dialog .save-only input, dialog .save-only select { font: inherit; padding: 5px 
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 dialog .buttons button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
 dialog .buttons button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.formatbar i.glyph { display: inline-block; transform: skewX(-12deg); font-style: normal; }

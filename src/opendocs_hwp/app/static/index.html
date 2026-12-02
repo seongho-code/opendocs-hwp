@@ -37,6 +37,49 @@
     </label>
   </div>
 </nav>
+<nav class="toolbar formatbar" aria-label="서식 도구 모음">
+  <div class="group">
+    <select id="fmt-style" class="w-style" title="스타일"></select>
+  </div>
+  <div class="group">
+    <input id="fmt-face" class="w-face" list="fmt-faces" title="글꼴" spellcheck="false" autocomplete="off">
+    <datalist id="fmt-faces"></datalist>
+    <input id="fmt-size" class="w-size" type="number" min="1" max="4096" step="0.5" list="fmt-sizes" title="글자 크기(pt)">
+    <datalist id="fmt-sizes"><option value="8"><option value="9"><option value="10"><option value="11"><option value="12"><option value="14"><option value="16"><option value="18"><option value="20"><option value="24"><option value="28"><option value="32"><option value="36"><option value="48"><option value="72"></datalist>
+    <button id="fmt-bigger" class="fmt" title="글자 크게 (⌘] / Alt+Shift+E)"><span class="glyph">가<sup>+</sup></span></button>
+    <button id="fmt-smaller" class="fmt" title="글자 작게 (⌘[ / Alt+Shift+R)"><span class="glyph">가<sup>−</sup></span></button>
+  </div>
+  <div class="group">
+    <button id="fmt-bold" class="fmt" aria-pressed="false" title="진하게 (⌘B / Ctrl+B)"><b class="glyph">가</b></button>
+    <button id="fmt-italic" class="fmt" aria-pressed="false" title="기울임 (⌘I / Ctrl+I)"><i class="glyph">가</i></button>
+    <button id="fmt-underline" class="fmt" aria-pressed="false" title="밑줄 (⌘U / Ctrl+U)"><u class="glyph">가</u></button>
+    <button id="fmt-strike" class="fmt" aria-pressed="false" title="취소선"><s class="glyph">가</s></button>
+    <button id="fmt-sup" class="fmt" aria-pressed="false" title="위 첨자"><span class="glyph">x<sup>2</sup></span></button>
+    <button id="fmt-sub" class="fmt" aria-pressed="false" title="아래 첨자"><span class="glyph">x<sub>2</sub></span></button>
+  </div>
+  <div class="group">
+    <label class="swatch" title="글자 색"><span class="glyph">가</span><span class="bar" id="fmt-color-bar"></span><input type="color" id="fmt-color" value="#000000"></label>
+    <label class="swatch" title="형광펜"><svg viewBox="0 0 20 20"><path d="M4 15l2-5 7-7 3 3-7 7z M4 15l3 1" /></svg><span class="bar" id="fmt-shade-bar"></span><input type="color" id="fmt-shade" value="#ffff00"></label>
+    <button id="fmt-noshade" class="fmt" title="형광펜 지우기"><svg viewBox="0 0 20 20"><path d="M5 5l10 10 M15 5L5 15" /></svg></button>
+  </div>
+  <div class="group">
+    <button id="fmt-justify" class="fmt" data-align="JUSTIFY" aria-pressed="false" title="양쪽 정렬 (⇧⌘M / Ctrl+Shift+M)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h14 M3 12h14 M3 16h14" /></svg></button>
+    <button id="fmt-left" class="fmt" data-align="LEFT" aria-pressed="false" title="왼쪽 정렬 (⇧⌘L / Ctrl+Shift+L)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h9 M3 12h14 M3 16h9" /></svg></button>
+    <button id="fmt-center" class="fmt" data-align="CENTER" aria-pressed="false" title="가운데 정렬 (⇧⌘C / Ctrl+Shift+C)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M5.5 8h9 M3 12h14 M5.5 16h9" /></svg></button>
+    <button id="fmt-right" class="fmt" data-align="RIGHT" aria-pressed="false" title="오른쪽 정렬 (⇧⌘R / Ctrl+Shift+R)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M8 8h9 M3 12h14 M8 16h9" /></svg></button>
+    <button id="fmt-distribute" class="fmt" data-align="DISTRIBUTE" aria-pressed="false" title="배분 정렬 (⇧⌘T / Ctrl+Shift+T)"><svg viewBox="0 0 20 20"><path d="M3 4h14 M3 8h14 M3 12h14 M3 16h2 M9 16h2 M15 16h2" /></svg></button>
+  </div>
+  <div class="group">
+    <label class="inline-label" title="줄 간격">줄 간격
+      <select id="fmt-line">
+        <option value="100">100%</option><option value="130">130%</option><option value="150">150%</option>
+        <option value="160">160%</option><option value="180">180%</option><option value="200">200%</option>
+        <option value="250">250%</option><option value="300">300%</option>
+        <option value="other" hidden>기타</option>
+      </select>
+    </label>
+  </div>
+</nav>
 <main id="workspace" tabindex="-1"></main>
 <footer class="statusbar">
   <span id="st-page"></span>

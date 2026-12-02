@@ -8,6 +8,11 @@ import { renderPage, renderGuides } from './render.js';
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const MIME = 'application/x-opendocs-hwp';
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+// Everything that makes two shapes look the same (not their id).
+function shapeKey(sh) {
+  return JSON.stringify(Object.keys(sh).filter(k => k !== 'id' && k !== 'base' && k !== 'gap').sort().map(k => [k, sh[k]]));
+}
 const objIds = new WeakMap();
 let objSerial = 0;
 const oid = o => {
@@ -310,6 +315,7 @@ export class Editor {
 
   setSel(anchor, focus = anchor, { keepGoal = false } = {}) {
     this.sel = { anchor, focus };
+    this.pending = null;
     if (!keepGoal) this.goalX = null;
     this.lastEdit = null;
     this.paintSelection();
@@ -570,8 +576,7 @@ export class Editor {
   insertInline(text, { merge = 'type' } = {}) {
     if (!text) return;
     const { doc, pos } = this.withoutSelection();
-    const p = M.paraAt(doc, pos);
-    const cs = M.shapeAt(p, pos.off);
+    const cs = this.typingShape(doc, pos);
     const r = M.insertChunks(doc, pos, [[{ t: text, cs }]]);
     this.commit(r.doc, { anchor: r.pos, focus: r.pos }, { merge: M.collapsed(this.sel) ? merge : null });
   }
@@ -583,8 +588,7 @@ export class Editor {
       return;
     }
     const { doc, pos } = this.withoutSelection();
-    const p = M.paraAt(doc, pos);
-    const cs = M.shapeAt(p, pos.off);
+    const cs = this.typingShape(doc, pos);
     const r = M.insertChunks(doc, pos, lines.map(l => (l ? [{ t: l, cs }] : [])));
     this.commit(r.doc, { anchor: r.pos, focus: r.pos });
   }
@@ -688,6 +692,213 @@ export class Editor {
     const pos = this.firstPos(`${owner.c}:${to.k}`);
     this.setSel(pos, pos);
     return true;
+  }
+
+  // ---------------------------------------------------------- formatting --
+  //
+  // Shapes are never changed: formatting picks an equal existing shape or
+  // appends a derived one ({...base, ...changes, base}). The tables only grow
+  // and are shared by every version of the document, so undo keeps working
+  // and ids keep their meaning; the server adds the new entries on saving.
+
+  shapeIndex(table) {
+    let idx = this.shapeIndexes?.get(table);
+    if (!idx) {
+      idx = { map: new Map(), n: 0 };
+      (this.shapeIndexes ||= new WeakMap()).set(table, idx);
+    }
+    for (; idx.n < table.length; idx.n++) {
+      const sh = table[idx.n];
+      if (sh.gap) continue;
+      const key = shapeKey(sh);
+      if (!idx.map.has(key)) idx.map.set(key, idx.n);
+    }
+    return idx.map;
+  }
+
+  derive(table, baseId, changes) {
+    const base = table[baseId] && !table[baseId].gap ? table[baseId] : null;
+    if (!base) return baseId;
+    const want = { ...base, ...changes };
+    delete want.base;
+    const key = shapeKey(want);
+    if (key === shapeKey(base)) return baseId;
+    const found = this.shapeIndex(table).get(key);
+    if (found !== undefined) return found;
+    const id = table.length;
+    table.push({ ...want, id, base: baseId });
+    return id;
+  }
+
+  // Character shape for text typed at `pos` (a format chosen with nothing selected wins).
+  typingShape(doc, pos) {
+    const pd = this.pending;
+    if (pd && pd.doc === doc && pd.pos.list === pos.list && pd.pos.para === pos.para && pd.pos.off === pos.off) return pd.cs;
+    return M.shapeAt(M.paraAt(doc, pos), pos.off);
+  }
+
+  // The character shape the toolbar shows: the pending one, or the first selected character's.
+  currentCharShape() {
+    if (M.collapsed(this.sel)) return this.typingShape(this.doc, this.strip(this.sel.focus));
+    const [s, e] = M.orderedSel(this.sel);
+    const paras = M.paragraphsOf(this.doc, s.list);
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const p = paras[pi];
+      let pos = 0;
+      for (const it of p.items) {
+        const n = M.itemLen(it);
+        if ('t' in it && pos + n > (pi === s.para ? s.off : 0) && (pi < e.para || pos < e.off)) return it.cs;
+        pos += n;
+      }
+    }
+    return M.shapeAt(paras[s.para], s.off);
+  }
+
+  // Apply fn(shape) → changes (or null) to the selected characters, or to what
+  // is typed next when nothing is selected.
+  formatChars(fn) {
+    const table = this.doc.charShapes;
+    const memo = new Map();
+    const conv = cs => {
+      if (!memo.has(cs)) {
+        const changes = fn(this.env.cs(cs));
+        memo.set(cs, changes ? this.derive(table, cs, changes) : cs);
+      }
+      return memo.get(cs);
+    };
+    if (M.collapsed(this.sel)) {
+      const pos = this.strip(this.sel.focus);
+      this.pending = { doc: this.doc, pos, cs: conv(this.typingShape(this.doc, pos)) };
+      this.onChange(this);
+      return;
+    }
+    const [s, e] = M.orderedSel(this.sel);
+    const paras = M.paragraphsOf(this.doc, s.list).slice();
+    let changed = false;
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const p = paras[pi];
+      const len = M.paraLen(p);
+      const a = pi === s.para ? s.off : 0;
+      const b = pi === e.para ? e.off : len;
+      const items = [];
+      let pos = 0;
+      for (const it of p.items) {
+        const n = M.itemLen(it);
+        const st = pos;
+        pos += n;
+        const lo = Math.max(a, st);
+        const hi = Math.min(b, pos);
+        if (hi <= lo) { items.push(it); continue; }
+        if ('t' in it) {
+          if (lo > st) items.push({ t: it.t.slice(0, lo - st), cs: it.cs });
+          items.push({ t: it.t.slice(lo - st, hi - st), cs: conv(it.cs) });
+          if (hi < pos) items.push({ t: it.t.slice(hi - st), cs: it.cs });
+        } else if (!M.zeroWidth(it)) {
+          items.push({ ...it, cs: conv(it.cs) });
+        } else {
+          items.push(it);
+        }
+      }
+      // the paragraph mark takes the format when the selection runs past it
+      const whole = pi < e.para || (a === 0 && b === len && len > 0);
+      const np = { ...p, items: M.mergeItems(items), ecs: whole ? conv(p.ecs) : p.ecs };
+      if (np.ecs !== p.ecs || np.items.length !== p.items.length || np.items.some((it, i) => it.cs !== p.items[i].cs)) {
+        paras[pi] = np;
+        changed = true;
+      }
+    }
+    if (changed) this.commit(M.withList(this.doc, s.list, paras), this.sel);
+  }
+
+  toggleChar(field) {
+    const cur = this.env.cs(this.currentCharShape());
+    if (field === 'underline') {
+      const on = cur.underline === 'NONE';
+      this.formatChars(() => ({ underline: on ? 'BOTTOM' : 'NONE' }));
+      return;
+    }
+    const on = !cur[field];
+    const extra = field === 'sup' && on ? { sub: false } : field === 'sub' && on ? { sup: false } : {};
+    this.formatChars(() => ({ [field]: on, ...extra }));
+  }
+
+  setChar(changes) {
+    this.formatChars(() => changes);
+  }
+
+  // Font size up/down by `delta` points, each character from its own size.
+  stepSize(delta) {
+    this.formatChars(sh => ({ size: Math.min(409600, Math.max(100, Math.round(sh.size + delta * 100))) }));
+  }
+
+  selectedParas() {
+    const [s, e] = M.orderedSel(this.sel);
+    return { list: s.list, from: s.para, to: e.para };
+  }
+
+  formatParas(fn) {
+    const table = this.doc.paraShapes;
+    const memo = new Map();
+    const { list, from, to } = this.selectedParas();
+    const paras = M.paragraphsOf(this.doc, list).slice();
+    let changed = false;
+    for (let pi = from; pi <= to; pi++) {
+      const p = paras[pi];
+      if (!memo.has(p.ps)) {
+        const changes = fn(this.env.ps(p.ps));
+        memo.set(p.ps, changes ? this.derive(table, p.ps, changes) : p.ps);
+      }
+      const ps = memo.get(p.ps);
+      if (ps !== p.ps) {
+        paras[pi] = { ...p, ps };
+        changed = true;
+      }
+    }
+    if (changed) this.commit(M.withList(this.doc, list, paras), this.sel);
+  }
+
+  setPara(changes) {
+    this.formatParas(() => changes);
+  }
+
+  // A paragraph style sets the paragraph shape and the shape of all its text;
+  // a character style sets the shape of the selected text.
+  applyStyle(id) {
+    const st = (this.doc.styles || []).find(x => x.id === id);
+    if (!st) return;
+    const csOk = this.doc.charShapes[st.charShape] && !this.doc.charShapes[st.charShape].gap;
+    if (st.type === 'CHAR') {
+      if (csOk) this.formatCharsTo(st.charShape);
+      return;
+    }
+    const { list, from, to } = this.selectedParas();
+    const paras = M.paragraphsOf(this.doc, list).slice();
+    for (let pi = from; pi <= to; pi++) {
+      const p = paras[pi];
+      const items = csOk ? p.items.map(it => (M.zeroWidth(it) ? it : { ...it, cs: st.charShape })) : p.items;
+      paras[pi] = { ...p, st: st.id, ps: this.doc.paraShapes[st.paraShape] ? st.paraShape : p.ps,
+        items: M.mergeItems(items), ecs: csOk ? st.charShape : p.ecs };
+    }
+    this.commit(M.withList(this.doc, list, paras), this.sel);
+  }
+
+  formatCharsTo(cs) {
+    // a character style: every selected character takes the style's shape
+    const [s, e] = M.orderedSel(this.sel);
+    if (M.collapsed(this.sel)) {
+      this.pending = { doc: this.doc, pos: this.strip(this.sel.focus), cs };
+      this.onChange(this);
+      return;
+    }
+    const paras = M.paragraphsOf(this.doc, s.list).slice();
+    for (let pi = s.para; pi <= e.para; pi++) {
+      const p = paras[pi];
+      const a = pi === s.para ? s.off : 0;
+      const b = pi === e.para ? e.off : M.paraLen(p);
+      const mid = M.sliceItems(p.items, a, b).map(it => (M.zeroWidth(it) ? it : { ...it, cs }));
+      paras[pi] = { ...p, items: M.mergeItems([...M.sliceItems(p.items, 0, a), ...mid, ...M.sliceItems(p.items, b, M.paraLen(p))]) };
+    }
+    this.commit(M.withList(this.doc, s.list, paras), this.sel);
   }
 
   // ----------------------------------------------------------- clipboard --
@@ -807,6 +1018,21 @@ export class Editor {
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const wordMod = isMac ? e.altKey : e.ctrlKey;
     const k = e.key;
+    if (mod && e.shiftKey && !e.altKey) {
+      const align = { l: 'LEFT', c: 'CENTER', r: 'RIGHT', m: 'JUSTIFY', j: 'JUSTIFY', t: 'DISTRIBUTE' }[k.toLowerCase()];
+      if (align) { e.preventDefault(); this.setPara({ align }); return; }
+    }
+    if (mod && !e.shiftKey && !e.altKey) {
+      const toggle = { b: 'bold', i: 'italic', u: 'underline' }[k.toLowerCase()];
+      if (toggle) { e.preventDefault(); this.toggleChar(toggle); return; }
+      if (k === ']' || k === '[') { e.preventDefault(); this.stepSize(k === ']' ? 1 : -1); return; }
+    }
+    if (e.altKey && e.shiftKey && !mod && (e.code === 'KeyE' || e.code === 'KeyR')) {
+      // 한글: Alt+Shift+E / R make the text bigger / smaller
+      e.preventDefault();
+      this.stepSize(e.code === 'KeyE' ? 1 : -1);
+      return;
+    }
     if (mod && !e.altKey) {
       switch (k.toLowerCase()) {
         case 'z': e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); return;
@@ -896,8 +1122,7 @@ export class Editor {
     const base = this.compBase;
     const pos = this.strip(base.sel.focus);
     if (text) {
-      const p = M.paraAt(base.doc, pos);
-      const cs = M.shapeAt(p, pos.off);
+      const cs = this.typingShape(base.doc, pos);
       const r = M.insertChunks(base.doc, pos, [[{ t: text, cs }]]);
       this.doc = r.doc;
       this.sel = { anchor: r.pos, focus: r.pos };
@@ -942,6 +1167,9 @@ export class Editor {
       face: cs.faces[0],
       size: cs.size / 100,
       zone: box?.rec.zone || 'body',
+      charShape: this.env.cs(this.currentCharShape()),
+      paraShape: this.env.ps(p.ps),
+      style: p.st,
     };
   }
 }

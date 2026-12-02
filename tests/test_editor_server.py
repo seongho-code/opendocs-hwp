@@ -299,3 +299,63 @@ def test_open_errors(server, tmp_path):
     status, err, _ = request(server, "POST", "/api/open", {"path": str(junk)})
     assert status == 400
     assert request(server, "GET", "/api/doc/d999")[0] == 404
+
+
+# -- formatting: shapes made in the editor -----------------------------------
+
+
+@pytest.mark.parametrize("hwp", [False, True], ids=["hwpx", "hwp"])
+def test_new_shapes_are_added_on_save(server, tmp_path, hwp):
+    path = tmp_path / ("f.hwp" if hwp else "f.hwpx")
+    if hwp:
+        path.write_bytes(sample_doc().to_hwp_bytes())
+    else:
+        sample_doc().save(path)
+    _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
+    model = copy.deepcopy(doc["model"])
+    cs, ps = model["charShapes"], model["paraShapes"]
+    p = model["sections"][0]["paragraphs"][1]
+    base = next(i["cs"] for i in p["items"] if "t" in i)
+    n, m = len(cs), len(ps)
+    cs.append(dict(cs[base], id=n, base=base, bold=True, size=1500, faces=["새 글꼴"] * 7, color="#0000FF"))
+    cs.append(dict(cs[n], id=n + 1, base=n, underline="BOTTOM", shade="#00FF00"))
+    ps.append(dict(ps[p["ps"]], id=m, base=p["ps"], align="RIGHT", lineType="FIXED", lineValue=2000, left=1000))
+    p["items"] = [{"t": "굵게", "cs": n}, {"t": " 밑줄", "cs": n + 1}]
+    p["ps"] = m
+    status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
+    assert status == 200, saved
+    data = path.read_bytes()
+    assert (validate_hwp(data) if hwp else validate_hwpx(data)) == []
+    back = load(data).export()
+    q = back["sections"][0]["paragraphs"][1]
+    got = [(i["t"], back["charShapes"][i["cs"]]) for i in q["items"]]
+    assert got[0][0] == "굵게" and got[0][1]["bold"] and got[0][1]["size"] == 1500
+    assert got[0][1]["faces"] == ["새 글꼴"] * 7 and got[0][1]["color"] == "#0000FF"
+    assert got[1][1]["underline"] == "BOTTOM" and got[1][1]["shade"] == "#00FF00" and got[1][1]["bold"]
+    shape = back["paraShapes"][q["ps"]]
+    assert (shape["align"], shape["lineType"], shape["lineValue"], shape["left"]) == ("RIGHT", "FIXED", 2000, 1000)
+    # the ids the editor chose are the ids in the file
+    assert q["items"][0]["cs"] == n and q["ps"] == m
+
+    # saving the same tables again adds nothing
+    status, _, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
+    assert status == 200 and path.read_bytes() == data
+
+
+def test_bad_new_shapes_are_refused(server, tmp_path):
+    path = tmp_path / "g.hwpx"
+    sample_doc().save(path)
+    original = path.read_bytes()
+    _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
+    cs = doc["model"]["charShapes"]
+    n = len(cs)
+    for bad, words in ((dict(cs[0], id=n, base=0, emboss=True), "emboss"),
+                       (dict(cs[0], id=n, base=0, size=0), "size"),
+                       (dict(cs[0], id=n, base=0, color="red"), "color"),
+                       (dict(cs[0], id=n, base=n + 5, bold=True), "base"),
+                       (dict(cs[0], id=n, bold=True), "base")):
+        model = copy.deepcopy(doc["model"])
+        model["charShapes"].append(bad)
+        status, err, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
+        assert status == 400 and words in err["error"], err
+    assert path.read_bytes() == original

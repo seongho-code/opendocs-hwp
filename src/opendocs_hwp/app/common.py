@@ -129,5 +129,83 @@ def check_unique_keys(model: dict) -> None:
         visit_list(sec["paragraphs"])
 
 
+# -- character and paragraph shapes made in the editor ------------------------
+#
+# The editor never changes an existing shape. A formatting command derives a
+# new one: the client appends {**base shape, **changes, "base": base id} to
+# "charShapes"/"paraShapes", so ids stay stable for the whole session. On
+# saving, every entry past the document's own shapes is added in order (same
+# ids): a copy of its base with the changed fields set.
+
+UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
+CHAR_EDITABLE = ("faces", "size", "bold", "italic", "underline", "underlineColor", "strike", "strikeColor",
+                 "color", "shade", "sup", "sub", "ratio", "spacing")
+PARA_EDITABLE = ("align", "left", "right", "indent", "before", "after", "lineType", "lineValue")
+
+
+def _is_color(value: Any) -> bool:
+    return (isinstance(value, str) and len(value) == 7 and value[0] == "#"
+            and all(c in "0123456789abcdefABCDEF" for c in value[1:]))
+
+
+def _per_lang(value: Any, low: int, high: int) -> bool:
+    return (isinstance(value, list) and len(value) == 7
+            and all(isinstance(v, int) and not isinstance(v, bool) and low <= v <= high for v in value))
+
+
+def _int_in(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+_CHAR_CHECKS = {
+    "faces": lambda v: isinstance(v, list) and len(v) == 7 and all(isinstance(f, str) and 0 < len(f) <= 64 for f in v),
+    "size": lambda v: _int_in(v, 100, 409600),
+    "bold": lambda v: isinstance(v, bool), "italic": lambda v: isinstance(v, bool),
+    "sup": lambda v: isinstance(v, bool), "sub": lambda v: isinstance(v, bool),
+    "strike": lambda v: isinstance(v, bool),
+    "underline": lambda v: v in UNDERLINES,
+    "underlineColor": _is_color, "strikeColor": _is_color, "color": _is_color,
+    "shade": lambda v: v is None or _is_color(v),
+    "ratio": lambda v: _per_lang(v, 50, 200), "spacing": lambda v: _per_lang(v, -50, 50),
+}
+_PARA_CHECKS = {
+    "align": lambda v: v in ALIGNS,
+    "left": lambda v: _int_in(v, -1000000, 1000000), "right": lambda v: _int_in(v, -1000000, 1000000),
+    "indent": lambda v: _int_in(v, -1000000, 1000000),
+    "before": lambda v: _int_in(v, -1000000, 1000000), "after": lambda v: _int_in(v, -1000000, 1000000),
+    "lineType": lambda v: v in LINE_TYPES, "lineValue": lambda v: _int_in(v, 0, 1000000),
+}
+
+
+def new_shapes(entries: Any, count: int, kind: str) -> list[tuple[int, int, dict]]:
+    """(id, base id, changed fields) of the shapes the editor added past
+    ``count``, checked. ``kind`` is "char" or "para"."""
+    editable, checks = (CHAR_EDITABLE, _CHAR_CHECKS) if kind == "char" else (PARA_EDITABLE, _PARA_CHECKS)
+    if entries is None:
+        return []
+    if not isinstance(entries, list) or len(entries) < count:
+        raise EditError(f"the {kind} shape table is shorter than the document's")
+    out = []
+    for i in range(count, len(entries)):
+        e = entries[i]
+        base = e.get("base") if isinstance(e, dict) else None
+        if not _int_in(base, 0, i - 1) or not isinstance(entries[base], dict) or entries[base].get("gap"):
+            raise EditError(f"new {kind} shape {i} has no base shape")
+        old = entries[base]
+        changes = {}
+        for k, v in e.items():
+            if k in ("id", "base", "gap") or v == old.get(k):
+                continue
+            if k not in editable:
+                raise EditError(f"{kind} shape field {k!r} cannot be changed")
+            if not checks[k](v):
+                raise EditError(f"bad value for {kind} shape field {k!r}: {v!r}")
+            changes[k] = v
+        if "lineType" in changes:  # a value only means something with its type
+            changes["lineValue"] = e.get("lineValue", old.get("lineValue"))
+        out.append((i, base, changes))
+    return out
+
+
 def snapshot(value: Any) -> Any:
     return copy.deepcopy(value)

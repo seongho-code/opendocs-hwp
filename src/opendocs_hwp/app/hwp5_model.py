@@ -17,7 +17,8 @@ from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _unit
 from .hwpx_model import mat_mul
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
-    PAGE_NUMBER_POSITIONS, EditError, Registry, check_unique_keys, color_hex, merged_items, shallow,
+    PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_unique_keys, color_hex, merged_items, new_shapes,
+    shallow,
 )
 
 #: Character controls shown as text in the editor, and back.
@@ -169,7 +170,10 @@ class DocInfo:
             height, attr = struct.unpack_from("<iI", d, 42)
             text_color, underline_color, shade_color = struct.unpack_from("<III", d, 52)
             strike_color = struct.unpack_from("<I", d, 70)[0] if len(d) >= 74 else 0
-            underline = ["NONE", "BOTTOM", "CENTER", "TOP"][attr >> 2 & 3]
+            border_fill = struct.unpack_from("<H", d, 68)[0] if len(d) >= 70 else 0
+            underline = UNDERLINES[attr >> 2 & 3]
+            line_shapes = ["SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
+                           "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM"]
             out.append({
                 "id": k,
                 "faces": [self.face(lang, faces[lang]) for lang in range(7)],
@@ -182,6 +186,9 @@ class DocInfo:
                 "sup": bool(attr >> 15 & 1), "sub": bool(attr >> 16 & 1),
                 "strike": bool(attr >> 18 & 7), "strikeColor": color_hex(strike_color) or "#000000",
                 "color": color_hex(text_color) or "#000000", "shade": color_hex(shade_color),
+                "underlineShape": line_shapes[attr >> 4 & 15] if (attr >> 4 & 15) < len(line_shapes) else "SOLID",
+                "strikeShape": line_shapes[attr >> 26 & 15] if (attr >> 26 & 15) < len(line_shapes) else "SOLID",
+                "borderFill": border_fill,
             })
         return out
 
@@ -736,6 +743,7 @@ class Hwp5Adapter:
         check_unique_keys(model)
         if len(model["sections"]) != len(self.trees):
             raise EditError("sections cannot be added or removed yet")
+        self._add_shapes(model)
         self.char_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
         self.para_count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_PARA_SHAPE, []))
         for stream, roots, sec in zip(self.streams, self.trees, model["sections"]):
@@ -749,6 +757,134 @@ class Hwp5Adapter:
                 self.file._records[stream] = flatten(roots)
                 self.file.mark_dirty(stream)
                 self.file._text_changed = True
+
+    # -- new character / paragraph shapes --
+
+    def _bump_mapping(self, index: int) -> None:
+        recs = self.file.docinfo
+        rec = next(r for r in recs if r.tag == R.TAG_ID_MAPPINGS)
+        data = bytearray(rec.data)
+        if len(data) < 4 * (index + 1):
+            raise EditError("this document's ID_MAPPINGS record is too old to add shapes")
+        (n,) = struct.unpack_from("<i", data, 4 * index)
+        struct.pack_into("<i", data, 4 * index, n + 1)
+        rec.data = bytes(data)
+
+    def _face_id(self, lang: int, face: str) -> int:
+        info = DocInfo(self.file.docinfo)
+        names = info.faces[lang]
+        if face in names:
+            return names.index(face)
+        recs = self.file.docinfo
+        faces = [i for i, r in enumerate(recs) if r.tag == R.TAG_FACE_NAME]
+        if not faces:
+            raise EditError("the document has no font list")
+        mapping = next(r for r in recs if r.tag == R.TAG_ID_MAPPINGS).data
+        before = sum(struct.unpack_from(f"<{lang + 1}i", mapping, 4))  # fonts of this and the earlier languages
+        at = faces[before - 1] + 1 if before else faces[0]
+        enc = face.encode("utf-16-le")
+        data = struct.pack("<BH", 1, len(enc) // 2) + enc  # 1 = TrueType, name only
+        recs.insert(at, R.Record(R.TAG_FACE_NAME, recs[faces[0]].level, data))
+        self._bump_mapping(1 + lang)
+        return len(names)
+
+    def _add_shapes(self, model: dict) -> None:
+        recs = self.file.docinfo
+        changed = False
+        for kind, tag, slot in (("char", R.TAG_CHAR_SHAPE, 9), ("para", R.TAG_PARA_SHAPE, 13)):
+            count = sum(1 for r in recs if r.tag == tag)
+            for _new_id, base, changes in new_shapes(model.get(f"{kind}Shapes"), count, kind):
+                where = [i for i, r in enumerate(recs) if r.tag == tag]
+                source = recs[where[base]]
+                data = bytearray(source.data)
+                if kind == "char":
+                    self._set_char(data, changes)
+                else:
+                    self._set_para(data, changes)
+                last = max(i for i, r in enumerate(recs) if r.tag == tag)  # new fonts may have moved it
+                recs.insert(last + 1, R.Record(tag, source.level, bytes(data)))
+                self._bump_mapping(slot)
+                changed = True
+        if changed:
+            self.file.mark_dirty("DocInfo")
+
+    def _set_char(self, d: bytearray, changes: dict) -> None:
+        (attr,) = struct.unpack_from("<I", d, 46)
+
+        def bit(n: int, on: bool) -> None:
+            nonlocal attr
+            attr = attr | (1 << n) if on else attr & ~(1 << n)
+
+        def colorref(value: str | None) -> int:
+            if value is None:
+                return 0xFFFFFFFF
+            r, g, b = int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16)
+            return b << 16 | g << 8 | r
+
+        for key, value in changes.items():
+            if key == "faces":
+                struct.pack_into("<7H", d, 0, *(self._face_id(k, face) for k, face in enumerate(value)))
+            elif key == "ratio":
+                struct.pack_into("<7B", d, 14, *value)
+            elif key == "spacing":
+                struct.pack_into("<7b", d, 21, *value)
+            elif key == "size":
+                struct.pack_into("<i", d, 42, value)
+            elif key == "italic":
+                bit(0, value)
+            elif key == "bold":
+                bit(1, value)
+            elif key == "underline":
+                attr = attr & ~(3 << 2) | UNDERLINES.index(value) << 2
+            elif key == "sup":
+                bit(15, value)
+            elif key == "sub":
+                bit(16, value)
+            elif key == "strike":
+                attr &= ~(7 << 18)
+                if value:
+                    attr = attr & ~(15 << 26) | 1 << 18  # solid line
+            elif key == "color":
+                struct.pack_into("<I", d, 52, colorref(value))
+            elif key == "underlineColor":
+                struct.pack_into("<I", d, 56, colorref(value))
+            elif key == "shade":
+                struct.pack_into("<I", d, 60, colorref(value))
+            elif key == "strikeColor":
+                if len(d) < 74:
+                    raise EditError("this document's character shapes have no strikeout color")
+                struct.pack_into("<I", d, 70, colorref(value))
+        struct.pack_into("<I", d, 46, attr)
+
+    @staticmethod
+    def _set_para(d: bytearray, changes: dict) -> None:
+        (attr1,) = struct.unpack_from("<I", d, 0)
+        if "align" in changes:
+            attr1 = attr1 & ~(7 << 2) | ALIGNS.index(changes["align"]) << 2
+        # margins are stored doubled
+        for key, at in (("left", 4), ("right", 8), ("indent", 12), ("before", 16), ("after", 20)):
+            if key in changes:
+                struct.pack_into("<i", d, at, changes[key] * 2)
+        if "lineType" in changes or "lineValue" in changes:
+            if len(d) >= 54:
+                kind = LINE_TYPES[struct.unpack_from("<I", d, 46)[0] & 0x1F] if (
+                    struct.unpack_from("<I", d, 46)[0] & 0x1F) < 4 else "PERCENT"
+            else:
+                kind = LINE_TYPES[attr1 & 3]
+            kind = changes.get("lineType", kind)
+            code = LINE_TYPES.index(kind)
+            stored = changes.get("lineValue")
+            if stored is not None and kind != "PERCENT":
+                stored *= 2
+            attr1 = attr1 & ~3 | min(code, 2)  # the 한글 2007 field knows three kinds
+            if stored is not None:
+                struct.pack_into("<i", d, 24, stored)
+            if len(d) >= 54:
+                (old,) = struct.unpack_from("<I", d, 46)
+                struct.pack_into("<I", d, 46, old & ~0x1F | code)
+                if stored is not None:
+                    struct.pack_into("<I", d, 50, stored)
+        struct.pack_into("<I", d, 0, attr1)
 
     def _check_shape(self, cs: int) -> int:
         if not isinstance(cs, int) or not 0 <= cs < self.char_count:

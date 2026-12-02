@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
+import copy
+
 from ..hwpx import namespaces as ns
-from ..hwpx.editor import HwpxFile
+from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, _to_et
+from ..hwpx.header import Font
 from .common import (
-    BORDER_TYPES, LANGS, EditError, Registry, check_unique_keys, merged_items, shallow,
+    BORDER_TYPES, LANGS, EditError, Registry, check_unique_keys, merged_items, new_shapes, shallow,
 )
 
 HP = "{%s}" % ns.HP
@@ -176,9 +179,13 @@ class HwpxAdapter:
                 "strike": strike is not None and strike.get("shape", "NONE") not in ("NONE", "3D"),
                 "strikeColor": _color(strike.get("color")) if strike is not None else "#000000",
                 "color": _color(cp.get("textColor")) or "#000000", "shade": _color(cp.get("shadeColor")),
+                "underlineShape": underline.get("shape", "SOLID") if underline is not None else "SOLID",
+                "strikeShape": strike.get("shape", "SOLID") if strike is not None else "SOLID",
+                "borderFill": _int(cp.get("borderFillIDRef")),
             }
-        return [shapes[k] for k in sorted(shapes)] if list(sorted(shapes)) == list(range(len(shapes))) else \
-            [shapes.get(k, next(iter(shapes.values()))) | {"id": k} for k in range(max(shapes) + 1)]
+        # ids missing from the document are shown as the first shape ("gap": not a real id)
+        return [shapes[k] if k in shapes else next(iter(shapes.values())) | {"id": k, "gap": True}
+                for k in range(max(shapes) + 1)] if shapes else []
 
     def para_shapes(self) -> list[dict]:
         shapes = {}
@@ -217,7 +224,8 @@ class HwpxAdapter:
             }
         if not shapes:
             return []
-        return [shapes.get(k, shapes[min(shapes)]) | {"id": k} for k in range(max(shapes) + 1)]
+        return [shapes[k] if k in shapes else shapes[min(shapes)] | {"id": k, "gap": True}
+                for k in range(max(shapes) + 1)]
 
     def border_fills(self) -> dict[int, dict]:
         out = {}
@@ -538,6 +546,7 @@ class HwpxAdapter:
         sections = self.file.sections
         if len(model["sections"]) != len(sections):
             raise EditError("sections cannot be added or removed yet")
+        self._add_shapes(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
         self.para_ids = {_int(pp.get("id")) for pp in self._ref("paraProperties")}
         self.style_ids = {_int(st.get("id")) for st in self._ref("styles")}
@@ -545,6 +554,129 @@ class HwpxAdapter:
             if self._apply_container(section.root, sec["paragraphs"]):
                 self.file.package.mark_dirty(section.name)
                 self.file._sections_changed = True
+
+    # -- new character / paragraph shapes --
+
+    def _add_shapes(self, model: dict) -> None:
+        header = self.file._header()
+        for kind, tag, child in (("char", "charProperties", "charPr"), ("para", "paraProperties", "paraPr")):
+            container = header._container(tag)
+            by_id = {_int(el.get("id")): el for el in container.findall(HH + child)}
+            count = max(by_id) + 1 if by_id else 0
+            added = new_shapes(model.get("charShapes" if kind == "char" else "paraShapes"), count, kind)
+            for new_id, base, changes in added:
+                # ids missing from the document were shown as the first shape (see char_shapes)
+                el = copy.deepcopy(by_id.get(base, next(iter(by_id.values()))))
+                el.set("id", str(new_id))
+                if kind == "char":
+                    self._set_char(el, changes)
+                else:
+                    self._set_para(el, changes)
+                container.append(el)
+                by_id[new_id] = el
+            if added:
+                container.set("itemCnt", str(len(container.findall(HH + child))))
+                header._dirty()
+
+    def _font_id(self, lang: int, face: str) -> int:
+        header = self.file._header()
+        for fontface in header._container("fontfaces").findall(HH + "fontface"):
+            if fontface.get("lang", "").lower() != LANGS[lang]:
+                continue
+            fonts = fontface.findall(HH + "font")
+            for font in fonts:
+                if font.get("face") == face:
+                    return _int(font.get("id"))
+            new_id = max((_int(f.get("id")) for f in fonts), default=-1) + 1
+            fontface.append(_to_et(Font(face).to_element(new_id)))
+            fontface.set("fontCnt", str(len(fonts) + 1))
+            header._dirty()
+            return new_id
+        raise EditError(f"the document has no {LANGS[lang]} font list")
+
+    def _set_char(self, el: ET.Element, changes: dict) -> None:
+        def child(name: str, create: bool = False, attrs: dict | None = None) -> ET.Element | None:
+            found = el.find(HH + name)
+            if found is None and create:
+                found = ET.Element(HH + name, attrs or {})
+                rank = _CHAR_PR_ORDER.index(name)
+                index = len(el)
+                for i, c in enumerate(el):
+                    local = _local(c.tag)
+                    if local in _CHAR_PR_ORDER and _CHAR_PR_ORDER.index(local) > rank:
+                        index = i
+                        break
+                el.insert(index, found)
+            return found
+
+        def flag(name: str, on: bool) -> None:
+            if on:
+                child(name, create=True)
+            elif child(name) is not None:
+                el.remove(child(name))
+
+        for key, value in changes.items():
+            if key == "size":
+                el.set("height", str(value))
+            elif key == "color":
+                el.set("textColor", value.upper())
+            elif key == "shade":
+                el.set("shadeColor", value.upper() if value else "none")
+            elif key in ("bold", "italic"):
+                flag(key, value)
+            elif key == "sup":
+                flag("supscript", value)
+            elif key == "sub":
+                flag("subscript", value)
+            elif key in ("underline", "underlineColor"):
+                u = child("underline", create=True, attrs={"type": "NONE", "shape": "SOLID", "color": "#000000"})
+                if key == "underline":
+                    u.set("type", value)
+                    u.attrib.setdefault("shape", "SOLID")
+                else:
+                    u.set("color", value.upper())
+            elif key in ("strike", "strikeColor"):
+                st = child("strikeout", create=True, attrs={"shape": "NONE", "color": "#000000"})
+                if key == "strike":
+                    st.set("shape", "SOLID" if value else "NONE")
+                else:
+                    st.set("color", value.upper())
+            elif key in ("ratio", "spacing"):
+                holder = child(key, create=True)
+                for attr, v in zip(_LANG_ATTRS, value):
+                    holder.set(attr, str(v))
+            elif key == "faces":
+                ref = child("fontRef", create=True)
+                for k, (attr, face) in enumerate(zip(_LANG_ATTRS, value)):
+                    ref.set(attr, str(self._font_id(k, face)))
+
+    @staticmethod
+    def _set_para(el: ET.Element, changes: dict) -> None:
+        # inside hp:switch the HwpUnitChar case holds HWPUNIT, the default branch
+        # (and a bare element) doubled values
+        cases = {id(x) for case in el.iter(HP + "case") for x in case.iter()}
+        if "align" in changes:
+            align = el.find(HH + "align")
+            if align is None:
+                align = ET.Element(HH + "align", {"horizontal": "JUSTIFY", "vertical": "BASELINE"})
+                el.insert(0, align)
+            align.set("horizontal", changes["align"])
+        names = {"left": "left", "right": "right", "indent": "intent", "before": "prev", "after": "next"}
+        for margin in el.iter(HH + "margin"):
+            factor = 1 if id(margin) in cases else 2
+            for key, local in names.items():
+                if key in changes:
+                    item = margin.find(HC + local)
+                    if item is None:
+                        item = ET.SubElement(margin, HC + local, {"value": "0", "unit": "HWPUNIT"})
+                    item.set("value", str(changes[key] * factor))
+        if "lineType" in changes or "lineValue" in changes:
+            for spacing in el.iter(HH + "lineSpacing"):
+                kind = changes.get("lineType", spacing.get("type", "PERCENT"))
+                factor = 1 if id(spacing) in cases or kind == "PERCENT" else 2
+                spacing.set("type", kind)
+                if "lineValue" in changes:
+                    spacing.set("value", str(changes["lineValue"] * factor))
 
     def _apply_container(self, container: ET.Element, paragraphs: list[dict]) -> bool:
         if not paragraphs:

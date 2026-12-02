@@ -214,3 +214,89 @@ def test_new_paragraphs_in_hwp_survive_a_second_save(server, chrome, tmp_path):
     paragraphs = [p for p in HwpFile.open(path).text.splitlines() if p.strip()]
     assert paragraphs[:3] == ["첫 문단", "새 문단", "둘째 문단"]
     assert page.errors() == []
+
+
+def char_of(page: Page, list_id: str, para: int, text: str) -> dict:
+    """The character shape of the run holding `text`."""
+    return page.c.js(f"""(() => {{
+      const ps = editor.doc.sections[0].paragraphs;
+      const p = ps[{para}];
+      const it = p.items.find(i => i.t !== undefined && i.t.includes({text!r}));
+      return it ? editor.doc.charShapes[it.cs] : null;
+    }})()""")
+
+
+@pytest.mark.parametrize("hwp", [False, True], ids=["hwpx", "hwp"])
+def test_formatting_toolbar_and_save(server, chrome, tmp_path, hwp):
+    path = sample(tmp_path / ("fmt.hwp" if hwp else "fmt.hwpx"), hwp=hwp)
+    page = Page(chrome, server, path)
+    base_count = chrome.js("editor.doc.charShapes.length")
+
+    # select "첫" and make it bold, 16pt, red
+    page.click(*page.line_point("s0", 0))
+    page.key("Home")
+    page.key("ArrowRight", shift=True)
+    page.key("b", mod=True)
+    chrome.js("document.querySelector('#fmt-size').value = '16'; "
+              "document.querySelector('#fmt-size').dispatchEvent(new Event('change')); 1")
+    chrome.js("document.querySelector('#fmt-color').value = '#c00000'; "
+              "document.querySelector('#fmt-color').dispatchEvent(new Event('change')); 1")
+    first = char_of(page, "s0", 0, "첫")
+    assert first["bold"] and first["size"] == 1600 and first["color"] == "#C00000"
+    rest = char_of(page, "s0", 0, " 문단")
+    assert not rest["bold"] and rest["size"] != 1600
+    assert chrome.js("document.querySelector('#fmt-bold').getAttribute('aria-pressed')") == "true"
+
+    # nothing selected: italic applies to what is typed next
+    page.key("End")
+    page.key("i", mod=True)
+    chrome.type("기울임")
+    assert char_of(page, "s0", 0, "기울임")["italic"]
+    assert not char_of(page, "s0", 0, " 문단")["italic"]
+
+    # undo the typing and the italic, redo
+    page.key("z", mod=True)
+    assert "기울임" not in page.texts()[0]
+    page.key("z", mod=True, shift=True)
+    assert "기울임" in page.texts()[0]
+
+    # paragraph: centered, 200% line spacing, via the toolbar
+    chrome.js("document.querySelector('#fmt-center').click(); 1")
+    chrome.js("document.querySelector('#fmt-line').value = '200'; "
+              "document.querySelector('#fmt-line').dispatchEvent(new Event('change')); 1")
+    ps = chrome.js("editor.doc.paraShapes[editor.doc.sections[0].paragraphs[0].ps]")
+    assert ps["align"] == "CENTER" and ps["lineType"] == "PERCENT" and ps["lineValue"] == 200
+
+    # the same format again reuses the shape instead of adding one
+    count = chrome.js("editor.doc.charShapes.length")
+    page.click(*page.line_point("s0", 1))
+    page.key("Home")
+    page.key("ArrowRight", shift=True)
+    page.key("b", mod=True)
+    page.key("b", mod=True)
+    assert chrome.js("editor.doc.charShapes.length") <= count + 1
+
+    page.save()
+    data = path.read_bytes()
+    assert (validate_hwp(data) if hwp else validate_hwpx(data)) == []
+    from opendocs_hwp.app.server import load
+    model = load(data).export()
+    p0 = model["sections"][0]["paragraphs"][0]
+    shapes = {i["t"]: model["charShapes"][i["cs"]] for i in p0["items"] if "t" in i}
+    assert shapes["첫"]["bold"] and shapes["첫"]["size"] == 1600 and shapes["첫"]["color"] == "#C00000"
+    italic = next(sh for t, sh in shapes.items() if "기울임" in t)
+    assert italic["italic"]
+    assert model["paraShapes"][p0["ps"]]["align"] == "CENTER"
+    assert model["paraShapes"][p0["ps"]]["lineValue"] == 200
+    assert len(model["charShapes"]) > base_count
+
+    # a second save after more formatting adds the newer shapes only
+    page.click(*page.line_point("s0", 1))
+    page.key("End")
+    page.key("Home", shift=True)
+    page.key("u", mod=True)
+    page.save()
+    model = load(path.read_bytes()).export()
+    p1 = model["sections"][0]["paragraphs"][1]
+    assert all(model["charShapes"][i["cs"]]["underline"] == "BOTTOM" for i in p1["items"] if "t" in i)
+    assert page.errors() == []

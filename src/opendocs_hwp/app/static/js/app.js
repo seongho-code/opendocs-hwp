@@ -56,12 +56,111 @@ function refreshStatus() {
   document.title = `${dirty ? '* ' : ''}${state.info.name} - opendocs-hwp`;
   $('#btn-undo').disabled = !editor.undoStack.length;
   $('#btn-redo').disabled = !editor.redoStack.length;
+  refreshFormat(st);
 }
+
+// ---------------------------------------------------------- format bar --
+
+const COMMON_FACES = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '나눔고딕', '나눔명조',
+  '나눔바른고딕', 'Apple SD Gothic Neo', 'AppleMyungjo', 'Arial', 'Times New Roman'];
+
+function setupFormatBar() {
+  const doc = editor.doc;
+  const sel = $('#fmt-style');
+  sel.textContent = '';
+  for (const [label, type] of [['문단 스타일', 'PARA'], ['글자 스타일', 'CHAR']]) {
+    const styles = (doc.styles || []).filter(x => x.type === type);
+    if (!styles.length) continue;
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const st of styles) {
+      const o = document.createElement('option');
+      o.value = st.id;
+      o.textContent = st.name || st.engName || `스타일 ${st.id}`;
+      group.appendChild(o);
+    }
+    sel.appendChild(group);
+  }
+  const faces = new Set();
+  for (const cs of doc.charShapes) for (const f of cs.faces || []) if (f) faces.add(f);
+  for (const f of COMMON_FACES) faces.add(f);
+  const list = $('#fmt-faces');
+  list.textContent = '';
+  for (const f of faces) {
+    const o = document.createElement('option');
+    o.value = f;
+    list.appendChild(o);
+  }
+}
+
+function refreshFormat(st) {
+  const cs = st.charShape;
+  const ps = st.paraShape;
+  if (!cs || !ps) return;
+  const press = (id, on) => $(id).setAttribute('aria-pressed', on ? 'true' : 'false');
+  press('#fmt-bold', cs.bold);
+  press('#fmt-italic', cs.italic);
+  press('#fmt-underline', cs.underline && cs.underline !== 'NONE');
+  press('#fmt-strike', cs.strike);
+  press('#fmt-sup', cs.sup);
+  press('#fmt-sub', cs.sub);
+  for (const b of document.querySelectorAll('[data-align]')) press(`#${b.id}`, b.dataset.align === ps.align);
+  if (document.activeElement !== $('#fmt-face')) $('#fmt-face').value = cs.faces[0] || '';
+  if (document.activeElement !== $('#fmt-size')) $('#fmt-size').value = Number((cs.size / 100).toFixed(1));
+  $('#fmt-color-bar').style.background = cs.color || '#000000';
+  $('#fmt-shade-bar').style.background = cs.shade || 'transparent';
+  if (document.activeElement !== $('#fmt-style')) $('#fmt-style').value = String(st.style);
+  const line = $('#fmt-line');
+  const known = ps.lineType === 'PERCENT' && [...line.options].some(o => o.value === String(ps.lineValue));
+  const other = line.querySelector('option[value="other"]');
+  other.textContent = ps.lineType === 'PERCENT' ? `${ps.lineValue}%` : `고정 ${Number((ps.lineValue / 100).toFixed(1))}pt`;
+  if (document.activeElement !== line) line.value = known ? String(ps.lineValue) : 'other';
+}
+
+const formatButtons = {
+  '#fmt-bold': () => editor.toggleChar('bold'),
+  '#fmt-italic': () => editor.toggleChar('italic'),
+  '#fmt-underline': () => editor.toggleChar('underline'),
+  '#fmt-strike': () => editor.toggleChar('strike'),
+  '#fmt-sup': () => editor.toggleChar('sup'),
+  '#fmt-sub': () => editor.toggleChar('sub'),
+  '#fmt-bigger': () => editor.stepSize(1),
+  '#fmt-smaller': () => editor.stepSize(-1),
+  '#fmt-noshade': () => editor.setChar({ shade: null }),
+};
+for (const [id, run] of Object.entries(formatButtons)) {
+  $(id).addEventListener('mousedown', e => e.preventDefault());
+  $(id).addEventListener('click', () => { run(); editor.focus(); });
+}
+for (const b of document.querySelectorAll('[data-align]')) {
+  b.addEventListener('mousedown', e => e.preventDefault());
+  b.addEventListener('click', () => { editor.setPara({ align: b.dataset.align }); editor.focus(); });
+}
+$('#fmt-style').addEventListener('change', e => { editor.applyStyle(Number(e.target.value)); editor.focus(); });
+$('#fmt-face').addEventListener('change', e => {
+  const face = e.target.value.trim();
+  if (face) editor.setChar({ faces: Array(7).fill(face) });
+  editor.focus();
+});
+$('#fmt-face').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } else if (e.key === 'Escape') editor.focus(); });
+$('#fmt-size').addEventListener('change', e => {
+  const pt = Number(e.target.value);
+  if (pt >= 1 && pt <= 4096) editor.setChar({ size: Math.round(pt * 100) });
+  editor.focus();
+});
+$('#fmt-size').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } else if (e.key === 'Escape') editor.focus(); });
+$('#fmt-color').addEventListener('change', e => { editor.setChar({ color: e.target.value.toUpperCase() }); editor.focus(); });
+$('#fmt-shade').addEventListener('change', e => { editor.setChar({ shade: e.target.value.toUpperCase() }); editor.focus(); });
+$('#fmt-line').addEventListener('change', e => {
+  if (e.target.value !== 'other') editor.setPara({ lineType: 'PERCENT', lineValue: Number(e.target.value) });
+  editor.focus();
+});
 
 function show(payload) {
   state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
   editor.docId = payload.id;
   editor.load(payload.model);
+  setupFormatBar();
   history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
   refreshStatus();
   editor.focus();
