@@ -19,8 +19,8 @@ from .hwpx_model import mat_mul, table_shell
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, EditError, Registry, check_heading_refs, check_table, check_unique_keys,
-    color_hex, line_list, merged_items, new_border_fills, new_definitions, new_shapes, shallow, table_cells,
-    table_struct,
+    color_hex, field_change, field_guide, line_list, merged_items, new_border_fills, new_definitions, new_shapes,
+    shallow, table_cells, table_struct,
 )
 
 #: Character controls shown as text in the editor, and back.
@@ -106,6 +106,17 @@ def _wstr(data: bytes, pos: int) -> tuple[str, int]:
     (n,) = struct.unpack_from("<H", data, pos)
     pos += 2
     return data[pos: pos + 2 * n].decode("utf-16-le", "replace"), pos + 2 * n
+
+
+FIELD_DIRTY = 1 << 15  # field attribute bit 15: the field's content was modified
+
+
+def _field_command(data: bytes) -> str:
+    """The command string of a field's CTRL_HEADER (ctrl id, attribute, other byte, WORD length, WCHARs)."""
+    if len(data) < 11:
+        return ""
+    (n,) = struct.unpack_from("<H", data, 9)
+    return data[11: 11 + 2 * n].decode("utf-16-le", "replace")
 
 
 def _ctrl_id(data: bytes) -> str:
@@ -560,6 +571,9 @@ class Hwp5Adapter:
             cdata = node.child(R.TAG_CTRL_DATA)
             item["name"] = _field_name(cdata.rec.data) if cdata is not None else None
             item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid, cid)
+            if cid == "%clk" and len(data) >= 11:
+                item.update({"dirty": bool(struct.unpack_from("<I", data, 4)[0] & FIELD_DIRTY),
+                             "guide": field_guide(_field_command(data))})
         elif kind == "table":
             item.update(self._table(node))
             self.table_base[key] = table_struct(item)
@@ -1048,10 +1062,27 @@ class Hwp5Adapter:
                     self.created[str(pj["tmp"])] = self.reg.key(node)
             elif shallow(pj) != self.baseline.get(pj["key"]) or node.rec.level != level:
                 self._rebuild(node, pj, level, template)
+            self._apply_fields(pj)
             self._apply_nested(pj)
             self._set_last(node, k == len(paragraphs) - 1)
             out.append(node)
         return out
+
+    def _apply_fields(self, pj: dict) -> None:
+        """Write back ``dirty`` (false -> true only) of the click-here fields in a paragraph."""
+        for it in pj["items"]:
+            if it.get("kind") != "fieldBegin" or "c" not in it:
+                continue
+            node = self.reg.get(it["c"])
+            data = node.rec.data if isinstance(node, Node) and node.rec.tag == R.TAG_CTRL_HEADER else b""
+            if _ctrl_id(data) != "%clk" or len(data) < 11:
+                if "dirty" in it or "guide" in it:
+                    raise EditError(f"{it['c']} is not a click-here field")
+                continue
+            (attr,) = struct.unpack_from("<I", data, 4)
+            if field_change(it, bool(attr & FIELD_DIRTY), field_guide(_field_command(data))):
+                node.rec.data = data[:4] + struct.pack("<I", attr | FIELD_DIRTY) + data[8:]
+                self._changed = True
 
     @staticmethod
     def _blank_header(template: Node) -> bytes:

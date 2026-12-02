@@ -72,12 +72,14 @@ export class Editor {
     this.doc = model;
     this.saved = model;
     this.keyOfTmp = new Map();
+    this.dirtyFields = M.dirtyFieldKeys(model);
     this.undoStack = [];
     this.redoStack = [];
     this.lastEdit = null;
     this.cellSel = null;
     const pos = this.firstPos('s0');
-    this.sel = { anchor: pos, focus: pos };
+    const inField = this.untouchedSelection(pos, null);
+    this.sel = inField ? { anchor: inField[0], focus: inField[1] } : { anchor: pos, focus: pos };
     this.goalX = null;
     this.update({ scroll: false });
     this.scroller.scrollTop = 0;
@@ -138,10 +140,13 @@ export class Editor {
   markSaved(doc, created) {
     for (const [tmp, key] of Object.entries(created || {})) this.keyOfTmp.set(tmp, key);
     this.saved = doc;
+    for (const k of M.dirtyFieldKeys(doc)) this.dirtyFields.add(k);
     this.onChange(this);
   }
 
-  serialize() { return M.serialize(this.doc, this.keyOfTmp); }
+  // `dirtyFields`: once the file holds a field as filled in, undoing back to the guide text must not
+  // send it as untouched again (the file keeps the flag).
+  serialize() { return M.serialize(this.doc, this.keyOfTmp, this.dirtyFields); }
 
   // -------------------------------------------------------------- layout --
 
@@ -322,6 +327,8 @@ export class Editor {
   }
 
   setSel(anchor, focus = anchor, { keepGoal = false } = {}) {
+    const inField = M.collapsed({ anchor, focus }) ? this.untouchedSelection(anchor, this.sel) : null;
+    if (inField) [anchor, focus] = inField;
     this.sel = { anchor, focus };
     this.cellSel = null;
     this.pending = null;
@@ -570,10 +577,13 @@ export class Editor {
   // --------------------------------------------------------------- edits --
 
   // The document with the selection removed, and the caret.
-  withoutSelection() {
-    if (M.collapsed(this.sel)) return { doc: this.doc, pos: this.strip(this.sel.focus) };
+  withoutSelection(typing = true) {
+    if (M.collapsed(this.sel)) {
+      const f = this.strip(this.sel.focus);
+      return { doc: typing ? M.touchFields(this.doc, f, f) : this.doc, pos: f };
+    }
     const [s, e] = M.orderedSel(this.sel);
-    const r = M.deleteRange(this.doc, this.strip(s), this.strip(e));
+    const r = M.deleteRange(M.touchFields(this.doc, this.strip(s), this.strip(e)), this.strip(s), this.strip(e));
     const p = M.paraAt(r.doc, r.pos);
     return { doc: r.doc, pos: { ...r.pos, off: M.canonical(p, r.pos.off) } };
   }
@@ -589,6 +599,7 @@ export class Editor {
 
   insertInline(text, { merge = 'type' } = {}) {
     if (!text) return;
+    this.expandUntouched();
     const { doc, pos } = this.withoutSelection();
     const cs = this.typingShape(doc, pos);
     const r = M.insertChunks(doc, pos, [[{ t: text, cs }]]);
@@ -596,6 +607,7 @@ export class Editor {
   }
 
   insertText(text) {
+    this.expandUntouched();
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     if (lines.length === 1) {
       this.insertInline(lines[0], { merge: null });
@@ -608,7 +620,7 @@ export class Editor {
   }
 
   splitParagraph({ pageBreak = false } = {}) {
-    const { doc, pos } = this.withoutSelection();
+    const { doc, pos } = this.withoutSelection(false);
     const paras = M.paragraphsOf(doc, pos.list);
     const p = paras[pos.para];
     const first = M.canonical(p, 0);
@@ -629,6 +641,7 @@ export class Editor {
   }
 
   backspace(word = false) {
+    this.expandUntouched();
     if (!M.collapsed(this.sel)) {
       const r = this.withoutSelection();
       this.commit(r.doc, { anchor: r.pos, focus: r.pos });
@@ -646,6 +659,8 @@ export class Editor {
       prev = M.canonical(p, o) < f.off ? M.canonical(p, o) : prev;
     }
     if (prev !== null) {
+      prev = M.stopAtFields(p, prev, f.off, 'back');
+      if (prev === null) return;
       const np = M.replaceInPara(p, prev, f.off);
       const pos = { ...f, off: M.canonical(np, prev) };
       this.commit(M.withPara(this.doc, f.list, f.para, np), { anchor: pos, focus: pos }, { merge: 'delete' });
@@ -662,6 +677,7 @@ export class Editor {
   }
 
   deleteForward(word = false) {
+    this.expandUntouched();
     if (!M.collapsed(this.sel)) {
       const r = this.withoutSelection();
       this.commit(r.doc, { anchor: r.pos, focus: r.pos });
@@ -679,6 +695,8 @@ export class Editor {
       next = Math.max(next, o);
     }
     if (next !== null) {
+      next = M.stopAtFields(p, f.off, next, 'forward');
+      if (next === null) return;
       const np = M.replaceInPara(p, f.off, next);
       const pos = { ...f, off: M.canonical(np, f.off) };
       this.commit(M.withPara(this.doc, f.list, f.para, np), { anchor: pos, focus: pos }, { merge: 'delete' });
@@ -748,6 +766,8 @@ export class Editor {
   typingShape(doc, pos) {
     const pd = this.pending;
     if (pd && pd.doc === doc && pd.pos.list === pos.list && pd.pos.para === pos.para && pd.pos.off === pos.off) return pd.cs;
+    const inField = M.emptyFieldShape(M.paraAt(doc, pos), pos.off);
+    if (inField !== null) return inField;
     return M.shapeAt(M.paraAt(doc, pos), pos.off);
   }
 
@@ -961,6 +981,7 @@ export class Editor {
 
   onPaste(e) {
     e.preventDefault();
+    this.expandUntouched();
     const raw = e.clipboardData.getData(MIME);
     if (raw) {
       try {
@@ -1135,11 +1156,14 @@ export class Editor {
 
   compositionStart() {
     this.composing = true;
-    if (!M.collapsed(this.sel)) {
-      const r = this.withoutSelection();
-      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
-    }
+    this.expandUntouched();
     this.compBase = { doc: this.doc, sel: this.sel };
+    if (!M.collapsed(this.sel)) {
+      // the selection is replaced for display only; compositionEnd puts the original back and
+      // inserts the text, so replacing a selection (or an untouched field) is one undo step
+      const r = this.withoutSelection();
+      this.compBase = { doc: r.doc, sel: { anchor: r.pos, focus: r.pos }, orig: { doc: this.doc, sel: this.sel } };
+    }
     this.comp = null;
   }
 
@@ -1167,12 +1191,38 @@ export class Editor {
     this.compBase = null;
     this.comp = null;
     if (base) {
-      this.doc = base.doc;
-      this.sel = base.sel;
+      this.doc = base.orig ? base.orig.doc : base.doc;
+      this.sel = base.orig ? base.orig.sel : base.sel;
     }
     if (text) this.insertInline(text);
     else this.update();
     setTimeout(() => { if (!this.composing) this.input.value = ''; }, 0);
+  }
+
+  // ------------------------------------------------- click-here fields --
+
+  // A caret that moves into an untouched click-here field (from outside it) selects the whole
+  // guide text, so typing replaces it. Returns [anchor, focus] or null.
+  untouchedSelection(pos, prev) {
+    const info = M.indexOf(this.doc).lists.get(pos.list);
+    const p = info && info.paragraphs[pos.para];
+    if (!p) return null;
+    const span = M.untouchedFieldAt(p, pos.off);
+    if (!span || span.from === span.to) return null;
+    if (prev && prev.anchor.list === pos.list && prev.focus.list === pos.list &&
+        prev.anchor.para === pos.para && prev.focus.para === pos.para) {
+      const lo = Math.min(prev.anchor.off, prev.focus.off);
+      const hi = Math.max(prev.anchor.off, prev.focus.off);
+      if (lo >= span.from && hi <= span.to) return null; // already inside this field
+    }
+    return [{ list: pos.list, para: pos.para, off: span.from }, { list: pos.list, para: pos.para, off: span.to }];
+  }
+
+  // Before an edit: a caret inside an untouched field selects its guide text first.
+  expandUntouched() {
+    if (!M.collapsed(this.sel)) return;
+    const r = this.untouchedSelection(this.strip(this.sel.focus), null);
+    if (r) this.sel = { anchor: r[0], focus: r[1] };
   }
 
   // --------------------------------------------------------------- status --

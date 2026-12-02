@@ -67,7 +67,7 @@ def control(name: str, level: int, data: bytes = b"", children: list[R.Record] =
 
 
 def field_control(field_name: str, level: int, *, modified: bool = False) -> list[R.Record]:
-    command = "Clickhere:set:66:Direction:wstring:5:여기에 입력 HelpState:wstring:0:  "
+    command = "Clickhere:set:66:Direction:wstring:6:여기에 입력 HelpState:wstring:0:  "
     data = struct.pack("<IB", 1 | (0x8000 if modified else 0), 9)
     data += struct.pack("<H", len(command)) + command.encode("utf-16-le") + struct.pack("<II", 1234, 0)
     name = field_name.encode("utf-16-le")
@@ -102,8 +102,11 @@ def style(name: str, english: str, kind: int, para_shape: int, char_shape: int) 
 def docinfo() -> list[R.Record]:
     """Styles plus placeholder char/para shapes, so that shape ids used in the
     body exist and ID_MAPPINGS adds up (the editor never reads shape contents)."""
-    char_shapes = [R.Record(R.TAG_CHAR_SHAPE, 1, b"\x00" * 72) for _ in range(8)]
-    para_shapes = [R.Record(R.TAG_PARA_SHAPE, 1, b"\x00" * 54) for _ in range(3)]
+    # 10 pt, ratios and relative sizes 100 %, so the editor can lay the text out
+    char = bytes(14) + b"\x64" * 7 + bytes(7) + b"\x64" * 7 + bytes(7) + struct.pack("<I", 1000) + bytes(26)
+    para = bytes(24) + struct.pack("<i", 160) + bytes(26)
+    char_shapes = [R.Record(R.TAG_CHAR_SHAPE, 1, char) for _ in range(8)]
+    para_shapes = [R.Record(R.TAG_PARA_SHAPE, 1, para) for _ in range(3)]
     styles = [
         style("바탕글", "Normal", 0, 0, 0),
         style("개요 1", "Outline 1", 0, 2, 0),

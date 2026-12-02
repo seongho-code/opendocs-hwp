@@ -366,7 +366,7 @@ export function controlKeys(doc) {
 
 // The model as the server expects it: client-only fields dropped, editor ids
 // of saved paragraphs replaced by their keys.
-export function serialize(doc, keyOfTmp) {
+export function serialize(doc, keyOfTmp, dirtyFields = null) {
   const para = p => {
     const out = { ps: p.ps, st: p.st, pageBreak: !!p.pageBreak, columnBreak: !!p.columnBreak, ecs: p.ecs,
       items: p.items.map(item) };
@@ -387,6 +387,7 @@ export function serialize(doc, keyOfTmp) {
   };
   const item = it => {
     if ('t' in it) return { t: it.t, cs: it.cs };
+    if (dirtyFields && it.kind === 'fieldBegin' && it.dirty === false && dirtyFields.has(it.c)) it = { ...it, dirty: true };
     let out = it;
     if (it.tmp) {
       out = { ...it };
@@ -397,4 +398,98 @@ export function serialize(doc, keyOfTmp) {
     return { ...out, lists: it.lists.map(list) };
   };
   return { ...doc, sections: doc.sections.map(s => ({ ...s, paragraphs: s.paragraphs.map(para) })) };
+}
+
+// -- click-here fields (items of kind "fieldBegin" with fieldType CLICK_HERE carry
+//    `dirty` and `guide`; an untouched field's content is its guide text) --
+
+// The fields of one paragraph whose begin and end are both in it: {bi, ei (item indexes),
+// from, to (content offsets), begin}. Innermost first.
+export function fieldSpans(p) {
+  const spans = [];
+  const stack = [];
+  let pos = 0;
+  p.items.forEach((it, i) => {
+    if (!('t' in it)) {
+      if (it.kind === 'fieldBegin') stack.push({ bi: i, from: pos + 1, begin: it });
+      else if (it.kind === 'fieldEnd' && stack.length) {
+        const b = stack.pop();
+        spans.push({ bi: b.bi, ei: i, from: b.from, to: pos, begin: b.begin });
+      }
+    }
+    pos += itemLen(it);
+  });
+  return spans;
+}
+
+export const isUntouchedField = it => it.kind === 'fieldBegin' && it.fieldType === 'CLICK_HERE' && it.dirty === false;
+
+// The untouched click-here field whose content includes offset `off` (innermost), or null.
+export function untouchedFieldAt(p, off) {
+  return fieldSpans(p).find(s => isUntouchedField(s.begin) && s.from <= off && off <= s.to) || null;
+}
+
+// Mark the untouched fields whose content [a, b] (offsets of a range or caret within one list)
+// touches as dirty, in a new document.
+export function touchFields(doc, a, b) {
+  const paras = paragraphsOf(doc, a.list);
+  let next = null;
+  for (let pi = a.para; pi <= b.para; pi++) {
+    const p = paras[pi];
+    const s = pi === a.para ? a.off : 0;
+    const e = pi === b.para ? b.off : paraLen(p);
+    const hit = fieldSpans(p).filter(f => isUntouchedField(f.begin) &&
+      (s === e && a.para === b.para ? f.from <= s && s <= f.to : s < f.to && e > f.from));
+    if (!hit.length) continue;
+    const items = p.items.slice();
+    for (const f of hit) items[f.bi] = { ...f.begin, dirty: true };
+    next = next || paras.slice();
+    next[pi] = { ...p, items };
+  }
+  return next ? withList(doc, a.list, next) : doc;
+}
+
+// The character shape of an empty field (fieldBegin directly followed by fieldEnd) at `off`:
+// the one of its fieldBegin, so text typed into it matches the text around it, not the guide.
+export function emptyFieldShape(p, off) {
+  let pos = 0;
+  for (let i = 1; i < p.items.length; i++) {
+    pos += itemLen(p.items[i - 1]);
+    if (pos > off) break;
+    const a = p.items[i - 1];
+    const b = p.items[i];
+    if (pos === off && !('t' in a) && a.kind === 'fieldBegin' && !('t' in b) && b.kind === 'fieldEnd') return a.cs;
+  }
+  return null;
+}
+
+// Shrink the range [a, b) that a Backspace ('back') or Delete ('forward') would remove so it
+// keeps the field begin/end marks; null when nothing is left.
+export function stopAtFields(p, a, b, dir) {
+  let lo = a;
+  let hi = b;
+  let pos = 0;
+  for (const it of p.items) {
+    if (!('t' in it) && (it.kind === 'fieldBegin' || it.kind === 'fieldEnd') && pos >= a && pos < b) {
+      if (dir === 'back') lo = Math.max(lo, pos + 1);
+      else hi = Math.min(hi, pos);
+    }
+    pos += itemLen(it);
+  }
+  return lo >= hi ? null : (dir === 'back' ? lo : hi);
+}
+
+// Keys of the click-here fields marked as filled in (dirty).
+export function dirtyFieldKeys(doc) {
+  const out = new Set();
+  const list = paragraphs => {
+    for (const p of paragraphs) {
+      for (const it of p.items) {
+        if (it.kind === 'fieldBegin' && it.dirty === true) out.add(it.c);
+        if (it.lists) for (const l of it.lists) list(l.paragraphs);
+      }
+    }
+  };
+  for (const sec of doc.sections) list(sec.paragraphs);
+  return out;
 }
