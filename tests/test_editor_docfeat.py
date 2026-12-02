@@ -146,6 +146,7 @@ def test_hwpx_tab_definition_survives_conversion_to_hwp(server, tmp_path, hwp):
 @pytest.mark.parametrize("what", ["missing tab", "bad item", "wrong id"])
 def test_bad_tab_definitions_are_refused(server, tmp_path, hwp, what):
     path = make_file(tmp_path, hwp)
+    before = path.read_bytes()
     doc = open_doc(server, path)
     model = toc_model(doc["model"])
     count = len(doc["model"]["tabDefs"])
@@ -157,11 +158,7 @@ def test_bad_tab_definitions_are_refused(server, tmp_path, hwp, what):
         model["tabDefs"][-1]["id"] = count + 3
     status, body, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
     assert status == 400, body
-    assert path.read_bytes() == make_bytes(hwp, tmp_path)  # nothing was written
-
-
-def make_bytes(hwp: bool, tmp_path) -> bytes:
-    return make_file(tmp_path, hwp, "again").read_bytes()
+    assert path.read_bytes() == before  # nothing was written
 
 
 @FORMATS
@@ -358,6 +355,7 @@ def post(srv, path, body=None, **kw):
 
 def test_autosave_store_and_recover_flow(server, tmp_path):
     path = make_file(tmp_path, False)
+    before = path.read_bytes()
     doc = open_doc(server, path)
     base = f"/api/doc/{doc['id']}/autosave"
     status, body, _ = request(server, "GET", base)
@@ -369,7 +367,7 @@ def test_autosave_store_and_recover_flow(server, tmp_path):
     status, body, _ = request(server, "GET", base + "/payload")
     assert status == 200 and body["payload"]["doc"]["marker"] == "가나다"
     # the real file was not touched
-    assert path.read_bytes() == make_bytes(False, tmp_path)
+    assert path.read_bytes() == before
     # clearing
     assert post(server, base + "/clear")[1] == {"cleared": True}
     assert request(server, "GET", base)[1] == {"exists": False}
