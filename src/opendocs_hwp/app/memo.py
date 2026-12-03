@@ -37,6 +37,16 @@ DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?")
 FIELDS = ("author", "date")
 
 
+#: [관찰] 한글 refused every HWP 5.0 file that had a memo written the way this editor guessed (the ``%%me`` field with its
+#: paragraphs as child records; also with a DocInfo MEMO_SHAPE and a section-end MEMO_LIST), and no 한글-saved sample
+#: with a memo is public. The editor and the HWPX -> HWP writer therefore do not write new memos to HWP 5.0.
+#: The old guessed layout stays available for the tests, which need HWP files with memos as older versions wrote them
+#: (such memos are still read and edited in place).
+WRITE_HWP5 = False
+HWP5_REFUSED = ("메모는 HWP 5.0 파일에 넣을 수 없습니다(한글이 읽는 저장 모양을 알 수 없어 만든 파일을 한글이 열지 못합니다). "
+                "HWPX로 저장한 문서에서 사용하세요.")
+
+
 def _u16len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 

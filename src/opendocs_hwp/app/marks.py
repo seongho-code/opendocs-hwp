@@ -674,6 +674,8 @@ def build_hwp5(ad, it: dict, level: int):
         prop = 9 if click else GENERIC_PROP if ftype in GENERIC_FIELDS else 0
         memo = ftype == "MEMO"
         if memo:
+            if not MEMO.WRITE_HWP5:
+                raise EditError(MEMO.HWP5_REFUSED)
             attr, prop = 1, 0
             command = MEMO.command(it.get("author", ""), it.get("date", ""))
         elif ftype == "MAILMERGE":

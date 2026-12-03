@@ -789,7 +789,12 @@ class SectionWriter:
         params = {p.get("name"): p for p in c.iter() if p.tag in (HP + "stringParam", HP + "integerParam")}
         prop = _int(params["Prop"].text) if "Prop" in params else (9 if kind == "CLICK_HERE" else 0)
         command = (params["Command"].text or "") if "Command" in params else ""
-        if kind == "MEMO":  # [추정] see app/memo.py
+        if kind == "MEMO":  # 한글 rejected the guessed layout (see app/memo.py HWP5_REFUSED)
+            from ..app import memo as MEMO
+
+            if not MEMO.WRITE_HWP5:
+                raise R.HwpError("cannot write a memo (메모) to HWP 5.0: its record layout is not public and 한글 rejects "
+                                 "a guessed one; save as HWPX instead")
             command = self.memo_command((params["Author"].text or "") if "Author" in params else "",
                                         (params["CreateDateTime"].text or "") if "CreateDateTime" in params else "")
         if not command and kind == "CLICK_HERE":
