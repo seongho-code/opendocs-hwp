@@ -220,8 +220,9 @@ export function defineBuiltins(registry, app) {
 
     // ----------------------------------------------------------------- tools
     { id: 'tools.shortcuts', label: '단축키 목록', noRibbon: true, menuLabel: '단축키 목록…', icon: '<path d="M3 5h14v10H3z M6 8h1 M9 8h1 M12 8h1 M6 11h8"/>', run: () => showShortcuts(registry), keepFocus: true },
+    { id: 'insert.file', noRibbon: true, label: '문서 끼워 넣기', menuLabel: '문서 끼워 넣기…', tip: '다른 문서(HWPX, HWP 5.0, HWP 3.0)의 내용을 캐럿 자리에 끼워 넣습니다', icon: '<path d="M5 3h7l3 3v11H5z M12 3v3h3 M8 11h4 M10 9v4"/>', run: () => app.insertFile(), enabled: ctx => !ctx.editor.readOnly, keepFocus: true },
     { id: 'security.password', noRibbon: true, label: '문서 암호 설정', menuLabel: '문서 암호 설정…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
-    { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
+    { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: ctx => !ctx.editor.readOnly, tip: '새 .hwp 파일로 배포용 문서(읽기 전용, 인쇄·복사 제한)를 만듭니다', run: () => app.distribution(), keepFocus: true },
   ]);
 
   defineNumberingCommands(registry, app);

@@ -1033,6 +1033,23 @@ class HwpFile:
             self.cfb.write("PrvText", _preview_text(self))
         return self.cfb.to_bytes()
 
+    def to_distribution_bytes(self, *, password: str | None = None, no_print: bool = False,
+                              no_copy: bool = False) -> bytes:
+        """The document as a 배포용 문서 (see :mod:`.distribution`). A document that is itself a restricted
+        배포용 문서 is refused."""
+        from .distribution import make_distribution
+
+        if self.distribution is not None:
+            self.check_convertible()
+            self._allow_restricted_save = True
+        return make_distribution(self.to_bytes(), password=password, no_print=no_print, no_copy=no_copy)
+
+    def save_distribution(self, path: str | PathLike, *, password: str | None = None, no_print: bool = False,
+                          no_copy: bool = False) -> None:
+        """Write the document to a new file as a 배포용 문서. ``password`` is needed later to lift the distribution
+        ([추정] stored as a SHA-1 hex digest); ``no_print`` / ``no_copy`` set the restriction bits ([추정] mapping)."""
+        Path(path).write_bytes(self.to_distribution_bytes(password=password, no_print=no_print, no_copy=no_copy))
+
     def save(self, target: str | PathLike | BinaryIO) -> None:
         data = self.to_bytes()
         if hasattr(target, "write"):

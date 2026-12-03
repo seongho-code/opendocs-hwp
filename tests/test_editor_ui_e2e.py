@@ -221,8 +221,8 @@ def test_menu_items_enabled_and_checked_state(server, chrome, tmp_path):
     # objects: ordering is disabled without a selected object; tracked changes need changes
     assert menu_state(chrome, 4, "format.front")["disabled"]
     assert menu_state(chrome, 7, "review.accept")["disabled"]
-    # the unsupported security commands are listed but disabled
-    assert menu_state(chrome, 6, "security.password")["disabled"] and menu_state(chrome, 6, "security.distribution")["disabled"]
+    # the document password is unsupported (listed, disabled); 배포용 문서로 저장 works on an editable document
+    assert menu_state(chrome, 6, "security.password")["disabled"] and not menu_state(chrome, 6, "security.distribution")["disabled"]
     # in a table cell the table commands are enabled
     cell = page.cells()[0]
     page.click(cell["x"], cell["y"])

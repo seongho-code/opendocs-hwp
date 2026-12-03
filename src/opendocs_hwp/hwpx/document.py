@@ -628,6 +628,14 @@ class HwpxDocument(ParagraphContainer):
 
         return hwpx_to_hwp(self.to_bytes(), compress=compress)
 
+    def save_distribution(self, path: PathLike, *, password: str | None = None, no_print: bool = False,
+                          no_copy: bool = False) -> None:
+        """Write the document as an HWP 5.0 배포용 문서 (converted first; see hwp5/distribution.py)."""
+        from ..hwp5.distribution import make_distribution
+
+        Path(path).write_bytes(make_distribution(self.to_hwp_bytes(), password=password, no_print=no_print,
+                                                 no_copy=no_copy))
+
     def save(self, target: PathLike | BinaryIO, *, format: str | None = None) -> None:
         """Write the document. ``format`` is "hwpx" or "hwp" (HWP 5.0);
         by default a path ending in ``.hwp`` gets HWP 5.0 and anything else HWPX."""

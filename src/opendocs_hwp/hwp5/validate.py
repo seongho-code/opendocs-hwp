@@ -64,6 +64,8 @@ def validate_hwp(source: str | PathLike | bytes) -> list[Issue]:
     if header.version[0] != 5:
         error("FileHeader", f"version {header.version_str} is not 5.x")
     protected = R.FLAG_ENCRYPTED | R.FLAG_DISTRIBUTION | R.FLAG_DRM | R.FLAG_CERT_ENCRYPTED | R.FLAG_CERT_DRM
+    if header.flags & protected == R.FLAG_DISTRIBUTION:
+        return _validate_distribution(cfb, header, issues)
     if header.flags & protected:
         warning("FileHeader", "protected document: contents were not checked")
         return issues
@@ -92,6 +94,39 @@ def validate_hwp(source: str | PathLike | bytes) -> list[Issue]:
         if recs is not None:
             _check_section(stream, recs, counts, error)
     return issues
+
+
+def _validate_distribution(cfb: CompoundFile, header: R.FileHeader, issues: list[Issue]) -> list[Issue]:
+    """A 배포용 문서: the placeholder BodyText must parse, and the decrypted ViewText sections are checked as the
+    BodyText of an ordinary document."""
+    from .distribution import decrypt_stream
+
+    views = sorted((s for s in cfb.streams() if s.startswith("ViewText/Section")),
+                   key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
+    if not views:
+        return issues + [Issue("ViewText", "배포용 문서 without ViewText sections")]
+    for name in views:
+        body = "BodyText/" + name.split("/", 1)[1]
+        try:
+            if body not in cfb:
+                raise R.HwpError("missing")
+            raw = cfb.read(body)
+            R.parse_records(R.decompress(raw) if header.compressed else raw)
+        except Exception as exc:  # noqa: BLE001
+            issues.append(Issue(body, f"cannot read the placeholder records: {exc}", "error"))
+        try:
+            _info, plain = decrypt_stream(cfb.read(name))
+            cfb.write(body, plain)
+        except Exception as exc:  # noqa: BLE001
+            issues.append(Issue(name, f"cannot decrypt: {exc}", "error"))
+            return issues
+    for name in [n for n in cfb.streams() if n.startswith("ViewText/")]:
+        cfb.delete(name)
+    if "ViewText" in cfb:
+        cfb.delete("ViewText")
+    header.flags &= ~R.FLAG_DISTRIBUTION
+    cfb.write("FileHeader", header.to_bytes())
+    return issues + validate_hwp(cfb.to_bytes())
 
 
 def _check_docinfo(docinfo: list[R.Record], error) -> dict[str, int]:
