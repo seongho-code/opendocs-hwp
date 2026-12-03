@@ -200,7 +200,8 @@ def test_the_default_style_edits_and_line_end_points_survive(server, tmp_path, h
     a, b, c = shapes_of(check(path, hwp))
     assert a["shape"]["line"] == {"color": "#FF0000", "width": 100, "style": "DASH"}
     assert a["shape"]["fill"]["color"].upper() == "#00FF00"
-    assert (b["width"], b["height"], b["shape"]["points"]) == (0, 3000, [[0, 0], [0, 3000]])
+    # [관찰] 한글 does not draw a line whose width or height is 0: a straight line gets a box of at least 1 (the end points stay)
+    assert (b["width"], b["height"], b["shape"]["points"]) == (1, 3000, [[0, 0], [0, 3000]])
     assert "line" not in c["shape"] and "fill" not in c["shape"]
 
 
@@ -439,3 +440,62 @@ def test_real_files_save_identically_and_take_placement_and_style_edits(server, 
     old = [s for s in shapes_of(doc["model"]) if s["shape"]["type"] in ("rect", "ellipse", "line")]
     assert [s["pos"] for s in got[1:]] == [s["pos"] for s in old[1:]]
     assert [s["shape"].get("line") for s in got[1:]] == [s["shape"].get("line") for s in old[1:]]
+
+
+def test_straight_lines_never_get_a_zero_box_in_hwpx(server, tmp_path):
+    """[관찰] 한글 does not draw a HWPX line whose sz, orgSz or curSz width or height is 0 (the 원고지 grid lines)."""
+    import zipfile
+    import re
+
+    path = make_file(tmp_path, False)
+    doc = open_doc(server, path)
+    horizontal = new_shape("line", "h", width=8000, height=0)
+    horizontal["shape"]["points"] = [[0, 0], [8000, 0]]
+    vertical = new_shape("line", "v", width=0, height=3000)
+    vertical["shape"]["points"] = [[0, 0], [0, 3000]]
+    save(server, doc, with_shapes(doc, horizontal, vertical))
+    with zipfile.ZipFile(path) as z:
+        xml = "".join(z.read(n).decode("utf-8") for n in z.namelist() if re.match(r"Contents/section\d+\.xml", n))
+    boxes = re.findall(r'<hp:(?:sz|orgSz|curSz) width="(\d+)"[^>]*? height="(\d+)"', xml)
+    lines = re.findall(r"<hp:line .*?</hp:line>", xml, re.S)
+    assert len(lines) == 2
+    for line in lines:
+        for w, h in re.findall(r'<hp:(?:sz|orgSz|curSz) width="(\d+)"[^>]*?height="(\d+)"', line):
+            assert int(w) >= 1 and int(h) >= 1, line[:200]
+    assert boxes
+    # the end points keep the real direction
+    assert 'x="8000" y="0"' in lines[0] and 'x="0" y="3000"' in lines[1]
+
+
+@pytest.mark.skipif(not os.environ.get("OPENDOCS_HWP_SAMPLES"), reason="OPENDOCS_HWP_SAMPLES is not set")
+def test_hwp_to_hwpx_gives_zero_extent_lines_a_box_of_one():
+    """[관찰] 한글 does not draw a HWPX line with a width or height of 0."""
+    import io
+    import re
+    import struct
+    import zipfile
+
+    from opendocs_hwp.hwp5 import records as R
+    from opendocs_hwp.hwp5.document import HwpFile
+
+    f = HwpFile.open(Path(os.environ["OPENDOCS_HWP_SAMPLES"], "hwplib", "basic_선-사각형-타원.hwp"))
+    lines = 0
+    for rec in f.records("BodyText/Section0"):
+        if rec.tag == R.TAG_SHAPE_COMPONENT and rec.data[:4] == b"nil$":  # a line, first record of its object
+            d = bytearray(rec.data)
+            struct.pack_into("<IIII", d, 20, 0, 0, 0, 0)  # orgSz and curSz
+            rec.data = bytes(d)
+            lines += 1
+        elif rec.tag == R.TAG_CTRL_HEADER and rec.data[:4] == b" osg" and len(rec.data) >= 28:
+            d = bytearray(rec.data)
+            struct.pack_into("<II", d, 20, 0, 0)  # the box of the object
+            rec.data = bytes(d)
+    f.mark_dirty("BodyText/Section0")
+    assert lines
+    z = zipfile.ZipFile(io.BytesIO(HwpFile.open(f.to_bytes()).to_hwpx()))
+    xml = "".join(z.read(n).decode("utf-8") for n in z.namelist() if re.match(r"Contents/section\d+\.xml", n))
+    found = re.findall(r"<hp:line .*?</hp:line>", xml, re.S)
+    assert found
+    for line in found:
+        sizes = re.findall(r'<hp:(?:sz|orgSz|curSz) width="(\d+)"[^>]*?height="(\d+)"', line)
+        assert len(sizes) == 3 and all(int(w) >= 1 and int(h) >= 1 for w, h in sizes), sizes
