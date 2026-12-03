@@ -73,9 +73,10 @@ const methods = {
   },
 
   // Set the page definition of the caret's section, or of every section. The pages are laid out again.
-  setPage(changes, all = false) {
+  setPage(changes, all = false, grid = null) {
     const si = this.pageSection();
-    const sections = this.doc.sections.map((s, i) => (all || i === si ? { ...s, page: { ...s.page, ...changes } } : s));
+    const sections = this.doc.sections.map((s, i) => (all || i === si
+      ? { ...s, page: { ...s.page, ...changes }, ...(grid ? { grid: { ...(s.grid || {}), ...grid } } : {}) } : s));
     this.commit({ ...this.doc, sections }, this.sel);
     return true;
   },
@@ -241,6 +242,7 @@ export function openPageSetupDialog(editor) {
   const shown = () => (cur.landscape ? [Math.max(cur.width, cur.height), Math.min(cur.width, cur.height)]
     : [Math.min(cur.width, cur.height), Math.max(cur.width, cur.height)]);
   const [w0, h0] = shown();
+  const grid0 = editor.doc.sections[si].grid || { line: 0, char: 0, wonggoji: false };
   const mm = (id, units) => number(id, mmOf(units), { min: 0, max: 5000, step: 0.1 });
   const rows = [
     row('용지 종류', select('ps-paper', [...PAPERS.map(([n]) => [n, n]), ['custom', '사용자 정의']], paperOf(cur))),
@@ -255,6 +257,9 @@ export function openPageSetupDialog(editor) {
     row('꼬리말 (mm)', mm('ps-footer', cur.footer)),
     row('제본 (mm)', mm('ps-gutter', cur.gutter)),
     row('제본 방식', select('ps-binding', BINDINGS, cur.binding || 'LEFT_ONLY')),
+    row('줄 격자 (mm, 0 = 쓰지 않음)', mm('ps-linegrid', grid0.line || 0)),
+    row('글자 격자 (mm, 0 = 쓰지 않음)', mm('ps-chargrid', grid0.char || 0)),
+    row('원고지 정서법', h('input', { id: 'ps-wonggoji', type: 'checkbox', checked: !!grid0.wonggoji })),
     row('적용 범위', select('ps-scope', [['section', `현재 구역 (${si + 1}구역)`], ['all', '문서 전체']], 'section')),
   ];
   const dlg = openDialog(editor, {
@@ -268,7 +273,11 @@ export function openPageSetupDialog(editor) {
       for (const k of ['top', 'bottom', 'left', 'right', 'header', 'footer', 'gutter']) v[k] = Number(q(`ps-${k}`).value);
       const r = pageFromForm(v, cur);
       if (r.error) return r.error;
-      editor.setPage(r.page, q('ps-scope').value === 'all');
+      const gl = Number(q('ps-linegrid').value);
+      const gc = Number(q('ps-chargrid').value);
+      if (!(gl >= 0 && gc >= 0 && gl < 200 && gc < 200)) return '격자 간격은 0 이상 200 mm 미만이어야 합니다.';
+      const grid = { line: exact(gl, grid0.line), char: exact(gc, grid0.char), wonggoji: q('ps-wonggoji').checked };
+      editor.setPage(r.page, q('ps-scope').value === 'all', grid);
       return null;
     },
   });

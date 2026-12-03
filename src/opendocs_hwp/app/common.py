@@ -4,7 +4,7 @@ The model is plain JSON, the same for HWPX and HWP 5.0 documents:
 
     {"format": "hwpx" | "hwp", "name": ..., "charShapes": [...], "paraShapes": [...],
      "borderFills": {id: ...}, "numberings": {id: ...}, "bullets": {id: ...}, "styles": [...],
-     "sections": [{"key", "page", "tabStop", "outline", "pageStart", "paragraphs": [...]}]}
+     "sections": [{"key", "page", "grid", "tabStop", "outline", "pageStart", "paragraphs": [...]}]}
 
 A paragraph is ``{"key", "ps", "st", "pageBreak", "columnBreak", "ecs", "items"}``
 (a paragraph made in the editor has no key but a ``"tmp"`` id; after saving,

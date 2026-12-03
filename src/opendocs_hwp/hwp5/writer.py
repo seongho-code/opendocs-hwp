@@ -1424,6 +1424,8 @@ class SectionWriter:
         if sp.get("textDirection", "HORIZONTAL") != "HORIZONTAL":
             attr |= 1 << 16
         grid = sp.find(HP + "grid")
+        if grid is not None and grid.get("wonggojiFormat") == "1":
+            attr |= 1 << 22  # 원고지 정서법 [스펙: 표 130 bit 22]
         start = sp.find(HP + "startNum")
         s = (lambda k: _int(start.get(k))) if start is not None else (lambda k: 0)
         outline = sp.get("outlineShapeIDRef")

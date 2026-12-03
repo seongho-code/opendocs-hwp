@@ -191,7 +191,7 @@ function renderLine(e, env, page, ctx) {
       // a symbol drawn em wide for a substituted KS font (fonts.js ksWidth): centre the narrow glyph in its box
       const ks = boxes[m].ch !== ' ' ? ksWidth(runFace, boxes[m].ch) : null;
       const pad = ks ? (ks * 100 - width100(runFace, runShape.bold, runShape.italic, boxes[m].ch)) / 100 * b.size * runRatio / 2 : 0;
-      xs.push(ox + boxes[m].x + Math.max(pad, 0));
+      xs.push(ox + boxes[m].x + Math.max(pad, 0) + (boxes[m].gx || 0));
       text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch);
       if (boxes[m].ch === '­') xs.pop();
       m += 1;

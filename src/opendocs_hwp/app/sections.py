@@ -12,6 +12,12 @@ file does not swap them), ``binding`` is the 제본 방식 ``LEFT_ONLY`` / ``LEF
 (HWPX ``gutterType``, PAGE_DEF attribute bits 1-2). A page that is not as the file has it is checked
 (``check_page``) and refused with ``EditError`` when it leaves no room for text.
 
+Grid (줄 격자 / 글자 격자 / 원고지 정서법): ``sections[k]["grid"] = {"line", "char", "wonggoji"}``, the pitches in
+HWPUNIT (0 = off) and the 원고지 flag. HWPX ``hp:secPr/hp:grid@lineGrid/charGrid/wonggojiFormat`` [스펙: OWPML],
+HWP 5.0 ``secd`` control: HWPUNIT16 세로 줄맞춤 (offset 10), HWPUNIT16 가로 줄맞춤 (offset 12) and attribute bit 22 원고지 정서법
+[스펙: HWP 5.0 표 129/130]. A grid that differs from the file is written back, and the stored line layout of the section
+is dropped then (한글 lays it out again).
+
 Sections: every exported section has a ``key``; a section made in the editor has a ``tmp`` instead and its
 first paragraph starts with a new ``secd`` item (and, when the source section has one, a new ``cold`` item),
 both with ``from`` = the key (or tmp) of the control they copy. ``created`` maps the section's ``tmp`` to its new
@@ -93,6 +99,30 @@ def same_page(a: dict, b: dict) -> bool:
     return all(a.get(k) == b.get(k) for k in (*PAGE_FIELDS, "landscape", "binding"))
 
 
+MAX_GRID = 65535  # HWPUNIT16
+NO_GRID = {"line": 0, "char": 0, "wonggoji": False}
+
+
+def check_grid(grid: object) -> dict:
+    """The checked grid (a copy); ``EditError`` when it is not ``{line, char, wonggoji}``."""
+    if not isinstance(grid, dict) or not set(grid) <= {"line", "char", "wonggoji"}:
+        raise EditError("bad grid")
+    out = dict(NO_GRID)
+    for k in ("line", "char"):
+        v = grid.get(k, 0)
+        if not _int_in(v, 0, MAX_GRID):
+            raise EditError(f"bad grid: {k} = {v!r}")
+        out[k] = v
+    if not isinstance(grid.get("wonggoji", False), bool):
+        raise EditError("bad grid: wonggoji must be true or false")
+    out["wonggoji"] = grid.get("wonggoji", False)
+    return out
+
+
+def same_grid(a: dict, b: dict) -> bool:
+    return all(a.get(k, NO_GRID[k]) == b.get(k, NO_GRID[k]) for k in NO_GRID)
+
+
 # -- sections -------------------------------------------------------------------
 
 
@@ -172,6 +202,8 @@ def check_model(model: dict, base: dict | None = None) -> None:
         if "page" in sec and not (base and sec.get("key") in base and isinstance(sec["page"], dict)
                                   and same_page(base[sec["key"]], sec["page"])):
             check_page(sec["page"])
+        if "grid" in sec:
+            check_grid(sec["grid"])
         paragraphs = sec.get("paragraphs") or []
         if "key" not in sec and sec.get("tmp"):
             lead = [it for it in paragraphs[0]["items"] if "t" not in it] if paragraphs else []
@@ -250,6 +282,38 @@ def hwpx_write_page(root: ET.Element, page: dict) -> bool:
         margin = ET.SubElement(page_pr, HP + "margin")
     for key in ("header", "footer", "gutter", "left", "right", "top", "bottom"):
         margin.set(key, str(new[key]))
+    return True
+
+
+def hwpx_grid(sec_pr: ET.Element | None) -> dict:
+    grid = sec_pr.find(HP + "grid") if sec_pr is not None else None
+    if grid is None:
+        return dict(NO_GRID)
+
+    def a(key: str) -> int:
+        try:
+            return min(max(int(grid.get(key) or 0), 0), MAX_GRID)
+        except ValueError:
+            return 0
+
+    return {"line": a("lineGrid"), "char": a("charGrid"), "wonggoji": grid.get("wonggojiFormat") == "1"}
+
+
+def hwpx_write_grid(root: ET.Element, grid: dict) -> bool:
+    """Write ``grid`` into ``hp:secPr/hp:grid`` when it differs; True when something changed."""
+    sec_pr = hwpx_sec_pr(root)
+    if sec_pr is None:
+        raise EditError("the section has no section definition")
+    if isinstance(grid, dict) and same_grid(hwpx_grid(sec_pr), grid):
+        return False
+    new = check_grid(grid)
+    el = sec_pr.find(HP + "grid")
+    if el is None:
+        el = ET.Element(HP + "grid")
+        sec_pr.insert(0, el)  # first child of secPr [관찰: every sample]
+    el.set("lineGrid", str(new["line"]))
+    el.set("charGrid", str(new["char"]))
+    el.set("wonggojiFormat", "1" if new["wonggoji"] else "0")
     return True
 
 
@@ -361,6 +425,15 @@ def hwp5_page(data: bytes) -> dict | None:
             "binding": BINDINGS[attr >> 1 & 3] if (attr >> 1 & 3) < len(BINDINGS) else "LEFT_ONLY"}
 
 
+def hwp5_grid(data: bytes) -> dict:
+    """The grid of a ``secd`` control header (with its control id)."""
+    if len(data) < 14:
+        return dict(NO_GRID)
+    (attr,) = struct.unpack_from("<I", data, 4)
+    line, char = struct.unpack_from("<HH", data, 10)
+    return {"line": line, "char": char, "wonggoji": bool(attr >> 22 & 1)}
+
+
 def hwp5_secd(roots) -> object | None:
     """The section definition control node in the section's first paragraph."""
     first = roots[0] if roots else None
@@ -384,6 +457,22 @@ def hwp5_write_page(roots, page: dict) -> bool:
     (attr,) = struct.unpack_from("<I", data, 36)
     attr = (attr & ~0b111) | (1 if new["landscape"] else 0) | BINDINGS.index(new["binding"]) << 1
     node.rec.data = struct.pack("<9I", *(new[k] for k in PAGE_FIELDS)) + struct.pack("<I", attr) + data[40:]
+    return True
+
+
+def hwp5_write_grid(roots, grid: dict) -> bool:
+    secd = hwp5_secd(roots)
+    if secd is None or len(secd.rec.data) < 14:
+        raise EditError("the section has no section definition")
+    if isinstance(grid, dict) and same_grid(hwp5_grid(secd.rec.data), grid):
+        return False
+    new = check_grid(grid)
+    d = bytearray(secd.rec.data)
+    (attr,) = struct.unpack_from("<I", d, 4)
+    attr = (attr & ~(1 << 22)) | (1 << 22 if new["wonggoji"] else 0)
+    struct.pack_into("<I", d, 4, attr)
+    struct.pack_into("<HH", d, 10, new["line"], new["char"])
+    secd.rec.data = bytes(d)
     return True
 
 
