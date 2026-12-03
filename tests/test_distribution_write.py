@@ -265,3 +265,21 @@ def test_an_uncompressed_sample_with_scripts_is_compressed_everywhere():
     for name in ("DocInfo", "BodyText/Section0", "Scripts/DefaultJScript", "Scripts/JScriptVersion"):
         R.decompress(cfb.read(name))
     assert HwpFile.open(data).text == HwpFile.open(src).text and errors(data) == []
+
+
+@pytest.mark.skipif(not SAMPLES, reason="OPENDOCS_HWP_SAMPLES is not set")
+def test_embedded_pictures_of_an_uncompressed_source_are_deflated_with_the_file():
+    """[관찰] a picture whose BIN_DATA says "default compression" follows the file header: the viewer showed broken pictures
+    when the document was made compressed but BinData stayed raw."""
+    import zlib
+
+    src = Path(SAMPLES, "hwplib", "basic_그림.hwp").read_bytes()
+    raw = CompoundFile.open(src).read("BinData/BIN0001.png")
+    assert raw[:4] == b"\x89PNG"
+    cfb = CompoundFile.open(HwpFile.open(src).to_distribution_bytes())
+    assert zlib.decompress(cfb.read("BinData/BIN0001.png"), -15) == raw
+    # a compressed source keeps its BinData stream byte for byte
+    src2 = editor_doc().to_hwp_bytes(compress=True)
+    assert [CompoundFile.open(src2).read(n) for n in CompoundFile.open(src2).streams() if n.startswith("BinData")] == \
+        [cfb2.read(n) for cfb2 in [CompoundFile.open(HwpFile.open(src2).to_distribution_bytes())]
+         for n in cfb2.streams() if n.startswith("BinData")]
