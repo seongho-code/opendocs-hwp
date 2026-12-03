@@ -189,7 +189,13 @@ def _add_shapes(model: dict, spec: dict, paper: tuple[int, int]) -> list[dict]:
     pw, ph = paper
     items: list[dict] = []
     if spec["layout"] == "center":
-        items.append(_new_shape(spec, 0, cw, ch, {"vertAlign": "CENTER", "horzAlign": "CENTER"}, cs, ps, "wm0"))
+        place = {"vertAlign": "CENTER", "horzAlign": "CENTER"}
+        if spec["kind"] == "textart":
+            # [관찰: 뷰어] a turned text art placed with CENTER/CENTER landed at the bottom right (한글 seems to centre the
+            # unturned box); explicit offsets of the turned box's corner, as the tiles use, put it in the middle
+            bw, bh = rot_box(cw, ch, spec["angle"])
+            place = {"horzOffset": max(0, (pw - bw) // 2), "vertOffset": max(0, (ph - bh) // 2)}
+        items.append(_new_shape(spec, 0, cw, ch, place, cs, ps, "wm0"))
         return items
     bw, bh = rot_box(cw, ch, spec["angle"])
     gx, gy = round(bw * 1.15), round(bh * 1.9)
