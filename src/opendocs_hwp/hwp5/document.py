@@ -79,6 +79,28 @@ def decode_text(data: bytes) -> list[_Tok]:
     return toks
 
 
+def scan_text(data: bytes) -> tuple[int | None, int]:
+    """(code of the last token or None for a plain WCHAR, number of extended controls) or (-1, 0) for no text:
+    what decode_text would say, without making a token for every character."""
+    n = len(data) // 2
+    if not n:
+        return -1, 0
+    words = struct.unpack(f"<{n}H", data[: n * 2])
+    last = None
+    extended = 0
+    k = 0
+    for at in [i for i, c in enumerate(words) if c < 32]:
+        if at < k:
+            continue  # inside the 8 WCHARs of a control
+        c = words[at]
+        width = 1 if c in CHAR_CONTROLS else 8
+        if c in EXTENDED_CONTROLS:
+            extended += 1
+        k = at + width
+        last = (c, k)
+    return (last[0] if last and last[1] >= n else None), extended
+
+
 def _is_text(t: _Tok) -> bool:
     return t.code is None or t.code in _TEXT_OF_CONTROL
 

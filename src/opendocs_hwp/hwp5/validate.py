@@ -24,7 +24,7 @@ from pathlib import Path
 from ..hwpx.validate import Issue
 from . import records as R
 from .cfb import CfbError, CompoundFile
-from .document import EXTENDED_CONTROLS, decode_text
+from .document import scan_text
 
 #: ID_MAPPINGS entries (spec table 15) and the DocInfo records they count.
 _MAPPED = [
@@ -227,14 +227,13 @@ def _check_paragraph(stream: str, recs: list[R.Record], i: int, counts: dict[str
     if text is None:
         if nchars != 1:
             error(where, f"nchars is {nchars} but there is no PARA_TEXT")
-        toks = []
+        extended = 0
     else:
         if len(text.data) != 2 * nchars:
             error(where, f"nchars is {nchars} but PARA_TEXT holds {len(text.data) // 2} WCHARs")
-        toks = decode_text(text.data)
-        if not toks or toks[-1].code != 13:
+        last, extended = scan_text(text.data)
+        if last != 13:
             error(where, "PARA_TEXT does not end with the paragraph end (13)")
-    extended = sum(1 for t in toks if t.code in EXTENDED_CONTROLS)
     ctrl_headers = sum(1 for r in own if r.tag == R.TAG_CTRL_HEADER)
     if extended != ctrl_headers:
         error(where, f"{extended} extended control(s) in the text but {ctrl_headers} CTRL_HEADER record(s)")

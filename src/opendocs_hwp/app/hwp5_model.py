@@ -141,6 +141,9 @@ def _parent_of(node: "Node", target: "Node") -> "Node | None":
     return None
 
 
+_NOT_PLAIN = re.compile("[\x00-\x1f\ud800-\udfff]")
+
+
 def _parent_map(root: "Node") -> "dict[int, Node]":
     """id(node) -> its parent, for every node below ``root`` (what _parent_of finds, for all nodes at once)."""
     out: dict[int, Node] = {}
@@ -769,11 +772,53 @@ class Hwp5Adapter:
         d = rec.rec.data
         return [struct.unpack_from("<II", d, 8 * k) for k in range(len(d) // 8)] or [(0, 0)]
 
+    @staticmethod
+    def _plain_text(node: Node) -> str | None:
+        """The text of a paragraph that holds nothing but characters and its end mark (most of them), else None."""
+        rec = node.child(R.TAG_PARA_TEXT)
+        if rec is None:
+            return ""
+        data = rec.rec.data
+        text = data[: len(data) // 2 * 2].decode("utf-16-le", "surrogatepass")
+        if not text.endswith("\r") or _NOT_PLAIN.search(text, 0, len(text) - 1):
+            return None
+        return text[:-1]
+
+    def _plain_paragraph(self, text: str, shapes: list[tuple[int, int]]) -> tuple[list[dict], dict[int, int], int]:
+        """What the loop of _paragraph makes for plain text, a run at a time: (items, offsets, end shape)."""
+        if any(b[0] <= a[0] for a, b in zip(shapes, shapes[1:])):
+            return None  # (shape positions that do not increase: the general loop decides)
+        n = len(text)
+        bounds = [(0, shapes[0][1])] + shapes[1:] if shapes[0][0] > 0 else list(shapes)
+        items: list[dict] = []
+        for k, (at, cs) in enumerate(bounds):
+            if at >= n:
+                break
+            end = bounds[k + 1][0] if k + 1 < len(bounds) else n
+            chunk = text[at: min(end, n)]
+            if not chunk:
+                continue
+            if items and items[-1]["cs"] == cs:
+                items[-1] = {"t": items[-1]["t"] + chunk, "cs": cs}
+            else:
+                items.append({"t": chunk, "cs": cs})
+        ecs = bounds[0][1]
+        for at, cs in bounds:
+            if at > n:
+                break
+            ecs = cs
+        return items, dict(zip(range(n + 1), range(n + 1))), ecs
+
     def _paragraph(self, node: Node) -> dict:
         key = self.reg.key(node)
         _nchars, _mask, ps, st, brk = struct.unpack_from("<IIHBB", node.rec.data)
-        toks = self._tokens(node)
         shapes = self._shapes(node)
+        plain = self._plain_text(node)
+        fast = self._plain_paragraph(plain, shapes) if plain is not None else None
+        if fast is not None:
+            items, offsets, ecs = fast
+            return self._finish_paragraph(node, key, ps, st, brk, items, ecs, offsets)
+        toks = self._tokens(node)
         ctrls = [c for c in node.children if c.rec.tag == R.TAG_CTRL_HEADER]
 
         def shape_at(pos: int) -> int:
@@ -815,8 +860,12 @@ class Hwp5Adapter:
                     item |= TRK.mark_fields(mark["name"], mark["tc"], mark["id"], mark["paraend"])
                 items.append(item)
             pos += tok.width
+        return self._finish_paragraph(node, key, ps, st, brk, [_whole_chars(it) for it in merged_items(items)], ecs, offsets)
+
+    def _finish_paragraph(self, node: Node, key: str, ps: int, st: int, brk: int, items: list[dict], ecs: int,
+                          offsets: dict[int, int]) -> dict:
         paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
-                     "ecs": ecs, "items": [_whole_chars(it) for it in merged_items(items)]}
+                     "ecs": ecs, "items": items}
         self.baseline[key] = shallow(paragraph)
         seg = node.child(R.TAG_PARA_LINE_SEG)
         if seg is not None and len(seg.rec.data) >= 36:
