@@ -128,6 +128,10 @@ python3 -m venv .venv
 - 입력 > 동영상: 내장 동영상(mp4·webm·mov·avi·wmv)과 웹 동영상 주소, 포스터 그림. 편집기에서 재생(웹 동영상은 주소만 보여 줌)
 - 차트 2차: 100% 누적, 분산형, 방사형, 거품형, 주식형, 막대+꺾은선 혼합(보조 축). 차트 모양 대화상자(영역·제목·범례·축·계열·데이터 레이블·색 구성표),
   데이터 표에 표·클립보드 붙여넣기, 행/열 바꾸기. 고친 설정만 차트 XML에 고쳐 써서 모르는 요소는 그대로 둠
+- 도구 > 매크로: 입력·이동·명령(글자/문단 모양 대화상자 값 포함) 기록, 칸 10개(Ctrl+Alt+숫자로 실행), 되풀이 실행(한 번에 되돌리기),
+  단계 편집, JSON 내보내기·가져오기(허용된 명령만). 이 브라우저 안에만 저장
+- 문서 탭: 문서마다 되돌리기·선택·화면 위치·확대·찾기·자동 저장을 따로 둠, 닫을 때 저장 물음, 새로 고침하면 탭 되살림, 창 메뉴(문서 목록·다음/이전·닫기),
+  Ctrl+Tab(또는 Alt+PageDown/PageUp)으로 옮김. 보기 > 창 나누기(가로·세로): 한 문서를 두 칸에서 따로 스크롤·확대
 
 macOS에서는 Ctrl 대신 ⌘를 누릅니다.
 
@@ -460,6 +464,7 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 브라우저 편집기: 수식 2차(명령 전체, 기호 모음) | 한글이 저장한 수식 크기와 비교(폭·높이 오차 2.3% 이내), 한글 뷰어 확인 전 |
 | 브라우저 편집기: 차트 2차(새 종류, 차트 모양) | 두 형식·변환·제자리 고치기에서 확인, 새 종류는 한글 뷰어 확인 전 |
 | 브라우저 편집기: 동영상 개체, 글상자 연결 보존 | 두 형식·변환에서 확인, 한글 뷰어 확인 전(HWPX 요소 이름 [추정]) |
+| 브라우저 편집기: 매크로, 문서 탭·창 나누기 | 헤드리스 Chrome 시험(문서 파일 형식과 무관) |
 
 확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
 
@@ -538,6 +543,8 @@ src/opendocs_hwp/
                         환경 설정, 단축키 바꾸기, 길이 단위
       js/find.js, findlib.js, blocklib.js, blocktools.js, shapelib.js, drawlib.js, labels.js, pageops.js, fileformats.js
                         찾기·바꾸기, 문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기, 파일 형식 고르기
+      js/macro.js, doctabs.js, split.js, cmd-window.js
+                        매크로 기록·실행, 문서 탭, 창 나누기, 창 메뉴
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 ```
 
@@ -577,6 +584,7 @@ src/opendocs_hwp/
 `test_editor_textwm*.py`·`test_editor_prefs*.py`는 표 3차, 개인 정보 보호, 문서 이력, 문서마당, 미리 보기, 글자 워터마크, 환경 설정·단축키·보기 옵션을,
 `tests/test_editor_find2*.py`·`test_editor_drawlib*.py`·`test_editor_labels*.py`·`test_editor_pageops*.py`는 찾기 2차·문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기를,
 `tests/test_export_import*.py`·`test_office_export_import.py`는 TXT·HTML·Markdown과 DOCX·ODT 내보내기·열기를(`OPENDOCS_HWP_SOFFICE=1`이면 LibreOffice로 연 확인도),
+`tests/test_editor_macro_e2e.py`·`test_editor_tabs_e2e.py`는 매크로 기록·실행과 문서 탭·창 나누기를,
 `tests/test_editor_ui_e2e.py`는 메뉴·리본(모든 명령이 배치되어 있는지)을, `tests/test_editor_perf.py`는 증분 조판이
 처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
