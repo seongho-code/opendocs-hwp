@@ -744,9 +744,9 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
 
 
 def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:
-    """LIST_HEADER of a text box [관찰: 30 bytes in 한글's files]."""
+    """LIST_HEADER of a text box [관찰: 33 bytes in 한글's files, 30 before]."""
     attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5
-    return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(10)
+    return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(13)
 
 
 def hwp5_shape_tail(spec: dict) -> bytes:

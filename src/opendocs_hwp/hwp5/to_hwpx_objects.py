@@ -342,7 +342,7 @@ def picture_body(self, el: Element, comp: Comp, rec) -> None:
     coords = [rd.i32() for _ in range(8)]
     clip = [rd.i32() for _ in range(4)]  # left, top, right, bottom
     margin = [rd.u16() for _ in range(4)]
-    bright, contrast, effect, bin_id = rd.i8(), rd.i8(), rd.u8(), rd.u16()
+    contrast, bright, effect, bin_id = rd.i8(), rd.i8(), rd.u8(), rd.u16()  # contrast first [관찰: 한글 viewer]
     alpha = rd.u8() if rd.left() else 0
     inst = rd.u32() if rd.left() >= 4 else 0
     effects_el = Element("hp:effects")

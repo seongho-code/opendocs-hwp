@@ -140,7 +140,7 @@ def fill_brush(rd: Rd, bin_ref) -> Element | None:
         grad = ({"type": pick(["", *GRADIENT_TYPES], gtype, "gradation type") if gtype else "LINEAR",
                  "angle": angle, "centerX": cx, "centerY": cy, "step": step, "colorNum": num}, colors)
     if kind & 2:
-        mode, bright, contrast, effect, bin_id = rd.u8(), rd.i8(), rd.i8(), rd.u8(), rd.u16()
+        mode, contrast, bright, effect, bin_id = rd.u8(), rd.i8(), rd.i8(), rd.u8(), rd.u16()  # contrast first [관찰: 한글 viewer]
         effects = ["REAL_PIC", "GRAY_SCALE", "BLACK_WHITE", "PATTERN8x8"]
         ref = bin_ref(bin_id)
         if ref is not None:

@@ -176,8 +176,8 @@ def fill_bytes(brush: ET.Element | None, bin_ids: dict[str, int] | None = None) 
         mode = img.get("mode", "TILE")
         effects = {"REAL_PIC": 0, "GRAY_SCALE": 1, "BLACK_WHITE": 2, "PATTERN8x8": 3}
         kind |= 2
-        body += struct.pack("<BbbBH", IMAGE_MODES.index(mode) if mode in IMAGE_MODES else 5, _int(pic.get("bright")),
-                            _int(pic.get("contrast")), effects.get(pic.get("effect", "REAL_PIC"), 0), bin_ids[ref])
+        body += struct.pack("<BbbBH", IMAGE_MODES.index(mode) if mode in IMAGE_MODES else 5, _int(pic.get("contrast")),
+                            _int(pic.get("bright")), effects.get(pic.get("effect", "REAL_PIC"), 0), bin_ids[ref])
         alphas += bytes([_alpha(pic)])
     if not kind:
         return struct.pack("<II", 0, 0)
@@ -1036,7 +1036,7 @@ class SectionWriter:
                                      for k, d in (("left", 0), ("top", 0), ("right", dim_w), ("bottom", dim_h))))
         data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
                                      for k in ("left", "right", "top", "bottom")))
-        data += struct.pack("<bbBH", _int(img.get("bright")), _int(img.get("contrast")),
+        data += struct.pack("<bbBH", _int(img.get("contrast")), _int(img.get("bright")),
                             effects.get(img.get("effect", "REAL_PIC"), 0), self.bin_index[img.get("binaryItemIDRef")])
         # The byte after the picture info is the border's transparency [스펙]. A picture without a border has no use
         # for it, so it carries the picture's own transparency (hc:img@alpha) there [추정, see docs/editor-notes.md].
@@ -1467,6 +1467,9 @@ class SectionWriter:
         grid = sp.find(HP + "grid")
         if grid is not None and grid.get("wonggojiFormat") == "1":
             attr |= 1 << 22  # 원고지 정서법 [스펙: 표 130 bit 22]
+        for ref in sp.findall(HP + "masterPage"):  # bits 29/30/31: which master pages exist [관찰]
+            kind = self._master_type(ref)
+            attr |= {"BOTH": 1 << 29, "EVEN": 1 << 30, "ODD": 1 << 31}.get(kind, 0)
         start = sp.find(HP + "startNum")
         s = (lambda k: _int(start.get(k))) if start is not None else (lambda k: 0)
         outline = sp.get("outlineShapeIDRef")
@@ -1485,6 +1488,14 @@ class SectionWriter:
             out.append(_rec(R.TAG_PAGE_BORDER_FILL, 1, self.page_border_fill(fills.get(kind))))
         out += self.master_pages(sp)
         return out
+
+    def _master_type(self, ref: ET.Element) -> str:
+        if self.package is None:
+            return ""
+        href = {m.id: m.href for m in self.package.manifest()}.get(ref.get("idRef", ""))
+        if href is None or href not in self.package:
+            return ""
+        return self.package.xml(href).root.get("type", "BOTH")
 
     def master_pages(self, sp: ET.Element) -> list[R.Record]:
         """The master pages of a section definition: LIST_HEADER + paragraphs after the page border/fill records.
@@ -1506,11 +1517,11 @@ class SectionWriter:
             if kind not in ("BOTH", "ODD", "EVEN"):
                 raise R.HwpError(f"cannot write a {kind} master page (확장 바탕쪽) to HWP 5.0")
             by_type[kind] = root
-        order = ("BOTH", "ODD", "EVEN")
-        last = max(order.index(k) for k in by_type)
         out: list[R.Record] = []
-        for kind in order[:last + 1]:
+        for kind in ("BOTH", "EVEN", "ODD"):  # only the present types, in this order [관찰]
             root = by_type.get(kind)
+            if root is None:
+                continue
             sub = root.find(HP + "subList") if root is not None else None
             paragraphs = sub.findall(HP + "p") if sub is not None else []
             data = struct.pack("<hHI", max(len(paragraphs), 1), 0, 0)
@@ -1646,7 +1657,7 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     # a picture refers to the storage id of its BIN_DATA record; the records written above get 1, 2 ... in this order
     writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
 
-    flags = (R.FLAG_COMPRESSED if compress else 0) | (R.FLAG_TRACK_CHANGES if info.changes else 0)
+    flags = (R.FLAG_COMPRESSED if compress else 0)  # bit 14 (변경 추적 문서) is never set: the Hancom viewer refuses such files [관찰]
     header = R.FileHeader(version=VERSION, flags=flags)
     cfb = CompoundFile()
 

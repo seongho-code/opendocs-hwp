@@ -553,10 +553,13 @@ class Section:
                 el.append(self.note_pr(tag, notes[k].data, endnote=bool(k)))
         for kind, rec in zip(("BOTH", "EVEN", "ODD"), node.all(R.TAG_PAGE_BORDER_FILL)):
             el.append(self.page_border_fill(kind, rec.data))
+        kinds = [t for t, bit in (("BOTH", 29), ("EVEN", 30), ("ODD", 31)) if attr >> bit & 1]
+        if len(kinds) != len(masters):  # no (or wrong) bits: by position
+            kinds = (["BOTH", "EVEN", "ODD"] + ["ODD"] * len(masters))[:len(masters)]
         for k, (header, paras) in enumerate(masters):
             mid = self.ids.next_master()
             el.sub("hp:masterPage", {"idRef": mid})
-            kind = ["BOTH", "ODD", "EVEN"][min(k, 2)]  # [추정] the order the spec lists them in
+            kind = kinds[k]  # secd bits 29/30/31, lists in the order BOTH, EVEN, ODD [관찰]
             master = Element("hm:masterPage", {**ns.root_namespace_attrs(), "id": mid, "type": kind, "pageNumber": 0,
                                                "pageDuplicate": 0, "pageFront": 0})
             width = struct.unpack_from("<I", header.data, 8)[0] if len(header.data) >= 12 else 0

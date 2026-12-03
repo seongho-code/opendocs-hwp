@@ -121,7 +121,7 @@ def test_tracked_document_is_exported_with_marks_and_tables(server, tmp_path, hw
     assert shown(p["items"]) == "안녕<deleteBegin1>하세<deleteEnd1>요<insertBegin2>가나<insertEnd2> 세계<deleteBegin3>끝<deleteEnd3>"
     assert all("tc" in i and "id" in i for i in p["items"] if i.get("kind") == "marker")
     if hwp:
-        assert HwpFile.open(path.read_bytes()).header.flags & (1 << 14)
+        assert not HwpFile.open(path.read_bytes()).header.flags & (1 << 14)  # the viewer refuses bit 14 [관찰]
 
 
 @FORMATS

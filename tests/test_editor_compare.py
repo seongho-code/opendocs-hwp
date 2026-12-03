@@ -459,7 +459,7 @@ def test_saving_the_result_writes_a_valid_file_with_the_changes(server, tmp_path
     got = valid(target.read_bytes())
     assert [shown(p) for p in walk(got)] == [shown(p) for p in walk(res["model"])]
     if hwp:
-        assert HwpFile.open(target.read_bytes()).header.flags & (1 << 14)
+        assert not HwpFile.open(target.read_bytes()).header.flags & (1 << 14)  # 한글 refuses bit 14 [관찰]
     # a saved result can be opened again, and a second save without edits keeps the bytes
     again = open_doc(server, target)
     before = target.read_bytes()
