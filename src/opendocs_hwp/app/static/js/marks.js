@@ -83,7 +83,7 @@ export function bookmarksOf(doc) {
 }
 
 // The document with the control `c` replaced by fn(item) (an item, an array of items or null to remove it).
-function mapItem(doc, c, fn) {
+export function mapItem(doc, c, fn) {
   const loc = M.indexOf(doc).ctrls.get(c);
   if (!loc) return null;
   const p = M.paragraphsOf(doc, loc.list)[loc.para];
@@ -94,7 +94,7 @@ function mapItem(doc, c, fn) {
   return { doc: M.withPara(doc, loc.list, loc.para, { ...p, items: M.mergeItems(items) }), list: loc.list, para: loc.para, off, removed: !rep };
 }
 
-const shiftPos = (pos, at, delta) => (pos.list === at.list && pos.para === at.para && pos.off > at.off ? { ...pos, off: pos.off + delta } : pos);
+export const shiftPos = (pos, at, delta) => (pos.list === at.list && pos.para === at.para && pos.off > at.off ? { ...pos, off: pos.off + delta } : pos);
 
 const textOfItems = items => items.map(it => ('t' in it ? it.t : '')).join('');
 

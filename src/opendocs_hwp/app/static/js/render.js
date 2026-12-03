@@ -6,6 +6,7 @@ import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
+import { renderTextObj } from './textobj-draw.js';
 import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 
@@ -15,7 +16,7 @@ const r1 = v => Math.round(v * 10) / 10;
 
 const OBJECT_LABEL = { equation: '수식', ole: 'OLE 개체', shape: '그리기 개체', compose: '글자 겹침', dutmal: '덧말', picture: '그림' };
 
-function fontStyle(shape, lang, size) {
+export function fontStyle(shape, lang, size) {
   const face = shape.faces[lang] || shape.faces[0] || '';
   let s = `font-family:${esc(fontStack(face))};font-size:${r1(size)}px`;
   if (shape.bold) s += ';font-weight:bold';
@@ -23,7 +24,7 @@ function fontStyle(shape, lang, size) {
   return s;
 }
 
-function textFill(shape, lang = 0, size = shape.size) {
+export function textFill(shape, lang = 0, size = shape.size) {
   if (shape.outline && shape.outline !== 'NONE') return `fill="#fff" stroke="${shape.color}" stroke-width="${r1(shape.size / 40)}"`;
   if (shape.bold && !boldWorks(shape.faces[lang] || shape.faces[0] || '')) {
     return `fill="${shape.color}" stroke="${shape.color}" stroke-width="${r1(size / 28)}" stroke-linejoin="round"`;
@@ -379,6 +380,10 @@ export function renderPage(page, env, { binUrl }) {
       case 'object': {
         if (e.item?.kind === 'equation' && e.item.eq) {
           s += renderEquation(e);
+          break;
+        }
+        if (e.tx && (e.item?.kind === 'dutmal' || e.item?.kind === 'compose')) {
+          s += renderTextObj(e, env, { esc, r1, fontStyle, textFill });
           break;
         }
         const label = OBJECT_LABEL[e.item?.kind] || '개체';

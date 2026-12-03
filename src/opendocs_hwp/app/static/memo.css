@@ -1,0 +1,48 @@
+/* 메모 pane, memo marks on the pages, 덧말 / 글자 겹치기 and 상용구 dialogs (js/memo.js, textobj.js, boilerplate.js) */
+
+#memo-pane {
+  flex: 0 0 264px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bar);
+  border-left: 1px solid var(--line);
+}
+#memo-pane[hidden] { display: none; }
+#memo-pane .mp-head { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+#memo-pane .mp-title { font-weight: 600; margin-right: auto; }
+#memo-pane .mp-head button { border: 1px solid transparent; background: none; border-radius: 5px; padding: 1px 8px; font: inherit; cursor: pointer; color: var(--text); }
+#memo-pane .mp-head button:hover { background: #fff; border-color: var(--line); }
+#memo-pane .mp-body { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+#memo-pane .mp-inner { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+#memo-pane .mp-links { position: absolute; left: 0; top: 0; width: 24px; pointer-events: none; overflow: visible; }
+#memo-pane .mp-links path { fill: none; stroke-width: 1.4; stroke-dasharray: 3 2; }
+#memo-pane .memo-card {
+  position: absolute; left: 26px; right: 8px;
+  background: #fffdf2; border: 1px solid #e6dfae; border-left-width: 4px; border-radius: 6px;
+  padding: 4px 6px 6px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18); font-size: 12px; line-height: 1.35;
+}
+#memo-pane .memo-card.on { box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgba(15, 23, 42, 0.25); }
+#memo-pane .mc-head { display: flex; align-items: center; gap: 6px; cursor: default; }
+#memo-pane .mc-no { flex: none; min-width: 16px; height: 16px; border-radius: 8px; color: #fff; font-size: 10px; text-align: center; line-height: 16px; }
+#memo-pane .mc-author { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#memo-pane .mc-date { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
+#memo-pane .mc-del { flex: none; border: none; background: none; cursor: pointer; color: var(--muted); padding: 0 2px; }
+#memo-pane .mc-del:hover { color: #c00; }
+#memo-pane .mc-anchor { color: var(--muted); font-size: 11px; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#memo-pane .mc-text { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid #e6dfae; border-radius: 4px; background: #fff; font: inherit; padding: 3px 4px; }
+
+.page svg.overlay rect.memo-hl { opacity: 0.22; }
+.page svg.overlay line.memo-link { stroke-width: 14; stroke-dasharray: 80 50; opacity: 0.7; }
+.page svg.overlay g.memo-tab text { fill: #fff; font-family: sans-serif; }
+.page svg.overlay g.memo-tab rect { fill-opacity: 0.9; }
+.page svg.overlay g.memo-tab.on rect { stroke: #000; stroke-width: 30; }
+
+.textobj-preview { display: flex; justify-content: center; align-items: center; min-height: 54px; margin: 6px 0; background: #fff; border: 1px solid var(--line); border-radius: 4px; }
+.textobj-extra .info { color: var(--muted); font-size: 11px; }
+.textobj-remove { margin-right: auto; }
+
+.bp-list { width: 100%; }
+.bp-preview { margin: 6px 0; padding: 6px 8px; min-height: 40px; max-height: 120px; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; font: inherit; }
+.bp-tools { display: flex; gap: 6px; align-items: center; }
+.bp-tools input { flex: 1 1 auto; }

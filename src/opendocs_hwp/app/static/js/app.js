@@ -35,6 +35,8 @@ installFormat2(Editor);
 import { setupObjectUi } from './objects.js';
 import { setupDraw3Ui } from './draw3.js';
 import { setupEquationUi } from './equation.js';
+import { setupMemoUi } from './memo.js';
+import { setupBoilerplateUi } from './boilerplate.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupTableResize } from './table-resize.js';
@@ -119,6 +121,7 @@ function refreshStatus() {
   $('#tb-fill').disabled = !ts.inTable;
   registry.refresh({ st, ts }); // enabled / pressed state of every command, the contextual ribbon tabs
   outlineUi.refresh();
+  memoUi.refresh();
   furnitureUi.refresh();
   pageUi.refresh();
   columnsUi.refresh();
@@ -614,6 +617,8 @@ setupDraw3Ui(editor, { toast });
 setupEquationUi(editor);
 setupChartUi(editor);
 setupMarksUi({ editor, toast, $ });
+const memoUi = setupMemoUi({ editor, toast, $ });
+setupBoilerplateUi({ editor, toast });
 setupTableResize(editor);
 editor.onNotice = message => toast(message, 'error');
 

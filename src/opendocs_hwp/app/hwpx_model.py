@@ -38,6 +38,8 @@ from . import columns as COLS
 from . import styles
 from . import track as TRK
 from . import docinfo
+from . import memo as MEMO
+from . import textobj as TX
 
 HP = "{%s}" % ns.HP
 HH = "{%s}" % ns.HH
@@ -647,6 +649,9 @@ class HwpxAdapter:
                                  "memo": marks.command_param(command, "HelpState")})
                 elif inner.get("type") == "HYPERLINK":
                     item["target"] = marks.link_target(command)
+                elif inner.get("type") == "MEMO":
+                    item.update(MEMO.export_hwpx(inner))
+                    item["lists"] = self._lists(inner)
             elif kind == "bookmark":
                 item["name"] = inner.get("name", "")
                 self.mark_names[key] = item["name"]
@@ -685,6 +690,10 @@ class HwpxAdapter:
         elif kind == "equation":
             item["eq"] = EQ.export_hwpx(el)
             self.eq_base[key] = EQ.snapshot(item)
+        elif kind in ("dutmal", "compose"):
+            item["inline"] = True
+            item[kind] = (TX.export_dutmal_hwpx if kind == "dutmal" else TX.export_compose_hwpx)(el)
+            self.eq_base[key] = TX.snapshot(item)  # (the equation table also holds 덧말 / 글자 겹침 snapshots)
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
@@ -1358,6 +1367,8 @@ class HwpxAdapter:
                 changed = True
             if it.get("kind") == "equation" and it["c"] in self.eq_base:
                 changed |= self._apply_equation(it)
+            if it.get("kind") in ("dutmal", "compose") and it["c"] in self.eq_base:
+                changed |= self._apply_textobj(it)
             for lst in it.get("lists", ()):
                 if lst.pop("_built", False):
                     continue  # a caption made just now, its paragraphs are done
@@ -1545,6 +1556,8 @@ class HwpxAdapter:
             return self._build_equation(it)
         if it.get("kind") == "ole":
             return self._build_chart(it)
+        if it.get("kind") in ("dutmal", "compose"):
+            return self._build_textobj(it)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwpx(self, it)
         if it.get("kind") in secs.SECTION_KINDS:
@@ -1616,6 +1629,37 @@ class HwpxAdapter:
             return False
         EQ.hwpx_apply(el, *ch)
         self.eq_base[it["c"]] = EQ.snapshot({**it, "eq": ch[0]})
+        return True
+
+    def _build_textobj(self, it: dict) -> ET.Element:
+        """A new 덧말 or 글자 겹치기 (``hp:dutmal`` / ``hp:compose``, see textobj.py)."""
+        fields = TX.check_new(it)
+        if it["kind"] == "compose":
+            self._check_compose_shapes(fields)
+        el = TX.hwpx_build(it["kind"], fields)
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.eq_base[key] = TX.snapshot({**it, it["kind"]: fields})
+        return el
+
+    def _check_compose_shapes(self, c: dict) -> None:
+        for v in c["prs"]:
+            if v != TX.NONE_ID and v not in self.char_ids:
+                raise EditError(f"unknown character shape {v!r}")
+
+    def _apply_textobj(self, it: dict) -> bool:
+        el = self.reg.get(it["c"])
+        if not isinstance(el, ET.Element) or el.tag != HP + it["kind"]:
+            raise EditError(f"{it['c']} is not a {it['kind']}")
+        fields = TX.changes(self.eq_base[it["c"]], it)
+        if fields is None:
+            return False
+        if it["kind"] == "compose":
+            self._check_compose_shapes(fields)
+            TX.hwpx_apply_compose(el, fields)
+        else:
+            TX.hwpx_apply_dutmal(el, fields)
+        self.eq_base[it["c"]] = TX.snapshot({**it, it["kind"]: fields})
         return True
 
     def _build_shape(self, it: dict) -> ET.Element:

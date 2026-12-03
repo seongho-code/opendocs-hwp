@@ -13,6 +13,7 @@ import { copySelection, pasteClipboard } from './contextmenu.js';
 import { gotoPageIndex } from './outline.js';
 import { formatShortcut } from './commands.js';
 import * as M from './model.js';
+import { defineMemoCommands } from './cmd-memo.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -209,6 +210,8 @@ export function defineBuiltins(registry, app) {
     { id: 'security.password', noRibbon: true, label: '문서 암호 설정', menuLabel: '문서 암호 설정…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
     { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
   ]);
+
+  defineMemoCommands(registry, app); // 메모, 덧말, 글자 겹치기, 상용구
 
   // buttons whose module keeps aria-pressed itself
   for (const id of ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon', 'insert.curve',

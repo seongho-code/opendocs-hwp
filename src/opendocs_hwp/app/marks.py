@@ -32,17 +32,18 @@ from ..hwp5 import records as R
 from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr
 from ..hwpx import namespaces as ns
 from .common import EditError
+from . import memo as MEMO
 
 HP = "{%s}" % ns.HP
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 MARK_KINDS = {"fieldBegin", "fieldEnd", "bookmark", "comment"}
-NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE")
+NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE", "MEMO")
 FIELD_DIRTY = 1 << 15
 ID_BASE = 1_000_000_000
 LINK_SCHEMES = {"http", "https", "ftp", "mailto"}
 #: ``fieldid`` attribute 한글 writes for a field type (observed in HWPX files).
-FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811"}
+FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811", "MEMO": ""}  # a memo uses its own id
 DEFAULT_LINK_FLAGS = ";1;0;0;"
 NAME_MAX = 255
 TARGET_MAX = 2000
@@ -169,6 +170,8 @@ def check_item(it: dict) -> None:
             raise EditError(f"cannot create a {ftype!r} field")
         if ftype == "HYPERLINK":
             check_target(it.get("target"))
+        elif ftype == "MEMO":
+            MEMO.check_item(it)
         else:
             _clean(it.get("guide", ""), "guide text", 0, TEXT_MAX, strip=False)
             _clean(it.get("memo", ""), "memo", 0, TEXT_MAX, strip=False)
@@ -229,12 +232,13 @@ def check_model(model: dict, names: dict[str, str]) -> None:
 
 def _edit_fields(it: dict, ftype: str | None) -> tuple[str, ...]:
     """The editor fields an existing control may carry besides the ones the file has."""
-    return {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name",)}.get(
+    return {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name",),
+            "MEMO": MEMO.FIELDS}.get(
         ftype or "", ())
 
 
 def _refuse_extras(it: dict, allowed: tuple[str, ...]) -> None:
-    for key in ("dirty", "guide", "memo", "target"):
+    for key in ("dirty", "guide", "memo", "target", "author", "date"):
         if key in it and key not in allowed:
             raise EditError(f"{it.get('c')} cannot carry {key}")
 
@@ -306,8 +310,9 @@ def _set_param(field: ET.Element, name: str, text: str, string: bool = True) -> 
 def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     ftype = it["fieldType"]
     click = ftype == "CLICK_HERE"
-    attrs = {"id": str(fid), "type": ftype, "name": it.get("name") or "", "editable": "1" if click else "0",
-             "dirty": "1" if it.get("dirty") else "0", "zorder": "-1", "fieldid": FIELD_IDS_HWPX[ftype]}
+    memo = ftype == "MEMO"
+    attrs = {"id": str(fid), "type": ftype, "name": it.get("name") or "", "editable": "1" if click or memo else "0",
+             "dirty": "1" if it.get("dirty") else "0", "zorder": "-1", "fieldid": FIELD_IDS_HWPX[ftype] or str(fid)}
     if click:
         attrs["metaTag"] = ""
     field = ET.Element(HP + "fieldBegin", attrs)
@@ -318,7 +323,12 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
         p.text = text
         return p
 
-    if click:
+    if memo:
+        add("Prop", "0", False)
+        add("Command", "")
+        add("Author", it.get("author", ""))
+        add("CreateDateTime", it.get("date", ""))
+    elif click:
         guide, memo = it.get("guide", ""), it.get("memo", "")
         add("Prop", "9", False)
         add("Command", click_command(guide, memo), True).set(XML_SPACE, "preserve")
@@ -353,8 +363,11 @@ def build_hwpx(ad, it: dict) -> ET.Element:
         _hwpx_sub(ad, holder, it["lists"][0], "TOP", 0, 0)
     elif kind == "fieldBegin":
         fid = _hwpx_ids(ad)
-        ctrl.append(hwpx_field(ad, it, fid))
-        refs[str(it["tmp"])] = (fid, FIELD_IDS_HWPX[it["fieldType"]])
+        field = hwpx_field(ad, it, fid)
+        ctrl.append(field)
+        if it["fieldType"] == "MEMO":
+            _hwpx_sub(ad, field, it["lists"][0], "TOP", 0, 0)
+        refs[str(it["tmp"])] = (fid, field.get("fieldid"))
     else:
         ref = refs.get(str(it["begin"]))
         if ref is None:
@@ -407,6 +420,13 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
         if new_name is not None:
             field.set("name", new_name)
             changed = True
+    elif ftype == "MEMO":
+        now = MEMO.export_hwpx(field)
+        for key, name, check in (("author", "Author", MEMO.check_author), ("date", "CreateDateTime", MEMO.check_date)):
+            new = _wanted(it, key, now[key], check)
+            if new is not None:
+                _set_param(field, name, new)
+                changed = True
     elif ftype == "HYPERLINK":
         new = _wanted(it, "target", link_target(command), check_target)
         if new is not None:
@@ -506,10 +526,17 @@ def build_hwp5(ad, it: dict, level: int):
         click = ftype == "CLICK_HERE"
         attr = (1 if click else 0) | (FIELD_DIRTY if it.get("dirty") else 0)
         prop = 9 if click else 0
-        command = click_command(it.get("guide", ""), it.get("memo", "")) if click else link_command(it["target"])
+        memo = ftype == "MEMO"
+        if memo:
+            attr, prop = 1, 0
+            command = MEMO.command(it.get("author", ""), it.get("date", ""))
+        else:
+            command = click_command(it.get("guide", ""), it.get("memo", "")) if click else link_command(it["target"])
         state["id"] += 1
         data = cid + struct.pack("<IB", attr, prop) + _wstr(command) + struct.pack("<II", state["id"], 0)
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, data))
+        if memo:
+            _hwp5_list(ad, node, it["lists"][0], level, struct.pack("<HI", 0, 0) + b"\x00" * 8)
         if it.get("name"):
             node.children.append(Node(R.Record(R.TAG_CTRL_DATA, level + 1, SectionWriter.param_set(it["name"]))))
         state["begin"][str(it["tmp"])] = (cid, prop, attr)
@@ -546,7 +573,7 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
     if not cid.startswith("%") or len(data) < 11:
         _refuse_extras(it, ())
         return False
-    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid)
+    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO"}.get(cid)
     _refuse_extras(it, _edit_fields(it, ftype))
     command = hwp5_command(data)
     (attr,) = struct.unpack_from("<I", data, 4)
@@ -565,6 +592,14 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         new_name = _wanted(it, "name", hwp5_name(node) or "", check_field_name)
         if new_name is not None:
             _set_hwp5_name(node, new_name)
+            changed = True
+    elif ftype == "MEMO":
+        now = MEMO.export_command(command)
+        author = _wanted(it, "author", now["author"], MEMO.check_author)
+        date = _wanted(it, "date", now["date"], MEMO.check_date)
+        if author is not None or date is not None:
+            data = _with_command(data, MEMO.command(now["author"] if author is None else author,
+                                                    now["date"] if date is None else date))
             changed = True
     elif ftype == "HYPERLINK":
         new = _wanted(it, "target", link_target(command), check_target)
