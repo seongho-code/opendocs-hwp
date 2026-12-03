@@ -1,8 +1,8 @@
-"""한글 charts: the DrawingML chart part ↔ a small editable model, new charts, and the old binary chart's data.
+"""한글 charts: the DrawingML chart part ↔ an editable model, new charts, formatting, and the old binary chart's data.
 
-A chart of 한글 2018 or later is an OOXML chart document (root ``c:chartSpace``, ISO/IEC 29500 DrawingML Chart) with
-the 한글 style extension ``ho:hncChartStyle`` [스펙: HWP 5.0 4.3.9.6 "차트 개체"; 관찰: hwpx-docs project notes
-CH02-CH11 on files saved by 한글 2024]. It lives in
+A chart of 한글 2018 or later is an OOXML chart document (root ``c:chartSpace``, ISO/IEC 29500-1 DrawingML Chart, the
+``c:`` namespace) with the 한글 style extension ``ho:hncChartStyle`` [스펙: HWP 5.0 4.3.9.6 "차트 개체"; 관찰: hwpx-docs
+project notes CH02-CH14 on files saved by 한글 2024]. It lives in
 
 * HWPX: the part ``Chart/chartN.xml``, referenced by ``hp:chart@chartIDRef`` (the part is *not* listed in the
   manifest), and
@@ -11,42 +11,75 @@ CH02-CH11 on files saved by 한글 2024]. It lives in
 The data lives in the caches of the part (``c:strCache`` / ``c:numCache``); the formulas (``Sheet1!$B$2:$B$5``)
 point at a sheet that is not in the file and 한글 draws from the caches.
 
-The model used by the editor (JSON)::
+The model used by the editor (JSON; every key below is always present, see :func:`normalize`)::
 
-    {"type": "col" | "bar" | "line" | "area" | "pie" | "doughnut" | "other",
-     "grouping": "clustered" | "stacked", "title": str ("" = none), "legend": "" | "r" | "l" | "t" | "b",
-     "labels": bool (data labels), "categories": [str], "readonlyType": bool,
-     "series": [{"name": str, "values": [float | None], "color": "#rrggbb" | None}],
-     "xTitle": str, "yTitle": str}
+    type        col | bar | line | area | pie | doughnut | scatter | radar | bubble | stock | other
+    style       scatter: marker | lineMarker | line | smoothMarker | smooth;  radar: standard | marker | filled; else ""
+    grouping    clustered | stacked | percent          (``c:grouping`` standard / stacked / percentStacked)
+    is3d        read from a 3-D chart; it is drawn flat and its kind cannot be changed
+    title, titleSize (pt | None)
+    legend      "" | r | l | t | b | tr,  legendOverlay, legendSize
+    labels      data labels on/off;  labelOpts {value, percent, category, series, pos}
+    categories  [str]   (the x values of a scatter / bubble chart)
+    series      [{name, values, color, line, lineWidth, dash, marker, markerSize, smooth, explosion, kind, axis,
+                  pointColors?, sizes?, xs?}]
+    xTitle, yTitle, y2Title     the title of the horizontal / vertical / secondary value axis
+    axes        {cat, val, val2}: {min, max, major, minor, numFmt, reverse, log, gridMajor, gridMinor, line, hidden,
+                  majorTick, minorTick, labelPos, size}        (only the axes the chart has)
+    chartArea, plotArea         {fill, line, lineWidth, dash}   (fill / line: "#rrggbb" | "none" | None = automatic)
+    gapWidth, overlap (bars), firstSliceAng, holeSize (pie), bubbleScale
+    readonlyType                the kind of this chart cannot be changed (3-D, "other", unusual combinations)
 
-``other`` is a chart kind we do not edit (scatter, radar, bubble, stock, surface): its data can still be changed in
-place, its kind cannot. ``legacy`` is set on charts read from the old ``Contents`` stream (never written back).
+``other`` is a chart kind we do not edit (surface, pie of pie, odd combinations): its data and formatting can still
+be changed in place, its kind cannot. ``legacy`` is set on charts read from the old ``Contents`` stream (never written
+back). Combined charts (bars and lines, ...) are ``type`` of the first group with ``series[k].kind`` per series and
+``series[k].axis == "secondary"`` for series on the second value axis.
 """
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 import struct
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
-
-from .hwpx import xmltree
 
 C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 C = "{%s}" % C_NS
 A = "{%s}" % A_NS
 
-TYPES = ("col", "bar", "line", "area", "pie", "doughnut")
+TYPES = ("col", "bar", "line", "area", "pie", "doughnut", "scatter", "radar", "bubble", "stock")
+LINE_KINDS = ("col", "bar", "line", "area")  # kinds a series of a combined chart can have
+STYLES = {"scatter": ("marker", "lineMarker", "line", "smoothMarker", "smooth"), "radar": ("standard", "marker", "filled")}
+DEFAULT_STYLE = {"scatter": "lineMarker", "radar": "standard"}
+GROUPINGS = ("clustered", "stacked", "percent")
+LEGENDS = ("", "r", "l", "t", "b", "tr")
+DASHES = ("solid", "dot", "dash", "lgDash", "dashDot", "lgDashDot", "lgDashDotDot", "sysDash", "sysDot", "sysDashDot",
+          "sysDashDotDot")
+MARKERS = ("circle", "dash", "diamond", "dot", "none", "plus", "square", "star", "triangle", "x", "auto")
+TICKS = ("out", "in", "cross", "none")
+LABEL_POS = ("nextTo", "low", "high", "none")
+DLBL_POS = ("bestFit", "b", "ctr", "inBase", "inEnd", "l", "outEnd", "r", "t")
 PALETTE = ["4472c4", "ed7d31", "a5a5a5", "ffc000", "5b9bd5", "70ad47", "264478", "9e480e", "636363", "997300"]
+#: A few colour schemes of our own (the same list is in static/js/chart.js); applying one sets the series colours.
+PALETTES = {
+    "기본": PALETTE,
+    "바다": ["1b6ca8", "3fa7d6", "59cd90", "fac05e", "ee6352", "5c4d7d", "2a9d8f", "e9c46a", "8d99ae", "355070"],
+    "숲": ["2d6a4f", "52b788", "95d5b2", "b08968", "7f5539", "d4a373", "588157", "a3b18a", "3a5a40", "dad7cd"],
+    "노을": ["d1495b", "edae49", "00798c", "30638e", "003d5b", "f4a259", "8cb369", "5b8e7d", "bc4b51", "f4e285"],
+    "흑백": ["222222", "555555", "888888", "aaaaaa", "cccccc", "333333", "666666", "999999", "bbbbbb", "444444"],
+}
 DEFAULT_TITLE = "차트 제목"  # what 한글 draws for a title element without text
 MAX_SERIES, MAX_CATEGORIES = 50, 500
+EMU_PT = 12700
 
 _GROUPS = {"barChart": "bar", "bar3DChart": "bar", "lineChart": "line", "line3DChart": "line", "areaChart": "area",
            "area3DChart": "area", "pieChart": "pie", "pie3DChart": "pie", "doughnutChart": "doughnut",
-           "ofPieChart": "pie"}
-_OTHER = {"scatterChart", "radarChart", "bubbleChart", "stockChart", "surfaceChart", "surface3DChart"}
+           "ofPieChart": "pie", "scatterChart": "scatter", "radarChart": "radar", "bubbleChart": "bubble",
+           "stockChart": "stock"}
+_OTHER = {"surfaceChart", "surface3DChart"}
+_AXES = ("catAx", "valAx", "dateAx", "serAx")
 
 
 def _local(tag: str) -> str:
@@ -71,11 +104,19 @@ def _num_json(v: float | None) -> float | int | None:
     return int(v) if v == int(v) and abs(v) < 1e15 else v
 
 
+def _pt(emu: str | None) -> float | None:
+    v = _num(emu)
+    return None if v is None else round(v / EMU_PT, 2)
+
+
 def _points(cache: ET.Element | None) -> list[str | None]:
     """The ``c:pt`` values of a string or number cache by index (``None`` for a missing index)."""
     if cache is None:
         return []
-    n = int(_val(cache.find(C + "ptCount"), "0") or 0)
+    try:
+        n = int(_val(cache.find(C + "ptCount"), "0") or 0)
+    except ValueError:
+        n = 0
     out: list[str | None] = [None] * max(0, min(n, MAX_CATEGORIES * 4))
     for pt in cache.findall(C + "pt"):
         try:
@@ -127,19 +168,301 @@ def _title_text(title: ET.Element | None) -> str:
     return ""
 
 
-def _color(sp: ET.Element | None) -> str | None:
-    if sp is None:
-        return None
-    for path in (A + "solidFill", f"{A}ln/{A}solidFill"):
-        fill = sp.find(path)
-        clr = fill.find(A + "srgbClr") if fill is not None else None
-        if clr is not None and re.fullmatch(r"[0-9a-fA-F]{6}", clr.get("val", "")):
-            return "#" + clr.get("val").lower()
+def _font_size(*holders: ET.Element | None) -> float | None:
+    """The first font size (pt) found in ``a:defRPr`` / ``a:rPr`` / ``a:endParaRPr`` below the holders."""
+    for h in holders:
+        if h is None:
+            continue
+        for e in h.iter():
+            if e.tag in (A + "defRPr", A + "rPr") and e.get("sz"):
+                v = _num(e.get("sz"))
+                if v:
+                    return round(v / 100, 2)
     return None
+
+
+def _hex(clr: ET.Element | None) -> str | None:
+    if clr is None:
+        return None
+    if clr.tag == A + "srgbClr" and re.fullmatch(r"[0-9a-fA-F]{6}", clr.get("val", "")):
+        return "#" + clr.get("val").lower()
+    if clr.tag == A + "schemeClr":
+        m = re.fullmatch(r"accent([1-6])", clr.get("val", ""))
+        if m:
+            return "#" + PALETTE[int(m.group(1)) - 1]
+    return None
+
+
+def _fill_value(holder: ET.Element | None) -> str | None:
+    """"#rrggbb", "none" or None (automatic / not expressible) for the fill of an ``a:spPr`` / ``a:ln``."""
+    if holder is None:
+        return None
+    for child in holder:
+        if child.tag == A + "noFill":
+            return "none"
+        if child.tag == A + "solidFill":
+            return _hex(child[0]) if len(child) else None
+        if child.tag in (A + "gradFill", A + "pattFill", A + "blipFill"):
+            return None
+    return None
+
+
+def _sp_style(sp: ET.Element | None) -> dict:
+    """``{fill, line, lineWidth, dash}`` of an ``a:spPr`` (``c:spPr``)."""
+    out = {"fill": None, "line": None, "lineWidth": None, "dash": None}
+    if sp is None:
+        return out
+    out["fill"] = _fill_value(sp)
+    ln = sp.find(A + "ln")
+    if ln is not None:
+        out["line"] = _fill_value(ln)
+        out["lineWidth"] = _pt(ln.get("w"))
+        d = ln.find(A + "prstDash")
+        if d is not None and d.get("val") in DASHES:
+            out["dash"] = d.get("val")
+    return out
 
 
 def _groups(plot: ET.Element) -> list[ET.Element]:
     return [g for g in plot if _local(g.tag) in _GROUPS or _local(g.tag) in _OTHER]
+
+
+def _show(d: ET.Element | None, key: str) -> bool:
+    return d is not None and _val(d.find(C + key), "0") in ("1", "true")
+
+
+def _show_value(d: ET.Element | None) -> bool:
+    return _show(d, "showVal") or _show(d, "showPercent")
+
+
+def _show_any(d: ET.Element | None) -> bool:
+    return any(_show(d, k) for k in ("showVal", "showPercent", "showCatName", "showSerName"))
+
+
+def _group_kind(g: ET.Element) -> str:
+    name = _local(g.tag)
+    kind = _GROUPS.get(name, "other")
+    if kind == "bar":
+        kind = "bar" if _val(g.find(C + "barDir"), "col") == "bar" else "col"
+    return kind
+
+
+def _grouping(g: ET.Element) -> str:
+    v = _val(g.find(C + "grouping"))
+    return "percent" if v == "percentStacked" else "stacked" if v == "stacked" else "clustered"
+
+
+def _on(el: ET.Element | None, default: bool = True) -> bool:
+    """A ``CT_Boolean`` element: absent = ``default`` (given by the caller), present without val = true."""
+    if el is None:
+        return default
+    return el.get("val", "1") in ("1", "true")
+
+
+# ---------------------------------------------------------------------------
+# The model: defaults and normalisation
+# ---------------------------------------------------------------------------
+
+
+def default_axis(role: str = "val", kind: str = "col") -> dict:
+    return {"min": None, "max": None, "major": None, "minor": None, "numFmt": None, "reverse": False, "log": False,
+            "gridMajor": role != "cat" or kind in ("scatter", "bubble"), "gridMinor": False, "line": True,
+            "hidden": False, "majorTick": "out", "minorTick": "none", "labelPos": "nextTo", "size": None}
+
+
+def default_axes(kind: str, secondary: bool = False) -> dict:
+    if kind in ("pie", "doughnut"):
+        return {}
+    axes = {"cat": default_axis("cat", kind), "val": default_axis("val", kind)}
+    if kind in ("scatter", "bubble"):
+        axes["cat"]["gridMajor"] = False
+    if secondary:
+        axes["val2"] = default_axis("val", kind)
+        axes["val2"]["gridMajor"] = False
+    return axes
+
+
+def empty_style() -> dict:
+    return {"fill": None, "line": None, "lineWidth": None, "dash": None}
+
+
+def series_kind(chart: dict, k: int) -> str:
+    kind = chart["series"][k].get("kind") if k < len(chart["series"]) else None
+    return kind if kind in LINE_KINDS and chart["type"] in LINE_KINDS else chart["type"]
+
+
+def normalize(chart: dict) -> dict:
+    """A deep copy of the model with every key present. The editor, the checks and the writers all go through this,
+    so a model made by hand (``default_chart(...)`` plus a few changes) is as good as one that was read."""
+    c = copy.deepcopy(chart)
+    kind = c.get("type", "col")
+    c.setdefault("type", kind)
+    c["style"] = c.get("style") or DEFAULT_STYLE.get(kind, "")
+    if kind not in STYLES:
+        c["style"] = ""
+    c.setdefault("grouping", "clustered")
+    c.setdefault("is3d", False)
+    c.setdefault("title", "")
+    c.setdefault("titleSize", None)
+    c.setdefault("legend", "")
+    c.setdefault("legendOverlay", False)
+    c.setdefault("legendSize", None)
+    c["labels"] = bool(c.get("labels"))
+    lo = c.get("labelOpts") or {}
+    c["labelOpts"] = {"value": lo.get("value", True), "percent": lo.get("percent", False),
+                      "category": lo.get("category", False), "series": lo.get("series", False), "pos": lo.get("pos", "")}
+    c.setdefault("categories", [])
+    c.setdefault("series", [])
+    for k in ("xTitle", "yTitle", "y2Title"):
+        c.setdefault(k, "")
+    secondary = any(s.get("axis") == "secondary" for s in c["series"])
+    axes = c.get("axes")
+    if axes is None:
+        axes = default_axes(kind, secondary)
+    out_axes = {}
+    for role, ax in axes.items():
+        out_axes[role] = {**default_axis("cat" if role == "cat" else "val", kind), **(ax or {})}
+    c["axes"] = out_axes
+    for key in ("chartArea", "plotArea"):
+        c[key] = {**empty_style(), **(c.get(key) or {})}
+    for k, v in (("gapWidth", None), ("overlap", None), ("firstSliceAng", None), ("holeSize", None), ("bubbleScale", None),
+                 ("readonlyType", False)):
+        c.setdefault(k, v)
+    for k, s in enumerate(c["series"]):
+        s.setdefault("name", "")
+        s.setdefault("color", None)
+        for key in ("line", "lineWidth", "dash", "marker", "markerSize", "smooth", "explosion", "axis"):
+            s.setdefault(key, None)
+        if c["type"] in LINE_KINDS:
+            s["kind"] = series_kind(c, k)
+        else:
+            s.pop("kind", None)
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+
+def _read_axis(ax: ET.Element) -> dict:
+    sc = ax.find(C + "scaling")
+    out = default_axis("val", "col")
+    if sc is not None:
+        out["min"] = _num_json(_num(_val(sc.find(C + "min")))) if sc.find(C + "min") is not None else None
+        out["max"] = _num_json(_num(_val(sc.find(C + "max")))) if sc.find(C + "max") is not None else None
+        out["reverse"] = _val(sc.find(C + "orientation"), "minMax") == "maxMin"
+        out["log"] = sc.find(C + "logBase") is not None
+    out["major"] = _num_json(_num(_val(ax.find(C + "majorUnit")))) if ax.find(C + "majorUnit") is not None else None
+    out["minor"] = _num_json(_num(_val(ax.find(C + "minorUnit")))) if ax.find(C + "minorUnit") is not None else None
+    nf = ax.find(C + "numFmt")
+    out["numFmt"] = nf.get("formatCode") if nf is not None and nf.get("formatCode") is not None else None
+    out["gridMajor"] = ax.find(C + "majorGridlines") is not None
+    out["gridMinor"] = ax.find(C + "minorGridlines") is not None
+    out["hidden"] = _on(ax.find(C + "delete"), False)
+    out["majorTick"] = _val(ax.find(C + "majorTickMark"), "cross") if _val(ax.find(C + "majorTickMark")) in TICKS else "cross"
+    out["minorTick"] = _val(ax.find(C + "minorTickMark"), "cross") if _val(ax.find(C + "minorTickMark")) in TICKS else "cross"
+    lp = _val(ax.find(C + "tickLblPos"), "nextTo")
+    out["labelPos"] = lp if lp in LABEL_POS else "nextTo"
+    sp = ax.find(C + "spPr")
+    ln = sp.find(A + "ln") if sp is not None else None
+    out["line"] = not (ln is not None and ln.find(A + "noFill") is not None)
+    out["size"] = _font_size(ax.find(C + "txPr"))
+    return out
+
+
+def axis_roles(plot: ET.Element, groups: list[ET.Element]) -> dict[str, ET.Element]:
+    """``{"cat": el, "val": el, "val2": el}`` of the axes of a plot area, by the axes the chart groups use."""
+    by_id = {}
+    for ax in plot:
+        if _local(ax.tag) in _AXES:
+            i = _val(ax.find(C + "axId"))
+            if i:
+                by_id[i] = ax
+    roles: dict[str, ET.Element] = {}
+    for gi, g in enumerate(groups):
+        ids = [_val(a) for a in g.findall(C + "axId")]
+        axes = [by_id[i] for i in ids if i in by_id]
+        if not axes:
+            continue
+        if gi == 0 or "cat" not in roles:
+            roles.setdefault("cat", axes[0])
+            if len(axes) > 1:
+                roles.setdefault("val", axes[1])
+        elif len(axes) > 1 and axes[1] is not roles.get("val") and axes[0] is not roles.get("cat"):
+            roles.setdefault("val2", axes[1])
+    return roles
+
+
+def _is_secondary(roles: dict[str, ET.Element], g: ET.Element) -> bool:
+    ids = {_val(a) for a in g.findall(C + "axId")}
+    val = roles.get("val")
+    return val is not None and _val(val.find(C + "axId")) not in ids and bool(ids)
+
+
+def _ser_model(ser: ET.Element, g: ET.Element, kind: str, style: str) -> dict:
+    cat = ser.find(C + "cat")
+    if cat is None:
+        cat = ser.find(C + "xVal")
+    vals = ser.find(C + "val")
+    if vals is None:
+        vals = ser.find(C + "yVal")
+    tx = _source(ser.find(C + "tx"))
+    sp = ser.find(C + "spPr")
+    st = _sp_style(sp)
+    mk = ser.find(C + "marker")
+    mk_style = _sp_style(mk.find(C + "spPr")) if mk is not None else empty_style()
+    lineish = kind in ("line", "scatter", "stock") or (kind == "radar" and style != "filled")
+    entry: dict = {"name": tx[0] if tx and tx[0] is not None else "",
+                   "values": [_num_json(_num(v)) for v in _source(vals)]}
+    if lineish:
+        entry["color"] = st["line"] if st["line"] not in (None, "none") else mk_style["fill"] or mk_style["line"]
+        if entry["color"] == "none":
+            entry["color"] = None
+        entry["line"] = None
+        entry["lineWidth"] = 0 if st["line"] == "none" else st["lineWidth"]
+    else:
+        entry["color"] = st["fill"]
+        entry["line"] = st["line"]
+        entry["lineWidth"] = st["lineWidth"]
+    entry["dash"] = st["dash"]
+    sym = _val(mk.find(C + "symbol")) if mk is not None else ""
+    entry["marker"] = sym if sym in MARKERS else None
+    entry["markerSize"] = int(_num(_val(mk.find(C + "size"))) or 0) or None if mk is not None else None
+    sm = ser.find(C + "smooth")
+    entry["smooth"] = _on(sm, True) if sm is not None else None
+    ex = ser.find(C + "explosion")
+    entry["explosion"] = _num_json(_num(_val(ex))) if ex is not None else None
+    entry["axis"] = None
+    pts: dict[int, str] = {}
+    for d in ser.findall(C + "dPt"):
+        try:
+            i = int(_val(d.find(C + "idx"), "-1"))
+        except ValueError:
+            continue
+        col = _sp_style(d.find(C + "spPr"))["fill"]
+        if col and 0 <= i < MAX_CATEGORIES * 4:
+            pts[i] = col
+    if pts:
+        entry["pointColors"] = [pts.get(i) for i in range(max(pts) + 1)]
+    if kind == "bubble":
+        entry["sizes"] = [_num_json(_num(v)) for v in _source(ser.find(C + "bubbleSize"))]
+    return entry
+
+
+def _label_model(groups: list[ET.Element]) -> tuple[bool, dict]:
+    holders = []
+    for g in groups:
+        holders += [s.find(C + "dLbls") for s in g.findall(C + "ser")] + [g.find(C + "dLbls")]
+    holders = [h for h in holders if h is not None]
+    on = any(_show_any(h) for h in holders)
+    opts = {"value": True, "percent": False, "category": False, "series": False, "pos": ""}
+    first = next((h for h in holders if _show_any(h)), None)
+    if first is not None:
+        opts = {"value": _show(first, "showVal"), "percent": _show(first, "showPercent"),
+                "category": _show(first, "showCatName"), "series": _show(first, "showSerName"),
+                "pos": _val(first.find(C + "dLblPos")) if _val(first.find(C + "dLblPos")) in DLBL_POS else ""}
+    return on, opts
 
 
 def parse_chart(xml: bytes) -> dict | None:
@@ -159,408 +482,117 @@ def parse_chart(xml: bytes) -> dict | None:
         return None
     first = groups[0]
     name = _local(first.tag)
-    kind = _GROUPS.get(name, "other")
-    if kind == "bar":
-        kind = "bar" if _val(first.find(C + "barDir"), "col") == "bar" else "col"
-    grouping = "stacked" if _val(first.find(C + "grouping")) in ("stacked", "percentStacked") else "clustered"
-    series, categories = [], []
-    labels = False
+    kind = _group_kind(first)
+    style = ""
+    if kind == "scatter":
+        style = _val(first.find(C + "scatterStyle"), "lineMarker")
+        style = style if style in STYLES["scatter"] else "lineMarker"
+    elif kind == "radar":
+        style = _val(first.find(C + "radarStyle"), "standard")
+        style = style if style in STYLES["radar"] else "standard"
+    roles = axis_roles(plot, groups)
+    series: list[dict] = []
+    categories: list[str] = []
+    xs_all: list[list[str]] = []
+    kinds_seen = set()
     for g in groups:
-        if first.find(C + "dLbls") is not None or g.find(C + "dLbls") is not None:
-            labels |= _show_value(g.find(C + "dLbls"))
+        gk = _group_kind(g)
+        kinds_seen.add(gk)
         for ser in g.findall(C + "ser"):
-            cat = ser.find(C + "cat")
-            if cat is None:
-                cat = ser.find(C + "xVal")
-            vals = ser.find(C + "val")
-            if vals is None:
-                vals = ser.find(C + "yVal")
-            if vals is None:
-                vals = ser.find(C + "bubbleSize")
+            entry = _ser_model(ser, g, gk, style if gk == kind else "")
+            cat = ser.find(C + "cat") if ser.find(C + "cat") is not None else ser.find(C + "xVal")
             cats = [c if c is not None else "" for c in _source(cat)]
+            xs_all.append(cats)
             if len(cats) > len(categories):
                 categories = cats
-            tx = _source(ser.find(C + "tx"))
-            labels |= _show_value(ser.find(C + "dLbls"))
-            entry = {"name": (tx[0] if tx and tx[0] is not None else ""),
-                     "values": [_num_json(_num(v)) for v in _source(vals)], "color": _color(ser.find(C + "spPr"))}
-            pts = [_color(d.find(C + "spPr")) for d in ser.findall(C + "dPt")]
-            if any(pts):
-                entry["pointColors"] = pts
+            if kind in LINE_KINDS:
+                entry["kind"] = gk
+            if _is_secondary(roles, g):
+                entry["axis"] = "secondary"
             series.append(entry)
+    series = series[:MAX_SERIES]
     n = max([len(categories)] + [len(s["values"]) for s in series])
-    categories += [""] * (n - len(categories))
-    for s in series:
+    categories = categories + [""] * (n - len(categories))
+    for s, xs in zip(series, xs_all):
         s["values"] += [None] * (n - len(s["values"]))
+        if "sizes" in s:
+            s["sizes"] += [None] * (n - len(s["sizes"]))
+        if kind in ("scatter", "bubble") and xs and xs + [""] * (n - len(xs)) != categories:
+            s["xs"] = xs + [""] * (n - len(xs))
     legend = chart.find(C + "legend")
     deleted = _val(chart.find(C + "autoTitleDeleted"), "0") == "1"
-    title = "" if deleted and chart.find(C + "title") is None else _title_text(chart.find(C + "title"))
+    title_el = chart.find(C + "title")
+    title = "" if deleted and title_el is None else _title_text(title_el)
 
-    def axis_title(tag: str) -> str:
-        ax = plot.find(C + tag)
+    def axis_title(role: str) -> str:
+        ax = roles.get(role)
         t = ax.find(C + "title") if ax is not None else None
         return _rich_text(t.find(C + "tx")) if t is not None and t.find(C + "tx") is not None else ""
 
     horizontal = kind == "bar"
-    cat_ax_title, val_ax_title = axis_title("catAx"), axis_title("valAx")
-    return {"type": kind, "grouping": grouping, "title": title,
-            "legend": _val(legend.find(C + "legendPos"), "r") if legend is not None else "",
-            "labels": labels, "categories": categories, "series": series[:MAX_SERIES],
-            "readonlyType": kind == "other" or len(groups) > 1 or name.endswith("3DChart") or name == "ofPieChart",
-            "xTitle": val_ax_title if horizontal else cat_ax_title, "yTitle": cat_ax_title if horizontal else val_ax_title}
+    cat_t, val_t = axis_title("cat"), axis_title("val")
+    labels, label_opts = _label_model(groups)
+    axes = {role: _read_axis(ax) for role, ax in roles.items() if role in ("cat", "val", "val2")}
+    bar = next((g for g in groups if _local(g.tag) in ("barChart", "bar3DChart")), None)
+    pie = next((g for g in groups if _local(g.tag) in ("pieChart", "doughnutChart", "pie3DChart")), None)
+    bub = next((g for g in groups if _local(g.tag) == "bubbleChart"), None)
 
+    def opt(el: ET.Element | None, tag: str) -> float | int | None:
+        e = el.find(C + tag) if el is not None else None
+        return _num_json(_num(_val(e))) if e is not None else None
 
-def _show_value(d: ET.Element | None) -> bool:
-    if d is None:
-        return False
-    return any(_val(d.find(C + k), "0") in ("1", "true") for k in ("showVal", "showPercent"))
+    sp_area = _sp_style(root.find(C + "spPr"))
+    sp_plot = _sp_style(plot.find(C + "spPr"))
+    # a combination the editor can write again: bars / lines / areas, at most one secondary axis, one bar direction
+    bar_dirs = {_group_kind(g) for g in groups if _local(g.tag) == "barChart"}
+    representable = (kind in LINE_KINDS and kinds_seen <= set(LINE_KINDS) and len(bar_dirs) <= 1
+                     and not any(_local(g.tag).endswith("3DChart") for g in groups)
+                     and not (kind == "bar" and kinds_seen != {"bar"})) or (len(groups) == 1 and kind in TYPES)
+    is3d = any(_local(g.tag).endswith("3DChart") for g in groups)
+    model = {"type": kind, "style": style, "grouping": _grouping(first) if kind in LINE_KINDS or kind == "stock" else "clustered",
+             "is3d": is3d, "title": title, "titleSize": _font_size(title_el),
+             "legend": _val(legend.find(C + "legendPos"), "r") if legend is not None else "",
+             "legendOverlay": _on(legend.find(C + "overlay"), False) if legend is not None else False,
+             "legendSize": _font_size(legend.find(C + "txPr")) if legend is not None else None,
+             "labels": labels, "labelOpts": label_opts, "categories": categories, "series": series,
+             "readonlyType": (kind == "other" or not representable or is3d or name == "ofPieChart"
+                              or any(_local(g.tag) in _OTHER for g in groups)),
+             "xTitle": val_t if horizontal else cat_t, "yTitle": cat_t if horizontal else val_t,
+             "y2Title": axis_title("val2"), "axes": axes,
+             "chartArea": sp_area, "plotArea": sp_plot,
+             "gapWidth": opt(bar, "gapWidth"), "overlap": opt(bar, "overlap"),
+             "firstSliceAng": opt(pie, "firstSliceAng"), "holeSize": opt(pie, "holeSize"),
+             "bubbleScale": opt(bub, "bubbleScale")}
+    return normalize(model)
 
 
 # ---------------------------------------------------------------------------
-# New charts
+# Writing: the API of the other modules (kept lazy: the modules below import this one)
 # ---------------------------------------------------------------------------
-
-
-def _cell(col: int, row: int) -> str:
-    return f"${chr(ord('A') + col)}${row}"
-
-
-def _str_cache(values: list[str]) -> str:
-    pts = "".join(f'<c:pt idx="{i}"><c:v>{escape(v)}</c:v></c:pt>' for i, v in enumerate(values))
-    return f'<c:strCache><c:ptCount val="{len(values)}"/>{pts}</c:strCache>'
-
-
-def _num_cache(values: list[float | None]) -> str:
-    pts = "".join(f'<c:pt idx="{i}"><c:v>{_fmt(v)}</c:v></c:pt>' for i, v in enumerate(values) if v is not None)
-    return f'<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="{len(values)}"/>{pts}</c:numCache>'
-
-
-def _fmt(v: float) -> str:
-    return str(int(v)) if v == int(v) and abs(v) < 1e15 else repr(float(v))
-
-
-def _rich(text: str, size: int | None = None, bold: bool = False) -> str:
-    sz = f' sz="{size}"' if size else ""
-    b = ' b="1"' if bold else ""
-    paras = "".join(
-        f'<a:p><a:pPr><a:defRPr{sz}{b}/></a:pPr><a:r><a:rPr lang="ko-KR"{sz}{b}/><a:t>{escape(line)}</a:t></a:r></a:p>'
-        for line in (text.split("\n") or [""]))
-    return f'<c:tx><c:rich><a:bodyPr/>{paras}</c:rich></c:tx>'
-
-
-def series_color(chart: dict, k: int) -> str:
-    c = chart["series"][k].get("color") if k < len(chart["series"]) else None
-    return (c or "#" + PALETTE[k % len(PALETTE)]).lstrip("#").lower()
-
-
-def _ser_xml(chart: dict, k: int) -> str:
-    kind = chart["type"]
-    s = chart["series"][k]
-    n = len(chart["categories"])
-    col = chr(ord("B") + k)
-    tx = (f'<c:tx><c:strRef><c:f>Sheet1!{_cell(k + 1, 1)}</c:f>{_str_cache([s["name"]])}</c:strRef></c:tx>')
-    color = series_color(chart, k)
-    if kind in ("line",):
-        sp = (f'<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:round/></a:ln></c:spPr>'
-              f'<c:marker><c:symbol val="circle"/><c:size val="5"/><c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill>'
-              f'</c:spPr></c:marker>')
-    else:
-        sp = f'<c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr>'
-    extra = ""
-    if kind in ("pie", "doughnut"):
-        sp = ""
-        extra = "".join(f'<c:dPt><c:idx val="{i}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="'
-                        f'{PALETTE[i % len(PALETTE)]}"/></a:solidFill></c:spPr></c:dPt>' for i in range(n))
-    inv = '<c:invertIfNegative val="0"/>' if kind in ("col", "bar") else ""
-    labels = _dlbls() if chart.get("labels") else ""
-    cat = (f'<c:cat><c:strRef><c:f>Sheet1!$A$2:$A${n + 1}</c:f>{_str_cache(chart["categories"])}</c:strRef></c:cat>')
-    val = (f'<c:val><c:numRef><c:f>Sheet1!${col}$2:${col}${n + 1}</c:f>{_num_cache(s["values"])}</c:numRef></c:val>')
-    smooth = '<c:smooth val="0"/>' if kind == "line" else ""
-    return (f'<c:ser><c:idx val="{k}"/><c:order val="{k}"/>{tx}{sp}{inv}{extra}{labels}{cat}{val}{smooth}</c:ser>')
-
-
-def _dlbls() -> str:
-    return ('<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/>'
-            '<c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>')
 
 
 def build_chart_xml(chart: dict) -> bytes:
-    """A complete chart part for the model (bar/column, line, area, pie, doughnut), in the form 한글 writes."""
-    kind = chart["type"]
-    if kind not in TYPES:
-        raise ValueError(f"cannot write a {kind!r} chart")
-    series = "".join(_ser_xml(chart, k) for k in range(len(chart["series"])))
-    ax1, ax2 = "209644262", "481900647"
-    ids = f'<c:axId val="{ax1}"/><c:axId val="{ax2}"/>'
-    stacked = chart.get("grouping") == "stacked"
-    if kind in ("col", "bar"):
-        group = (f'<c:barChart><c:barDir val="{"bar" if kind == "bar" else "col"}"/>'
-                 f'<c:grouping val="{"stacked" if stacked else "clustered"}"/><c:varyColors val="0"/>{series}'
-                 f'<c:gapWidth val="150"/><c:overlap val="{100 if stacked else 0}"/>{ids}</c:barChart>')
-    elif kind == "line":
-        group = (f'<c:lineChart><c:grouping val="{"stacked" if stacked else "standard"}"/><c:varyColors val="0"/>{series}'
-                 f'<c:marker val="1"/>{ids}</c:lineChart>')
-    elif kind == "area":
-        group = (f'<c:areaChart><c:grouping val="{"stacked" if stacked else "standard"}"/><c:varyColors val="0"/>{series}{ids}'
-                 f'</c:areaChart>')
-    elif kind == "pie":
-        group = f'<c:pieChart><c:varyColors val="1"/>{series}<c:firstSliceAng val="0"/></c:pieChart>'
-    else:
-        group = f'<c:doughnutChart><c:varyColors val="1"/>{series}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>'
-    axes = ""
-    if kind not in ("pie", "doughnut"):
-        horizontal = kind == "bar"
-
-        def title(text: str) -> str:
-            return f"<c:title>{_rich(text, 1000)}<c:overlay val=\"0\"/></c:title>" if text else ""
-
-        cross = "midCat" if kind == "area" else "between"
-        axes = (f'<c:catAx><c:axId val="{ax1}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>'
-                f'<c:axPos val="{"l" if horizontal else "b"}"/>{title(chart.get("xTitle", ""))}'
-                f'<c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
-                f'<c:crossAx val="{ax2}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/>'
-                f'<c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>'
-                f'<c:valAx><c:axId val="{ax2}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>'
-                f'<c:axPos val="{"b" if horizontal else "l"}"/><c:majorGridlines/>{title(chart.get("yTitle", ""))}'
-                f'<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
-                f'<c:tickLblPos val="nextTo"/><c:crossAx val="{ax1}"/><c:crosses val="autoZero"/>'
-                f'<c:crossBetween val="{cross}"/></c:valAx>')
-    title_xml = ""
-    if chart.get("title"):
-        title_xml = f'<c:title>{_rich(chart["title"], 1400, True)}<c:overlay val="0"/></c:title>'
-    legend = chart.get("legend") or ""
-    legend_xml = f'<c:legend><c:legendPos val="{legend}"/><c:overlay val="0"/></c:legend>' if legend else ""
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>'
-        f'<c:chartSpace xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-        f'xmlns:a="{A_NS}" xmlns:c="{C_NS}"><c:date1904 val="0"/><c:roundedCorners val="0"/>'
-        f'<c:chart>{title_xml}<c:autoTitleDeleted val="{0 if title_xml else 1}"/><c:plotArea><c:layout/>{group}{axes}'
-        f'<c:spPr><a:noFill/><a:ln w="9525"><a:noFill/></a:ln></c:spPr></c:plotArea>{legend_xml}'
-        f'<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>'
-        f'<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1000" b="0" i="0" u="none"><a:latin typeface="함초롬돋움"/>'
-        f'<a:ea typeface="함초롬돋움"/><a:cs typeface="함초롬돋움"/><a:sym typeface="함초롬돋움"/></a:defRPr></a:pPr>'
-        f'<a:endParaRPr/></a:p></c:txPr>'
-        f'<c:extLst><c:ext uri="CC8EB2C9-7E31-499d-B8F2-F6CE61031016"><ho:hncChartStyle '
-        f'xmlns:ho="http://schemas.haansoft.com/office/8.0" layoutIndex="-1" colorIndex="0" styleIndex="0"/></c:ext>'
-        f'</c:extLst></c:chartSpace>')
-    return xml.encode("utf-8")
+    """A complete chart part for the model, in the form 한글 writes (see ``chart_build``)."""
+    from .chart_build import build_chart_xml as f
+    return f(chart)
 
 
-def default_chart(kind: str = "col") -> dict:
+def default_chart(kind: str = "col", style: str = "") -> dict:
     """The starting data of a new chart (한글's own default: 4 categories, 3 series)."""
-    pie = kind in ("pie", "doughnut")
-    cats = ["항목 1", "항목 2", "항목 3", "항목 4"]
-    data = [[4.3, 2.5, 3.5, 4.5], [2.4, 4.4, 1.8, 2.8], [2, 2, 3, 5]]
-    series = [{"name": f"계열 {k + 1}", "values": v, "color": None} for k, v in enumerate(data[:1] if pie else data)]
-    return {"type": kind, "grouping": "clustered", "title": "", "legend": "r", "labels": False, "categories": cats,
-            "series": series, "readonlyType": False, "xTitle": "", "yTitle": ""}
-
-
-# ---------------------------------------------------------------------------
-# Edits in place
-# ---------------------------------------------------------------------------
-
-
-def same_form(old: dict, new: dict) -> bool:
-    """True when ``new`` differs from ``old`` only in data, title, legend and labels (editable in place)."""
-    return old["type"] == new["type"] and old.get("grouping") == new.get("grouping") and (
-        old.get("xTitle", "") == new.get("xTitle", "") and old.get("yTitle", "") == new.get("yTitle", ""))
-
-
-class _Tree:
-    def __init__(self, data: bytes) -> None:
-        self.part = xmltree.parse(data)
-        self.root = self.part.root
-
-    def el(self, parent: ET.Element, local: str, index: int | None = None, ns: str = C_NS, **attrs: str) -> ET.Element:
-        tag = "{%s}%s" % (ns, local)
-        e = ET.Element(tag, {k: str(v) for k, v in attrs.items()})
-        self.part.prefix_for(ns)
-        if index is None:
-            parent.append(e)
-        else:
-            parent.insert(index, e)
-        return e
-
-
-def _set_str_cache(t: _Tree, holder: ET.Element, ref_tag: str, values: list[str], formula: str, kind: str = "str") -> None:
-    """Rewrite ``holder`` (c:cat / c:tx / c:val) as ``*Ref`` with the formula and a cache of the values."""
-    for child in list(holder):
-        holder.remove(child)
-    ref = t.el(holder, ref_tag)
-    f = t.el(ref, "f")
-    f.text = formula
-    cache = t.el(ref, "strCache" if kind == "str" else "numCache")
-    if kind == "num":
-        fc = t.el(cache, "formatCode")
-        fc.text = "General"
-    t.el(cache, "ptCount", val=len(values))
-    for i, v in enumerate(values):
-        if v is None:
-            continue
-        pt = t.el(cache, "pt", idx=i)
-        t.el(pt, "v").text = v if kind == "str" else _fmt(v)
-
-
-def _ser_insert_at(ser: ET.Element, names: tuple[str, ...]) -> int:
-    """Index where a child that must come before the first of ``names`` goes."""
-    for i, c in enumerate(ser):
-        if _local(c.tag) in names:
-            return i
-    return len(ser)
+    from .chart_build import default_chart as f
+    return f(kind, style)
 
 
 def apply_chart(xml: bytes, old: dict, new: dict) -> bytes:
-    """The chart part with the editor's changes: formatting stays, data, title, legend and labels follow ``new``.
-
-    A different kind or grouping rebuilds the chart from the model (:func:`build_chart_xml`)."""
-    if not same_form(old, new):
-        if old.get("readonlyType") or new["type"] not in TYPES:
-            raise ValueError("this chart's kind cannot be changed")
-        return build_chart_xml(new)
-    t = _Tree(xml)
-    chart = t.root.find(C + "chart")
-    plot = chart.find(C + "plotArea")
-    groups = _groups(plot)
-    sers: list[tuple[ET.Element, ET.Element]] = [(g, s) for g in groups for s in g.findall(C + "ser")]
-    # series count: drop from the end, or copy the last one of the last group
-    while len(sers) > len(new["series"]) and len(sers) > 1:
-        g, s = sers.pop()
-        g.remove(s)
-    while len(sers) < len(new["series"]):
-        g, last = sers[-1]
-        s = _clone(last)
-        g.insert(list(g).index(last) + 1, s)
-        sers.append((g, s))
-    n = len(new["categories"])
-    pie = new["type"] in ("pie", "doughnut")
-    for k, (g, s) in enumerate(sers):
-        ser = new["series"][k]
-        s.find(C + "idx").set("val", str(k))
-        order = s.find(C + "order")
-        if order is not None:
-            order.set("val", str(k))
-        col = chr(ord("B") + k)
-        tx = s.find(C + "tx")
-        if tx is None:
-            tx = t.el(s, "tx", index=_ser_insert_at(s, ("spPr", "invertIfNegative", "pictureOptions", "dPt", "dLbls",
-                                                         "marker", "cat", "val", "xVal", "yVal")))
-        _set_str_cache(t, tx, "strRef", [ser["name"]], f"Sheet1!{_cell(k + 1, 1)}")
-        catname = "xVal" if s.find(C + "xVal") is not None else "cat"
-        cat = s.find(C + catname)
-        if cat is None:
-            cat = t.el(s, "cat", index=_ser_insert_at(s, ("val", "smooth", "yVal")))
-        _set_str_cache(t, cat, "strRef", new["categories"], f"Sheet1!$A$2:$A${n + 1}")
-        valname = "yVal" if s.find(C + "yVal") is not None else "val"
-        val = s.find(C + valname)
-        if val is None:
-            val = t.el(s, "val", index=_ser_insert_at(s, ("smooth", "shape")))
-        _set_str_cache(t, val, "numRef", ser["values"], f"Sheet1!${col}$2:${col}${n + 1}", "num")
-        # colours: a new series gets the next palette colour; a changed colour is written
-        if ser.get("color") and ser["color"] != _color(s.find(C + "spPr")):
-            _set_color(t, s, ser["color"], _local(g.tag) == "lineChart")
-        # one colour per slice of a pie when the categories grew
-        if pie:
-            dpts = s.findall(C + "dPt")
-            for d in dpts[n:]:
-                s.remove(d)
-            for i in range(len(dpts), n):
-                have = s.findall(C + "dPt")
-                at = list(s).index(have[-1]) + 1 if have else _ser_insert_at(s, ("dLbls", "cat", "val"))
-                d = t.el(s, "dPt", index=at)
-                t.el(d, "idx", val=i)
-                t.el(d, "bubble3D", val=0)
-                sp = t.el(d, "spPr")
-                fill = t.el(sp, "solidFill", ns=A_NS)
-                t.el(fill, "srgbClr", ns=A_NS, val=PALETTE[i % len(PALETTE)])
-        _set_labels(t, s, bool(new.get("labels")))
-    for g in groups:
-        for d in g.findall(C + "dLbls"):
-            g.remove(d)
-    _set_title(t, chart, new["title"], old["title"])
-    _set_legend(t, chart, new.get("legend") or "")
-    return t.part.to_bytes()
+    """The chart part with the editor's changes, in place (see ``chart_patch``)."""
+    from .chart_patch import apply_chart as f
+    return f(xml, old, new)
 
 
-def _clone(el: ET.Element) -> ET.Element:
-    import copy
-    return copy.deepcopy(el)
-
-
-def _set_color(t: _Tree, ser: ET.Element, color: str, line: bool) -> None:
-    sp = ser.find(C + "spPr")
-    if sp is None:
-        sp = t.el(ser, "spPr", index=_ser_insert_at(ser, ("invertIfNegative", "marker", "dPt", "dLbls", "cat", "val")))
-    holder = sp
-    if line:
-        holder = sp.find(A + "ln")
-        if holder is None:
-            holder = t.el(sp, "ln", ns=A_NS)
-    for old in holder.findall(A + "solidFill"):
-        holder.remove(old)
-    fill = t.el(holder, "solidFill", ns=A_NS, index=0)
-    t.el(fill, "srgbClr", ns=A_NS, val=color.lstrip("#").lower())
-
-
-def _set_labels(t: _Tree, ser: ET.Element, on: bool) -> None:
-    for d in ser.findall(C + "dLbls"):
-        if on and _show_value(d):
-            return
-        ser.remove(d)
-    if on:
-        d = t.el(ser, "dLbls", index=_ser_insert_at(ser, ("trendline", "errBars", "cat", "val", "xVal", "yVal")))
-        for tag, v in (("showLegendKey", 0), ("showVal", 1), ("showCatName", 0), ("showSerName", 0), ("showPercent", 0),
-                       ("showBubbleSize", 0)):
-            t.el(d, tag, val=v)
-
-
-def _set_title(t: _Tree, chart: ET.Element, text: str, old: str) -> None:
-    title = chart.find(C + "title")
-    deleted = chart.find(C + "autoTitleDeleted")
-    if text == old:
-        return
-    if not text:
-        if title is not None:
-            chart.remove(title)
-        if deleted is None:
-            deleted = t.el(chart, "autoTitleDeleted", index=_ser_insert_at(chart, ("pivotFmts", "view3D", "floor", "sideWall",
-                                                                                   "backWall", "plotArea")))
-        deleted.set("val", "1")
-        return
-    if title is None:
-        title = t.el(chart, "title", index=0)
-        t.el(title, "overlay", val=0)
-    for child in list(title):
-        if _local(child.tag) in ("tx", "txPr"):
-            title.remove(child)
-    tx = t.el(title, "tx", index=0)
-    rich = t.el(tx, "rich")
-    t.el(rich, "bodyPr", ns=A_NS)
-    for line in text.split("\n"):
-        p = t.el(rich, "p", ns=A_NS)
-        r = t.el(p, "r", ns=A_NS)
-        t.el(r, "rPr", ns=A_NS, lang="ko-KR")
-        t.el(r, "t", ns=A_NS).text = line
-    if deleted is not None:
-        deleted.set("val", "0")
-
-
-def _set_legend(t: _Tree, chart: ET.Element, pos: str) -> None:
-    legend = chart.find(C + "legend")
-    if not pos:
-        if legend is not None:
-            chart.remove(legend)
-        return
-    if legend is None:
-        plot = chart.find(C + "plotArea")
-        legend = t.el(chart, "legend", index=list(chart).index(plot) + 1)
-        t.el(legend, "legendPos", val=pos)
-        t.el(legend, "overlay", val=0)
-        return
-    lp = legend.find(C + "legendPos")
-    if lp is None:
-        lp = t.el(legend, "legendPos", index=0)
-    lp.set("val", pos)
+def same_form(old: dict, new: dict) -> bool:
+    """True when ``new`` differs from ``old`` without a change of the kind of chart (so it can be patched in place)."""
+    from .chart_patch import same_form as f
+    return f(old, new)
 
 
 # ---------------------------------------------------------------------------

@@ -32,8 +32,12 @@ from .common import EditError
 MAX_TITLE = 200
 MAX_NAME = 100
 MAX_ABS = 1e15
-LEGENDS = ("", "r", "l", "t", "b")
-GROUPINGS = ("clustered", "stacked")
+LEGENDS = CH.LEGENDS
+GROUPINGS = CH.GROUPINGS
+HEX = "0123456789abcdefABCDEF"
+#: ``c:dLblPos`` values a series of each kind accepts (Office refuses a file that has another one)
+LABEL_POS = {"clustered": ("ctr", "inEnd", "inBase", "outEnd"), "stacked": ("ctr", "inEnd", "inBase"),
+             "line": ("ctr", "l", "r", "t", "b"), "pie": ("bestFit", "ctr", "inEnd", "outEnd")}
 
 
 def _is_num(v: object) -> bool:
@@ -48,9 +52,75 @@ def _text(v: object, what: str, limit: int) -> str:
     return v
 
 
+def _color(v: object, what: str, none_ok: bool = True, word: bool = True) -> str | None:
+    if v is None and none_ok:
+        return None
+    if word and v == "none":
+        return "none"
+    if not (isinstance(v, str) and len(v) == 7 and v[0] == "#" and all(c in HEX for c in v[1:])):
+        raise EditError(f"bad {what}")
+    return v.lower()
+
+
+def _number(v: object, what: str, lo: float, hi: float, integer: bool = False) -> float | int | None:
+    if v is None:
+        return None
+    if not _is_num(v) or not lo <= v <= hi or (integer and v != int(v)):
+        raise EditError(f"bad {what}: a number from {lo:g} to {hi:g} is needed")
+    return int(v) if integer or v == int(v) else v
+
+
+def _bool(v: object, what: str) -> bool:
+    if not isinstance(v, bool):
+        raise EditError(f"{what} must be true or false")
+    return v
+
+
+def _style(v: object, what: str) -> dict:
+    if v is None:
+        return CH.empty_style()
+    if not isinstance(v, dict):
+        raise EditError(f"bad {what}")
+    dash = v.get("dash")
+    if dash is not None and dash not in CH.DASHES:
+        raise EditError(f"bad {what} dash")
+    return {"fill": _color(v.get("fill"), f"{what} fill"), "line": _color(v.get("line"), f"{what} line"),
+            "lineWidth": _number(v.get("lineWidth"), f"{what} line width", 0, 1584), "dash": dash}
+
+
+def _axis(v: object, role: str, kind: str) -> dict:
+    if not isinstance(v, dict):
+        raise EditError("bad axis")
+    out = {}
+    for k in ("min", "max", "major", "minor"):
+        out[k] = _number(v.get(k), f"axis {k}", -MAX_ABS, MAX_ABS)
+    if out["min"] is not None and out["max"] is not None and out["min"] >= out["max"]:
+        raise EditError("the axis minimum must be less than the maximum")
+    for k in ("major", "minor"):
+        if out[k] is not None and out[k] <= 0:
+            raise EditError(f"the axis {k} unit must be positive")
+    out["numFmt"] = v.get("numFmt")
+    if out["numFmt"] is not None:
+        out["numFmt"] = _text(out["numFmt"], "number format", 100)
+    base = CH.default_axis(role, kind)
+    for k in ("reverse", "log", "gridMajor", "gridMinor", "line", "hidden"):
+        out[k] = _bool(v.get(k, base[k]), f"axis {k}")
+    if out["log"]:
+        if role == "cat" and kind not in ("scatter", "bubble"):
+            raise EditError("a category axis cannot be logarithmic")
+        if (out["min"] is not None and out["min"] <= 0) or (out["max"] is not None and out["max"] <= 0):
+            raise EditError("a logarithmic axis needs a positive range")
+    for k, allowed in (("majorTick", CH.TICKS), ("minorTick", CH.TICKS), ("labelPos", CH.LABEL_POS)):
+        out[k] = v.get(k, base[k])
+        if out[k] not in allowed:
+            raise EditError(f"bad axis {k}")
+    out["size"] = _number(v.get("size"), "axis font size", 1, 400)
+    return out
+
+
 def check_chart(chart: object, old: dict | None = None) -> dict:
-    """The chart model as the editor sent it, checked; raises EditError. ``old`` is the exported one (a chart whose kind
-    cannot be changed must keep it)."""
+    """The chart model as the editor sent it, checked and complete (``chart.normalize``); raises EditError. ``old`` is the
+    exported one (a chart whose kind cannot be changed must keep it)."""
     if not isinstance(chart, dict):
         raise EditError("the chart has no data")
     kind = chart.get("type")
@@ -60,11 +130,17 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
         return copy.deepcopy(old)
     if kind not in CH.TYPES and not (old is not None and kind == old.get("type")):
         raise EditError(f"unknown chart type {kind!r}")
-    if old is not None and old.get("readonlyType") and (kind != old.get("type") or chart.get("grouping") != old.get("grouping")):
-        raise EditError("the kind of this chart cannot be changed")
+    style = chart.get("style") or CH.DEFAULT_STYLE.get(kind, "")
+    if kind in CH.STYLES:
+        if style not in CH.STYLES[kind]:
+            raise EditError("bad chart style")
+    else:
+        style = ""
     grouping = chart.get("grouping", "clustered")
     if grouping not in GROUPINGS:
         raise EditError("bad chart grouping")
+    if grouping != "clustered" and kind not in ("col", "bar", "line", "area") and not (old is not None and old.get("type") == kind):
+        raise EditError("this kind of chart has no stacking")
     legend = chart.get("legend", "")
     if legend not in LEGENDS:
         raise EditError("bad legend position")
@@ -75,36 +151,148 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
         raise EditError("a chart needs 1 to %d categories and 1 to %d series" % (CH.MAX_CATEGORIES, CH.MAX_SERIES))
     if kind in ("pie", "doughnut") and len(series) != 1:
         raise EditError("a pie chart has one series")
+    if kind == "stock" and len(series) not in (3, 4):
+        raise EditError("a stock chart has 3 (high, low, close) or 4 (open, high, low, close) series")
+    xy = kind in ("scatter", "bubble")
+    cat_names = [_text(c, "category name", MAX_NAME) for c in cats]
+    if xy:
+        for c in cat_names:
+            try:
+                float(c)
+            except ValueError:
+                raise EditError("the x values of this chart must be numbers") from None
+    secondary = False
     out_series = []
     for s in series:
         if not isinstance(s, dict) or not isinstance(s.get("values"), list) or len(s["values"]) != len(cats):
             raise EditError("every series needs one value per category")
         if not all(v is None or _is_num(v) for v in s["values"]):
             raise EditError("chart values must be numbers or empty")
-        color = s.get("color")
-        if color is not None and not (isinstance(color, str) and len(color) == 7 and color[0] == "#"
-                                      and all(c in "0123456789abcdefABCDEF" for c in color[1:])):
-            raise EditError("bad series colour")
         entry = {"name": _text(s.get("name", ""), "series name", MAX_NAME), "values": list(s["values"]),
-                 "color": color.lower() if color else None}
-        if s.get("pointColors") is not None:
-            entry["pointColors"] = s["pointColors"]
+                 "color": _color(s.get("color"), "series colour"), "line": _color(s.get("line"), "series line colour"),
+                 "lineWidth": _number(s.get("lineWidth"), "series line width", 0, 1584)}
+        dash = s.get("dash")
+        if dash is not None and dash not in CH.DASHES:
+            raise EditError("bad line dash")
+        entry["dash"] = dash
+        marker = s.get("marker")
+        if marker is not None and marker not in CH.MARKERS:
+            raise EditError("bad marker")
+        entry["marker"] = marker
+        entry["markerSize"] = _number(s.get("markerSize"), "marker size", 2, 72, True)
+        entry["smooth"] = None if s.get("smooth") is None else _bool(s["smooth"], "smooth")
+        entry["explosion"] = _number(s.get("explosion"), "explosion", 0, 400, True)
+        axis = s.get("axis")
+        if axis not in (None, "secondary"):
+            raise EditError("bad series axis")
+        if axis == "secondary":
+            if kind not in ("col", "bar", "line", "area", "scatter", "bubble"):
+                raise EditError("this kind of chart has no second value axis")
+            secondary = True
+        entry["axis"] = axis
+        sk = s.get("kind")
+        if sk is not None and sk not in CH.LINE_KINDS:
+            raise EditError("bad series kind")
+        if kind in CH.LINE_KINDS:
+            if old is not None and old.get("type") != kind and sk == old.get("type"):
+                sk = kind  # the kind of the whole chart changed (columns <-> bars): its series follow
+            entry["kind"] = sk or kind
+            if entry["kind"] != kind and (kind == "bar" or entry["kind"] == "bar"):
+                raise EditError("a horizontal bar chart cannot be combined with other kinds")
+        pcs = s.get("pointColors")
+        if pcs is not None:
+            if not isinstance(pcs, list) or len(pcs) > CH.MAX_CATEGORIES * 4:
+                raise EditError("bad point colours")
+            entry["pointColors"] = [_color(c, "point colour", word=False) for c in pcs]
+            if not any(entry["pointColors"]):
+                del entry["pointColors"]
+        if kind == "bubble":
+            sizes = s.get("sizes", s["values"])
+            if (not isinstance(sizes, list) or len(sizes) != len(cats)
+                    or not all(v is None or (_is_num(v) and v >= 0) for v in sizes)):
+                raise EditError("bubble sizes must be numbers, one per x value")
+            entry["sizes"] = list(sizes)
+        xs = s.get("xs")
+        if xs is not None:
+            if not xy or not isinstance(xs, list) or len(xs) != len(cats):
+                raise EditError("bad x values of a series")
+            entry["xs"] = [_text(x, "x value", MAX_NAME) for x in xs]
+            for x in entry["xs"]:
+                try:
+                    float(x)
+                except ValueError:
+                    raise EditError("the x values of this chart must be numbers") from None
         out_series.append(entry)
-    out = {"type": kind, "grouping": grouping, "title": _text(chart.get("title", ""), "title", MAX_TITLE),
-           "legend": legend, "labels": bool(chart.get("labels")),
-           "categories": [_text(c, "category name", MAX_NAME) for c in cats], "series": out_series,
+    if secondary and all(s["axis"] == "secondary" for s in out_series):
+        raise EditError("at least one series stays on the first value axis")
+    # label options and the position they allow
+    lo = chart.get("labelOpts") or {}
+    if not isinstance(lo, dict):
+        raise EditError("bad data label options")
+    label_opts = {k: _bool(lo.get(k, d), f"data label {k}") for k, d in (("value", True), ("percent", False), ("category", False),
+                                                                          ("series", False))}
+    pos = lo.get("pos", "")
+    if pos not in ("",) + CH.DLBL_POS:
+        raise EditError("bad data label position")
+    label_opts["pos"] = pos
+    if pos and bool(chart.get("labels")):
+        for s in out_series:
+            sk = s.get("kind", kind)
+            ok = (LABEL_POS["clustered" if grouping == "clustered" else "stacked"] if sk in ("col", "bar")
+                  else LABEL_POS["line"] if sk in ("line", "scatter", "bubble") else LABEL_POS["pie"] if sk == "pie" else ())
+            if pos not in ok:
+                raise EditError("this data label position does not exist for this kind of chart")
+    axes_in = chart.get("axes")
+    if axes_in is None:
+        axes_in = CH.default_axes(kind, secondary)
+    if not isinstance(axes_in, dict):
+        raise EditError("bad axes")
+    allowed_roles = {"cat", "val"} | ({"val2"} if secondary else set())
+    if old is not None:
+        allowed_roles |= set(old.get("axes", {}))
+    axes = {}
+    for role, ax in axes_in.items():
+        if role not in ("cat", "val", "val2"):
+            raise EditError("bad axis")
+        if kind in ("pie", "doughnut") or role not in allowed_roles:
+            continue
+        axes[role] = _axis(ax, role, kind)
+    out = {"type": kind, "style": style, "grouping": grouping, "is3d": bool(old.get("is3d")) if old else False,
+           "title": _text(chart.get("title", ""), "title", MAX_TITLE),
+           "titleSize": _number(chart.get("titleSize"), "title size", 1, 400),
+           "legend": legend, "legendOverlay": _bool(chart.get("legendOverlay", False), "legend overlay"),
+           "legendSize": _number(chart.get("legendSize"), "legend size", 1, 400),
+           "labels": bool(chart.get("labels")), "labelOpts": label_opts,
+           "categories": cat_names, "series": out_series,
            "readonlyType": bool(old.get("readonlyType")) if old else False,
            "xTitle": _text(chart.get("xTitle", ""), "axis title", MAX_TITLE),
-           "yTitle": _text(chart.get("yTitle", ""), "axis title", MAX_TITLE)}
-    return out
+           "yTitle": _text(chart.get("yTitle", ""), "axis title", MAX_TITLE),
+           "y2Title": _text(chart.get("y2Title", ""), "axis title", MAX_TITLE),
+           "axes": axes, "chartArea": _style(chart.get("chartArea"), "chart area"),
+           "plotArea": _style(chart.get("plotArea"), "plot area"),
+           "gapWidth": _number(chart.get("gapWidth"), "gap width", 0, 500, True),
+           "overlap": _number(chart.get("overlap"), "overlap", -100, 100, True),
+           "firstSliceAng": _number(chart.get("firstSliceAng"), "first slice angle", 0, 360, True),
+           "holeSize": _number(chart.get("holeSize"), "hole size", 10, 90, True),
+           "bubbleScale": _number(chart.get("bubbleScale"), "bubble scale", 0, 300, True)}
+    if old is not None and old.get("readonlyType"):
+        for k in ("type", "style", "grouping", "is3d"):
+            if out[k] != old.get(k):
+                raise EditError("the kind of this chart cannot be changed")
+        mine = [(s.get("kind"), s.get("axis")) for s in out_series]
+        theirs = [(s.get("kind"), s.get("axis")) for s in old["series"]]
+        if mine[:len(theirs)] != theirs[:len(mine)]:
+            raise EditError("the kind of this chart cannot be changed")
+    return CH.normalize(out)
 
 
 def comparable(chart: dict | None) -> dict | None:
-    """The part of a chart model that counts as an edit (what the dialog changes)."""
+    """The part of a chart model that counts as an edit (everything the editor can change)."""
     if chart is None:
         return None
-    return {k: chart.get(k) for k in ("type", "grouping", "title", "legend", "labels", "categories", "xTitle", "yTitle")} | {
-        "series": [{"name": s["name"], "values": s["values"], "color": s.get("color")} for s in chart["series"]]}
+    c = CH.normalize(chart)
+    c["readonlyType"] = False
+    return c
 
 
 def chart_edited(old: dict, new: dict) -> bool:
