@@ -290,10 +290,13 @@ def check_model(model: dict, names: dict[str, str]) -> None:
 
 
 def _edit_fields(it: dict, ftype: str | None) -> tuple[str, ...]:
-    """The editor fields an existing control may carry besides the ones the file has."""
-    return {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name",),
-            "MEMO": MEMO.FIELDS, "MAILMERGE": ("name",), **{t: ("command",) for t in GENERIC_FIELDS}}.get(
-        ftype or "", ())
+    """The editor fields an existing control may carry besides the ones the file has. A field of another kind
+    (교정 부호, 차례, unknown ones) is exported with its ``command`` to show; it is never written back."""
+    known = {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name", "command"),
+             "MEMO": MEMO.FIELDS, "MAILMERGE": ("name",), **{t: ("command",) for t in GENERIC_FIELDS}}
+    if not ftype:
+        return ()
+    return known.get(ftype, ("command",))
 
 
 def _refuse_extras(it: dict, allowed: tuple[str, ...]) -> None:
@@ -729,8 +732,8 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
     if not cid.startswith("%") or len(data) < 11:
         _refuse_extras(it, ())
         return False
-    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", "%mmg": "MAILMERGE", **HWP5_GENERIC}.get(cid)
-    _refuse_extras(it, _edit_fields(it, ftype))
+    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", "%mmg": "MAILMERGE", **HWP5_GENERIC}.get(cid, cid)
+    _refuse_extras(it, _edit_fields(it, ftype))  # other kinds (교정 부호 ...) keep the id: their command is shown only
     command = hwp5_command(data)
     (attr,) = struct.unpack_from("<I", data, 4)
     changed = False
