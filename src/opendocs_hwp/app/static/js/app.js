@@ -909,7 +909,7 @@ const tabsUi = setupTabsUi({
     setBanner: text => showBanner(text),
     idle, saveForClose,
     discardAutosave: tab => autosaveUi.clear(tab),
-    newBlank: async () => { await tabsUi.open(await call('POST', '/api/new', newBody()), { replace: false }); },
+    newBlank: async openNow => { await openNow(await call('POST', '/api/new', newBody()), { replace: false }); },
   },
 });
 window.tabsUi = tabsUi;

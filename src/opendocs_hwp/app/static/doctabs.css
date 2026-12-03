@@ -27,7 +27,7 @@
 
 /* 창 나누기: #panes holds the editor's own scroller (#workspace) and the second pane */
 #mainrow > #panes { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-#panes.split-v { flex-direction: row; }
+#mainrow > #panes.split-v { flex-direction: row; }
 #panes > #workspace { flex: 1 1 0; min-height: 0; min-width: 0; }
 #pane2 { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; border-top: 3px solid var(--line); background: var(--bg, #f4f5f7); }
 #pane2[hidden] { display: none; }

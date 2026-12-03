@@ -60,6 +60,7 @@ export function installTabs(Editor) {
       this.comp = null;
       this.composing = false;
       this.pending = null;
+      this.formPopupKey = null;
       this.dragging = false;
       this.resetPages();
       this.layout = null;
@@ -71,6 +72,7 @@ export function installTabs(Editor) {
       this.comp = null;
       this.composing = false;
       this.pending = null;
+      this.formPopupKey = null;
       this.dragging = false;
       this.resetPages();
       this.layout = null; // laid out again: the old layout belongs to the time before the switch (fonts and settings may differ)
@@ -90,7 +92,14 @@ export function setupTabsUi({ editor, host, $, token }) {
   const bar = $('#doctabs');
   const tabs = []; // {id, info, snap, banner, last}
   let active = null;
-  let switching = false;
+  // The changes of the shown document (switch, open, close) run one after the other: a click that comes while a tab is still
+  // being loaded waits for it.
+  let chain = Promise.resolve();
+  const queue = fn => {
+    const run = chain.then(fn);
+    chain = run.catch(() => {});
+    return run;
+  };
 
   const byId = id => tabs.find(t => t.id === id) || null;
   const dirtyOf = t => (t === active ? editor.dirty : !!t.snap && t.snap.fields.doc !== t.snap.fields.saved);
@@ -168,7 +177,7 @@ export function setupTabsUi({ editor, host, $, token }) {
   }
 
   // Make `tab` the shown one. `payload` is given when the document has just been fetched (a new or restored tab).
-  // Resolves when the recovery question of the autosave (if the document has a copy) is answered.
+  // The recovery question of the autosave (if the document has a copy) is `tab.recovery`; the caller need not wait for it.
   async function show(tab, payload = null) {
     active = tab;
     host.state.info = tab.info;
@@ -186,34 +195,29 @@ export function setupTabsUi({ editor, host, $, token }) {
     }
     try { history.replaceState(null, '', `${location.pathname}#doc=${tab.id}`); } catch (err) { /* sandboxed */ }
     render();
-    return pending;
+    tab.recovery = pending; // the question about a stored copy may stay open: nothing waits for the answer
   }
 
-  async function switchTo(id) {
+  const switchTo = id => queue(async () => {
     const tab = byId(id);
-    if (!tab || tab === active || switching) return false;
-    switching = true;
+    if (!tab || tab === active) return false;
+    await host.idle();
+    const was = active;
+    stash();
     try {
-      await host.idle();
-      const was = active;
-      stash();
-      try {
-        await show(tab);
-      } catch (err) {
-        // the server does not know the document any more: drop the tab and go back
-        host.toast(`${tab.info.name} 문서를 열 수 없습니다: ${err.message}`, 'error');
-        const k = tabs.indexOf(tab);
-        if (k >= 0) tabs.splice(k, 1);
-        active = null;
-        if (was && tabs.includes(was)) await show(was);
-        else if (tabs.length) await show(tabs[Math.min(k, tabs.length - 1)]);
-        else await host.newBlank();
-      }
-    } finally {
-      switching = false;
+      await show(tab);
+    } catch (err) {
+      // the server does not know the document any more: drop the tab and go back
+      host.toast(`${tab.info.name} 문서를 열 수 없습니다: ${err.message}`, 'error');
+      const k = tabs.indexOf(tab);
+      if (k >= 0) tabs.splice(k, 1);
+      active = null;
+      if (was && tabs.includes(was)) await show(was);
+      else if (tabs.length) await show(tabs[Math.min(k, tabs.length - 1)]);
+      else await openNow(await host.call('POST', '/api/new', {}), {});
     }
     return true;
-  }
+  });
 
   const step = dir => {
     if (tabs.length < 2) return false;
@@ -225,7 +229,8 @@ export function setupTabsUi({ editor, host, $, token }) {
 
   // A document came from the server (new, opened, a result of 비교 / 메일 머지 / 이력 ...).
   // `replace`: it takes the place of the shown tab (환경 설정: 새 문서는 새 탭으로 열기 off).
-  async function open(payload, { replace = false } = {}) {
+  const open = (payload, opts) => queue(() => openNow(payload, opts));
+  async function openNow(payload, { replace = false } = {}) {
     const info = infoOf(payload);
     let tab = byId(payload.id);
     if (tab && tab === active) { // the same document again (e.g. the styles of a saved file changed): in place
@@ -279,7 +284,8 @@ export function setupTabsUi({ editor, host, $, token }) {
   // Close one tab. Asks first when it has unsaved changes. Resolves to whether the tab is closed.
   async function close(id, { force = false } = {}) {
     const tab = byId(id);
-    if (!tab || switching) return false;
+    if (!tab) return false;
+    await chain; // (a switch that is on its way finishes first)
     if (!force && dirtyOf(tab)) {
       if (tab !== active) { if (!await switchTo(tab.id)) return false; }
       const answer = await ask(tab);
@@ -293,7 +299,7 @@ export function setupTabsUi({ editor, host, $, token }) {
     return remove(tab);
   }
 
-  async function remove(tab) {
+  const remove = tab => queue(async () => {
     const k = tabs.indexOf(tab);
     if (k < 0) return false;
     const wasActive = tab === active;
@@ -302,15 +308,12 @@ export function setupTabsUi({ editor, host, $, token }) {
     if (wasActive) {
       active = null;
       const next = tabs[Math.min(k, tabs.length - 1)];
-      switching = true;
-      try {
-        if (next) await show(next);
-        else await host.newBlank();
-      } finally { switching = false; }
+      if (next) await show(next);
+      else await host.newBlank(openNow); // the last document closed: a blank one takes its place
     }
     render();
     return true;
-  }
+  });
 
   // 다른 문서 모두 닫기: each one asks when it has changes; stops when the person cancels.
   async function closeOthers() {
@@ -367,10 +370,11 @@ export function setupTabsUi({ editor, host, $, token }) {
     try { known = await host.call('GET', '/api/docs'); } catch (err) { known = []; }
     const byKnown = new Map(known.map(d => [d.id, d]));
     const mem = stored();
-    const ids = mem.ids.filter(id => byKnown.has(id));
+    let ids = mem.ids.filter(id => byKnown.has(id));
+    if (!ids.length && !wanted) ids = known.map(d => d.id); // a window that remembers nothing and has no address: the whole session
     if (wanted && byKnown.has(wanted) && !ids.includes(wanted)) ids.push(wanted);
     for (const id of ids) tabs.push({ id, info: infoOf(byKnown.get(id)), snap: null, banner: '', last: null });
-    const first = wanted && byKnown.has(wanted) ? wanted : ids.includes(mem.active) ? mem.active : ids[0];
+    const first = wanted && byKnown.has(wanted) ? wanted : ids.includes(mem.active) ? mem.active : ids[ids.length - 1];
     return first || null;
   }
 
@@ -383,7 +387,7 @@ export function setupTabsUi({ editor, host, $, token }) {
 
   const api = {
     get tabs() { return tabs; }, get active() { return active; }, find: byId, open, switchTo, next: () => step(1), prev: () => step(-1),
-    close, closeOthers, closeActive: () => close(active?.id), openList, render, refreshActive, restore, anyDirty, isDirty: dirtyOf,
+    openNow, close, closeOthers, closeActive: () => close(active?.id), openList, render, refreshActive, restore, anyDirty, isDirty: dirtyOf,
     stash, show, persist,
     // for tests and the autosave: forget unsaved changes of every tab (the beforeunload warning goes with them)
     markAllSaved() {
