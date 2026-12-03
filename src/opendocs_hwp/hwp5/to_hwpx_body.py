@@ -321,6 +321,8 @@ class Section:
             return [(self.equation(node), True)]
         if cid == "gso ":
             return [(self.gso(node), True)]
+        if cid == "form":
+            return [(self.form(node), True)]
         raise R.HwpError(f"control {cid!r} cannot be converted to HWPX")
 
     @staticmethod

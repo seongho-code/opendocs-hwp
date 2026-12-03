@@ -95,6 +95,14 @@ export function defineBuiltins(registry, app) {
     { id: 'insert.picture', el: 'tb-picture', label: '그림', menuLabel: '그림 넣기…', tip: '그림 넣기 (PNG, JPEG, GIF, BMP; 붙여넣기·끌어놓기도 됩니다)' },
     { id: 'insert.equation', el: 'tb-equation', label: '수식', menuLabel: '수식 넣기…', tip: '수식 넣기', shortcut: 'Ctrl+N, M' },
     { id: 'insert.chart', el: 'tb-chart', label: '차트', menuLabel: '차트 넣기…', tip: '차트 넣기 / 선택한 차트의 데이터 편집' },
+    ...[['check', '선택 상자', 'M4 4h12v12H4z M7 10l2 3 4-6'], ['radio', '라디오 단추', 'M10 3a7 7 0 1 0 0 14a7 7 0 0 0 0-14z M10 7a3 3 0 1 0 0 6a3 3 0 0 0 0-6z'],
+      ['button', '명령 단추', 'M3 6h14v8H3z M6 10h8'], ['edit', '입력 상자', 'M3 6h14v8H3z M6 8v4'],
+      ['combo', '콤보 상자', 'M3 6h14v8H3z M12 6v8 M13.5 9h3l-1.5 2z'], ['list', '목록 상자', 'M4 3h12v14H4z M6 7h8 M6 10h8 M6 13h8'],
+      ['scroll', '스크롤 막대', 'M3 7h14v6H3z M3 7v6 M8 7v6 M12 7v6']]
+      .map(([kind, label, d]) => ({
+        id: `insert.form.${kind}`, label, menuLabel: `${label} 넣기`, tip: `${label} 넣기 (양식 개체)`, noRibbon: true, icon: `<path d="${d}"/>`,
+        run: ({ editor }) => editor.insertForm(kind),
+      })),
     { id: 'insert.line', el: 'sb-line', label: '선', tip: '선 (끌어서 그리기)' },
     { id: 'insert.rect', el: 'sb-rect', label: '사각형', tip: '사각형 (끌어서 그리기)' },
     { id: 'insert.ellipse', el: 'sb-ellipse', label: '타원', tip: '타원 (끌어서 그리기)' },

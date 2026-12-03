@@ -11,6 +11,7 @@ import struct
 
 from ..hwpx.xmlwriter import Element
 from . import records as R
+from . import formobj as FO
 from . import shape_ext as SX
 from .to_hwpx_head import Rd, colorhex, fill_brush, pick
 from .writer import ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, WIDTHS
@@ -532,7 +533,30 @@ def chart_switch(ole: Element, href: str) -> Element:
     return switch
 
 
+# -- form objects --
+
+
+def form(self, node) -> Element:
+    """양식 개체: ``form`` CTRL_HEADER (object common) + FORM_OBJECT -> hp:btn / hp:checkBtn / ... (see formobj.py)."""
+    common = Common(node.data)
+    common.inst = self.ids.unique(common.inst)
+    rec = node.child(FO.TAG_FORM_OBJECT)
+    if rec is None:
+        raise R.HwpError("a form object control has no FORM_OBJECT record")
+    try:
+        _, f = FO.read(rec.data)
+    except (struct.error, ValueError) as exc:
+        raise R.HwpError(f"unreadable form object: {exc}") from None
+    el = Element("hp:" + f.kind, {**common.attrs(), **{a: f.attrs[a] for a in FO.attr_order(f.kind)}})
+    el.sub("hp:formCharPr", {a: f.attrs[a] for a in FO.CHAR_ATTRS})
+    for tag, attrs, text in FO.element_children(f):
+        el.sub("hp:" + tag, attrs, children=[text] if text else [])
+    common.tail(el, None, comment=False)
+    return el
+
+
 def install(cls) -> None:
+    cls.form = form
     cls.table = table
     cls.equation = equation
     cls.gso = gso

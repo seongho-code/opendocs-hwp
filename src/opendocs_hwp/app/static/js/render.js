@@ -4,6 +4,7 @@
 import { fontStack, boldWorks, shownChar, shownText } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
+import { renderForm } from './forms.js';
 import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
 import { renderTextObj } from './textobj-draw.js';
@@ -387,6 +388,10 @@ export function renderPage(page, env, { binUrl }) {
       case 'line': s += renderLine(e, env, page, ctx); break;
       case 'picture': s += (e.item?.kind === 'ole' && renderOleEntry(e, ctx)) || renderPicture(e, binUrl, ctx); break;
       case 'object': {
+        if (e.item?.kind === 'form' && e.item.form) {
+          s += renderForm(e, env);
+          break;
+        }
         if (e.item?.kind === 'equation' && e.item.eq) {
           s += renderEquation(e);
           break;

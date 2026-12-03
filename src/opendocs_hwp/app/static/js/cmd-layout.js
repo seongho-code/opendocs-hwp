@@ -15,6 +15,8 @@ export const MENUS = [
     'insert.table', 'insert.picture', 'insert.equation', 'insert.chart',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect'] },
+    { label: '양식 개체', items: ['insert.form.check', 'insert.form.radio', 'insert.form.button', 'insert.form.edit',
+      'insert.form.combo', 'insert.form.list', 'insert.form.scroll'] },
     '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', '-',
     { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', '-', 'memo.prev', 'memo.next', 'view.memos'] },
     'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',

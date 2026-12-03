@@ -5,7 +5,7 @@
 // offset counted in UTF-16 units; a control counts as one.
 
 export const STICKY = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'pageHiding', 'newNum']);
-export const OBJECT_KINDS = new Set(['table', 'picture', 'equation', 'ole', 'shape', 'compose', 'dutmal']);
+export const OBJECT_KINDS = new Set(['table', 'picture', 'equation', 'ole', 'shape', 'compose', 'dutmal', 'form']);
 const HIDDEN = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'pageHiding', 'newNum', 'pageOddEven',
   'fieldBegin', 'fieldEnd', 'bookmark', 'marker', 'indexMark', 'comment', 'other']);
 

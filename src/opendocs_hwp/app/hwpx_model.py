@@ -27,6 +27,8 @@ from . import objects as OBJ
 from . import tables2 as T2
 from ..hwp5 import shape_ext as SX
 from . import equations as EQ
+from . import forms as FORMS
+from ..hwp5 import formobj as FO
 
 from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furniture
 from . import marks
@@ -58,8 +60,8 @@ CTRL_KINDS = {"colPr": "cold", "header": "header", "footer": "footer", "footNote
 OBJECT_KINDS = {"tbl": "table", "pic": "picture", "equation": "equation", "ole": "ole", "rect": "shape",
                 "line": "shape", "ellipse": "shape", "arc": "shape", "polygon": "shape", "curve": "shape",
                 "connectLine": "shape", "container": "shape", "textart": "shape", "compose": "compose",
-                "dutmal": "dutmal", "chart": "ole", "video": "ole", "btn": "shape", "radioBtn": "shape",
-                "checkBtn": "shape", "comboBox": "shape", "edit": "shape", "listBox": "shape", "scrollBar": "shape"}
+                "dutmal": "dutmal", "chart": "ole", "video": "ole", "btn": "form", "radioBtn": "form",
+                "checkBtn": "form", "comboBox": "form", "edit": "form", "listBox": "form", "scrollBar": "form"}
 
 
 def _local(tag: str) -> str:
@@ -211,6 +213,7 @@ class HwpxAdapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
@@ -499,6 +502,7 @@ class HwpxAdapter:
         self.obj_base = {}
         self.cols_base = {}
         self.eq_base = {}
+        self.form_base = {}
         self.chart_base = {}
         self.cap_base = {}
         self.master_new = []
@@ -717,6 +721,9 @@ class HwpxAdapter:
             item["inline"] = True
             item[kind] = (TX.export_dutmal_hwpx if kind == "dutmal" else TX.export_compose_hwpx)(el)
             self.eq_base[key] = TX.snapshot(item)  # (the equation table also holds 덧말 / 글자 겹침 snapshots)
+        elif kind == "form":
+            item.update(FORMS.export(FO.form_from_element(target, HP)))
+            self.form_base[key] = FORMS.snapshot(item)
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
@@ -1485,6 +1492,8 @@ class HwpxAdapter:
                 changed |= self._apply_equation(it)
             if it.get("kind") in ("dutmal", "compose") and it["c"] in self.eq_base:
                 changed |= self._apply_textobj(it)
+            if it.get("kind") == "form" and it["c"] in self.form_base:
+                changed |= self._apply_form(it)
             for lst in it.get("lists", ()):
                 if lst.pop("_built", False):
                     continue  # a caption made just now, its paragraphs are done
@@ -1670,6 +1679,8 @@ class HwpxAdapter:
             return self._build_shape(it)
         if it.get("kind") == "equation":
             return self._build_equation(it)
+        if it.get("kind") == "form":
+            return self._build_form(it)
         if it.get("kind") == "ole":
             return self._build_chart(it)
         if it.get("kind") in ("dutmal", "compose"):
@@ -1776,6 +1787,29 @@ class HwpxAdapter:
         else:
             TX.hwpx_apply_dutmal(el, fields)
         self.eq_base[it["c"]] = TX.snapshot({**it, it["kind"]: fields})
+        return True
+
+    def _build_form(self, it: dict) -> ET.Element:
+        f, width, height = FORMS.new_form(it, len(self.form_base) + len(self.created) + 1)
+        el = FORMS.hwpx_element(f, width, height, 1000 + len(self.created))
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.form_base[key] = FORMS.snapshot({**it, **FORMS.export(f)})
+        return el
+
+    def _apply_form(self, it: dict) -> bool:
+        """A known form object: attributes, items, text and size, only when the editor changed them."""
+        el = self.reg.get(it["c"])
+        if not isinstance(el, ET.Element) or _local(el.tag) not in FO.ID_OF_KIND:
+            raise EditError(f"{it['c']} is not a form object")
+        f = FO.form_from_element(el, HP)
+        ch = FORMS.changes(self.form_base[it["c"]], it, f.kind)
+        if ch is None:
+            return False
+        fields, width, height = ch
+        FORMS.apply_fields(f, fields)
+        FORMS.hwpx_apply(el, f, width, height)
+        self.form_base[it["c"]] = FORMS.snapshot(it)
         return True
 
     def _build_shape(self, it: dict) -> ET.Element:
