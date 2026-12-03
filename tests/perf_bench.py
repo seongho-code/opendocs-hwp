@@ -311,8 +311,17 @@ class Bench:
         n = self.out["pages"]
         spots = sorted({0, min(150, n // 2), n // 2, n - 1})
         spots = [spots[0], spots[len(spots) // 2], spots[-1]]
+        # what does not change the document first, then the saves of the untouched and the once-edited document
+        # (what a user waits for), then the editing scenarios, and a last save of the document after all of them
         if "layout" in scenarios:
             self.out.update(step("layout", self.layout) or {})
+        if "scroll" in scenarios:
+            self.out["scroll"] = step("scroll", self.scroll)
+        if "find" in scenarios:
+            self.out["find"] = step("find", self.find_all)
+        if "save" in scenarios:
+            self.out["save_unchanged"] = step("save", lambda: self.save(False))
+            self.out["save_edit"] = step("save", lambda: self.save(True))
         if "typing" in scenarios:
             for k in spots:
                 self.out[f"typing_p{k + 1}"] = step("typing", lambda: self.typing(k))
@@ -322,17 +331,12 @@ class Bench:
                 self.out[f"enter_p{k + 1}"] = step("enter", lambda: self.enter_backspace(k))
         if "paste" in scenarios:
             self.out.update(step("paste", lambda: self.paste(spots[1])) or {})
-        if "scroll" in scenarios:
-            self.out["scroll"] = step("scroll", self.scroll)
-        if "find" in scenarios:
-            self.out["find"] = step("find", self.find_all)
         if "bold" in scenarios:
             self.out["bold"] = step("bold", self.bold_undo)
         if "autosave" in scenarios:
             self.out["autosave"] = step("autosave", self.autosave)
         if "save" in scenarios:
-            self.out["save_unchanged"] = step("save", lambda: self.save(False))
-            self.out["save_edit"] = step("save", lambda: self.save(True))
+            self.out["save_many_edits"] = step("save", lambda: self.save(False))
         if "memory" in scenarios:
             self.out["memory"] = step("memory", self.memory)
         self.out["errors"] = self.chrome.errors()[:3]

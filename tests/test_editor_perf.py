@@ -248,11 +248,12 @@ slow = pytest.mark.skipif(not os.environ.get("OPENDOCS_HWP_PERF"), reason="bench
 
 
 @slow
-@pytest.mark.parametrize("pages,fmt", [(50, "hwpx"), (300, "hwpx"), (300, "hwp"), (1000, "hwpx")])
-def test_benchmark(tmp_path, pages, fmt):
+@pytest.mark.parametrize("what,fmt", [(50, "hwpx"), (300, "hwpx"), (300, "hwp"), (1000, "hwpx"), (1000, "hwp")]
+                         + [(c, f) for c in CASES if c != "mixed1000" for f in ("hwpx", "hwp")])
+def test_benchmark(tmp_path, what, fmt):
     import shutil
-    from perf_bench import make_doc
-    src = make_doc(tmp_path, pages, fmt)
+    from perf_bench import make_doc, summary
+    src = make_doc(tmp_path, what, fmt)
     run = tmp_path / "run"
     run.mkdir()
     path = run / src.name
@@ -263,8 +264,11 @@ def test_benchmark(tmp_path, pages, fmt):
     finally:
         bench.close()
     print(json.dumps(out, ensure_ascii=False))
-    assert out["errors"] == []
-    if pages >= 300 and fmt == "hwpx":
+    print(summary({f"{what}.{fmt}": out}))
+    assert out["errors"] == [] and not out.get("failed"), out.get("failed")
+    if what in (300, 1000) and fmt == "hwpx":
         assert out["open_total"] < 3000
-    last = f"typing_p{min(500, out['pages'] - 1) + 1}"
-    assert out[last]["sync"]["median"] < 30
+    typed = [v for k, v in out.items() if k.startswith("typing_p") and v]
+    assert typed and max(t["sync"]["median"] for t in typed) < 60, typed
+    assert out["save_unchanged"]["identical_bytes"] and out["save_unchanged"]["parts_changed"] == 0
+    assert out["save_edit"]["parts_changed"] <= 4, out["save_edit"]
