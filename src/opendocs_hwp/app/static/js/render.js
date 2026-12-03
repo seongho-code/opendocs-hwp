@@ -381,11 +381,12 @@ function renderPageBorder(e, ctx) {
   return s;
 }
 
-export function renderPage(page, env, { binUrl }) {
+export function renderPage(page, env, { binUrl, skip = null }) {
   const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl };
   let s = `<rect class="paper" x="0" y="0" width="${page.width}" height="${page.height}" fill="#fff"/>`;
   let dimmed = false;
   for (const e of flatten(page, env)) {
+    if (skip && skip(e)) continue;
     switch (e.k) {
       case 'dimStart': s += '<g class="dim" opacity="0.35">'; dimmed = true; break;
       case 'pageBorder': s += renderPageBorder(e, ctx); break;

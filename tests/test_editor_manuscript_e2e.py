@@ -211,3 +211,11 @@ def test_manuscript_refuses_a_foreign_master_page(server, chrome, tmp_path):
     chrome.js("editor.openMaster(0, {type: 'BOTH'}); editor.leaveMaster(); 1")
     msg = chrome.js("editor.setManuscript({size: '400', color: '#000000'})")
     assert msg and "바탕쪽" in msg
+
+
+def test_incremental_layout_equals_full_layout_on_a_grid(server, chrome, tmp_path):
+    from test_editor_perf import mixed_document, random_edits
+
+    Page(chrome, server, mixed_document(tmp_path / "mixed.hwpx", pages=6))
+    chrome.js("editor.setGrid({line: 1700, char: 1000, wonggoji: true}); 1")
+    assert random_edits(chrome, seeds=(1, 2), steps=30) > 10

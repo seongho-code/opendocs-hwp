@@ -2001,6 +2001,7 @@ export function flatten(page, env) {
       curSerial = 0;
       const mine = [];
       emitList(R, g0.body.x, g0.body.y, mine, env, 0, editing ? 'master' : 'masterView', g0.body.x, g0.body.x + g0.body.w, page);
+      for (const e of mine) e.master = true; // printing may leave a master page's pictures out (워터마크)
       (mp.pageFront ? masterFront : masterOut).push(...zOrdered(mine, zGroups));
     }
   }
