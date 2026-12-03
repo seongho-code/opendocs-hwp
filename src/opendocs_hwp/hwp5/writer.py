@@ -955,6 +955,8 @@ class SectionWriter:
         attr |= wraps.get(el.get("textWrap", "TOP_AND_BOTTOM"), 1) << 21
         attr |= {"BOTH_SIDES": 0, "LEFT_ONLY": 1, "RIGHT_ONLY": 2, "LARGEST_ONLY": 3}.get(el.get("textFlow", "BOTH_SIDES"), 0) << 24
         attr |= numbering << 26
+        if el.find(HP + "caption") is not None:
+            attr |= 1 << 29  # every object 한글 saved with a caption has it, none without [관찰: hwplib samples]
         comment = el.find(HP + "shapeComment")
         text = (comment.text or "") if comment is not None else ""
         data = ctrl_id + struct.pack(
