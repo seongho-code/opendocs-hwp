@@ -25,6 +25,7 @@ A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -85,6 +86,16 @@ class OpenDocument:
         self.saves = 0  # successful saves in this session (an autosave copy is only recoverable after a restart if 0)
         self.distribution = getattr(getattr(adapter, "file", None), "distribution", None)  # 배포용 문서: read-only
         self.stale = False  # the adapter's baseline still has to be re-read after a save (see Session.save)
+        self.base: bytes | None = None  # the bytes the adapter holds right now (as opened, or as last saved)
+        self.digest: str | None = None  # fingerprint of the model last exported (what the editor holds)
+        self.restore_failures = 0  # refused saves whose rollback could not give the editor its keys back
+
+    def rebaseline(self) -> dict:
+        """Read the adapter's model again: the baseline the next save compares with."""
+        model = self.adapter.export()
+        self.digest = model_digest(model)
+        self.stale = False
+        return model
 
     def info(self) -> dict:
         out = {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
@@ -96,6 +107,10 @@ class OpenDocument:
         if self.notice:
             out["notice"] = self.notice
         return out
+
+
+def model_digest(model: dict) -> str:
+    return hashlib.sha1(json.dumps(model, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def load(data: bytes):
@@ -127,10 +142,11 @@ class Session:
         self._lock = threading.Lock()
         self._counter = 0
 
-    def _add(self, adapter, path: Path | None, name: str, save_format: str) -> OpenDocument:
+    def _add(self, adapter, path: Path | None, name: str, save_format: str, base: bytes | None = None) -> OpenDocument:
         with self._lock:
             self._counter += 1
             doc = OpenDocument(f"d{self._counter}", adapter, path, name, save_format)
+            doc.base = base
             self.docs[doc.id] = doc
             return doc
 
@@ -162,18 +178,19 @@ class Session:
         except Exception as exc:  # whatever a damaged file does to the parsers (zip, zlib, XML, struct ...) is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         self._remember(target)
-        return self._add(adapter, target.resolve(), target.name, adapter.format)
+        return self._add(adapter, target.resolve(), target.name, adapter.format, raw)
 
     def _open_hwp3(self, target: Path, raw: bytes) -> OpenDocument:
         """An HWP 3.0 file is converted and opened as a new, unsaved HWPX document (the original is never touched)."""
         try:
             data, warnings = hwp3_convert_ex(raw)
             adapter = HwpxAdapter(HwpxFile.open(data))
+            base = data
         except ApiError:
             raise
         except Exception as exc:  # a damaged HWP 3.0 file: whatever the reader raises is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
-        doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx")
+        doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx", base)
         doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
                       + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
         return doc
@@ -188,14 +205,14 @@ class Session:
         return self.store.key(doc.path, self.sid, doc.id)
 
     def new(self) -> OpenDocument:
-        adapter = HwpxAdapter(HwpxFile.open(HwpxDocument().to_bytes()))
-        return self._add(adapter, None, "새 문서", "hwpx")
+        data = HwpxDocument().to_bytes()
+        adapter = HwpxAdapter(HwpxFile.open(data))
+        return self._add(adapter, None, "새 문서", "hwpx", data)
 
     @staticmethod
     def payload(doc: OpenDocument) -> dict:
         with doc.lock:
-            doc.stale = False
-            return doc.info() | {"model": doc.adapter.export()}
+            return doc.info() | {"model": doc.rebaseline()}
 
     def save(self, doc: OpenDocument, model: dict, path: str | None) -> dict:
         with doc.lock:
@@ -215,32 +232,37 @@ class Session:
                 doc.adapter.file.allow_restricted_save()
             doc.adapter.created = {}
             if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
-                doc.adapter.export()
-                doc.stale = False
+                doc.rebaseline()
+            # The save is all or nothing for the adapter too: whatever fails after this point puts the adapter back
+            # to what the editor holds (rebuilt from ``doc.base``, with the same keys), not only the file.
+            state = carry_state(doc.adapter)
             try:
-                doc.adapter.apply(model)
-                data = doc.adapter.to_bytes()
-                if save_format != doc.adapter.format:
-                    data = hwpx_to_hwp(data) if save_format == "hwp" else hwp_to_hwpx(data)
-            except (EditError, HwpError, KeyError, TypeError) as exc:
-                # the adapter state may be half-applied; re-reading the model resets the baseline
-                doc.adapter.export()
-                raise ApiError(f"cannot save: {exc}") from None
-            issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
-            errors = [str(i) for i in issues if i.severity == "error"]
-            if errors:
-                doc.adapter.export()
-                raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
-            _write_atomically(target, data)
+                try:
+                    doc.adapter.apply(model)
+                    adapter_bytes = doc.adapter.to_bytes()
+                    data = adapter_bytes
+                    if save_format != doc.adapter.format:
+                        data = hwpx_to_hwp(data) if save_format == "hwp" else hwp_to_hwpx(data)
+                except (EditError, HwpError, KeyError, TypeError) as exc:
+                    raise ApiError(f"cannot save: {exc}") from None
+                issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
+                errors = [str(i) for i in issues if i.severity == "error"]
+                if errors:
+                    raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                _write_atomically(target, data)
+            except BaseException:
+                self._roll_back(doc, state)
+                raise
             created = dict(doc.adapter.created)
             style_map = {str(k): v for k, v in getattr(doc.adapter, "style_map", {}).items()}
+            doc.base = adapter_bytes
             # new baseline: the next save writes only what changes from here. Re-reading a big document takes
             # seconds, so it happens after the answer (the next save waits for it under the document's lock).
             if len(data) > REBASELINE_LATER:
                 doc.stale = True
                 threading.Thread(target=self._rebaseline, args=(doc,), daemon=True).start()
             else:
-                doc.adapter.export()
+                doc.rebaseline()
             old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
             doc.distribution = None  # what was written is an ordinary document
@@ -252,13 +274,55 @@ class Session:
 
 
     @staticmethod
+    def _roll_back(doc: OpenDocument, state: dict) -> None:
+        """Replace the adapter by one rebuilt from the bytes it held before the failed save, giving its objects the
+        keys the editor already uses. When the rebuilt document does not export exactly what the editor holds (it
+        should not happen), the new adapter is kept as it is, and the editor has to reload the document."""
+        try:
+            fresh = load(doc.base)
+            adopt_state(fresh, state)
+            model = fresh.export()
+            replayed = fresh.reg.end_replay()
+            ok = replayed and model_digest(model) == doc.digest
+        except Exception:  # noqa: BLE001 - the original error is the one to report
+            ok, model = False, None
+            try:
+                fresh = load(doc.base)
+                fresh.uploads = doc.adapter.uploads
+                doc.digest = model_digest(fresh.export())
+            except Exception:  # noqa: BLE001
+                return  # nothing better than the adapter as it is
+        if not ok:
+            doc.restore_failures += 1
+            if model is not None:
+                doc.digest = model_digest(model)
+        doc.adapter = fresh
+
+    @staticmethod
     def _rebaseline(doc: OpenDocument) -> None:
         with doc.lock:
             if doc.stale:
                 try:
-                    doc.adapter.export()
+                    doc.rebaseline()
                 finally:
                     doc.stale = False
+
+
+def carry_state(adapter) -> dict:
+    """What an adapter holds that is not in its bytes: the editor's keys and the images it uploaded."""
+    return {"uploads": adapter.uploads, "log": list(adapter.reg.log), "next": adapter.reg.next_number,
+            "maps": {name: dict(getattr(adapter, name)) for name in ("upload_items", "upload_bins") if hasattr(adapter, name)},
+            "sections": (list(adapter.sec_keys), adapter.sec_counter) if hasattr(adapter, "sec_keys") else None}
+
+
+def adopt_state(adapter, state: dict) -> None:
+    """Give a rebuilt adapter the state of :func:`carry_state` (before its first export)."""
+    adapter.uploads = state["uploads"]
+    for name, value in state["maps"].items():
+        setattr(adapter, name, dict(value))
+    if state["sections"] is not None:
+        adapter.sec_keys, adapter.sec_counter = list(state["sections"][0]), state["sections"][1]
+    adapter.reg.replay(state["log"], state["next"])
 
 
 def _write_atomically(target: Path, data: bytes) -> None:

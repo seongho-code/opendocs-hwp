@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
@@ -22,6 +23,21 @@ from . import xmltree
 from .package import MIMETYPE
 
 _OPF = "{%s}" % ns.OPF
+
+
+class HwpxError(ValueError):
+    """A package that cannot be opened: not a ZIP file, damaged, or beyond the limits below."""
+
+
+#: Limits for opening a package (a ZIP bomb is a few kilobytes that inflate to gigabytes). They are generous for real
+#: documents, which hold at most a few hundred pictures of a few megabytes each. The sizes in the ZIP directory are
+#: checked first, and the bytes are counted again while inflating, because the directory can lie.
+MAX_ENTRIES = 10_000  # files in the package
+MAX_ENTRY_BYTES = 256 * 1024 * 1024  # inflated size of one file
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024  # inflated size of all files together
+MAX_RATIO = 500  # inflated size / compressed size of one file, checked for files from RATIO_FROM on (real XML: 5-30)
+RATIO_FROM = 8 * 1024 * 1024
+_STEP = 1 << 20
 
 
 @dataclass
@@ -39,6 +55,61 @@ class ManifestItem:
     href: str
     media_type: str
     element: object  # the opf:item element
+
+
+def _mb(n: int) -> str:
+    return f"{n >> 20} MB"
+
+
+def _check_ratio(name: str, size: int, packed: int) -> None:
+    if size >= RATIO_FROM and size > MAX_RATIO * max(packed, 1):
+        raise HwpxError(f"{name!r} inflates {size // max(packed, 1)} times (more than {MAX_RATIO}); "
+                        "refused as a ZIP bomb")
+
+
+def _inflate(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
+    """The bytes of one entry, at most ``limit`` of them (counted while inflating)."""
+    out = bytearray()
+    try:
+        with zf.open(info) as src:
+            while True:
+                chunk = src.read(_STEP)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > limit:
+                    raise HwpxError(f"{info.filename!r} inflates to more than {_mb(limit)}; refused as a ZIP bomb")
+                _check_ratio(info.filename, len(out), info.compress_size)
+    except HwpxError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+        raise HwpxError(f"cannot read {info.filename!r} from the package: {exc}") from None
+    return bytes(out)
+
+
+def read_entries(stream: BinaryIO) -> list[Entry]:
+    """All files of a ZIP package, within the limits above."""
+    try:
+        zf = zipfile.ZipFile(stream)
+    except zipfile.BadZipFile as exc:
+        raise HwpxError(f"not a ZIP file: {exc}") from None
+    entries: list[Entry] = []
+    with zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if len(infos) > MAX_ENTRIES:
+            raise HwpxError(f"the package holds {len(infos)} files (more than {MAX_ENTRIES}); refused")
+        for info in infos:
+            if info.file_size > MAX_ENTRY_BYTES:
+                raise HwpxError(f"{info.filename!r} is {_mb(info.file_size)} (more than {_mb(MAX_ENTRY_BYTES)}); refused")
+            _check_ratio(info.filename, info.file_size, info.compress_size)
+        if sum(i.file_size for i in infos) > MAX_TOTAL_BYTES:
+            raise HwpxError(f"the package inflates to more than {_mb(MAX_TOTAL_BYTES)}; refused as a ZIP bomb")
+        left = MAX_TOTAL_BYTES
+        for info in infos:
+            data = _inflate(zf, info, min(MAX_ENTRY_BYTES, left))
+            left -= len(data)
+            entries.append(Entry(info.filename, data, info.compress_type, info.date_time, info.external_attr))
+    return entries
 
 
 class HwpxPackage:
@@ -59,16 +130,9 @@ class HwpxPackage:
             stream = io.BytesIO(source.read())  # type: ignore[union-attr]
         else:
             stream = io.BytesIO(Path(source).read_bytes())
-        entries = []
-        with zipfile.ZipFile(stream) as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                entries.append(
-                    Entry(info.filename, zf.read(info), info.compress_type, info.date_time, info.external_attr)
-                )
+        entries = read_entries(stream)
         if not any(e.name == "mimetype" for e in entries):
-            raise ValueError("not an HWPX package: no mimetype entry")
+            raise HwpxError("not an HWPX package: no mimetype entry")
         return cls(entries)
 
     def to_bytes(self) -> bytes:

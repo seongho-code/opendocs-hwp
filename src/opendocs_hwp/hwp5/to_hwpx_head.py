@@ -198,6 +198,9 @@ class Head:
     # -- binary items --
 
     def _bin_items(self) -> dict[int, dict]:
+        """The BIN_DATA records by their storage id. Pictures, fills and bullets refer to this id (the field of the
+        record that names the ``BinData/BINnnnn`` stream), never to the record's position in the list; the two are
+        the same in most files and differ in a file whose ids do not run 1, 2, 3 ... in record order."""
         out: dict[int, dict] = {}
         for k, r in enumerate(self.by_tag.get(R.TAG_BIN_DATA, [])):
             rd = Rd(r.data)

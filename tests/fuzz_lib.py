@@ -214,9 +214,57 @@ def shape_at(p: dict, off: int) -> int:
     return 0
 
 
-def split_para(p: dict, off: int, tmp: str) -> tuple[dict, dict]:
+def field_spans(p: dict) -> list[dict]:
+    """The fields whose begin and end are in the paragraph (innermost first), as the client's fieldSpans."""
+    spans, stack, pos = [], [], 0
+    for i, it in enumerate(p["items"]):
+        if "t" not in it:
+            if it.get("kind") == "fieldBegin":
+                stack.append({"bi": i, "from": pos + 1, "begin": it})
+            elif it.get("kind") == "fieldEnd" and stack:
+                b = stack.pop()
+                spans.append({**b, "ei": i, "to": pos})
+        pos += item_len(it)
+    return spans
+
+
+_FRESH = itertools.count(1)
+
+
+def _fresh_tmp() -> str:
+    return f"fz{next(_FRESH)}"
+
+
+def link_split(p: dict, off: int) -> tuple[int, list[dict]]:
+    """The client's linkSplit: the split offset (out of a link when at its very start or end) and the links it cuts."""
+    links = [s for s in field_spans(p) if s["begin"].get("fieldType") == "HYPERLINK"]
+    o = off
+    for _ in range(len(links) + 1):
+        hit = next((s for s in links if o in (s["to"], s["from"])), None)
+        if hit is None:
+            break
+        o = hit["to"] + 1 if o == hit["to"] else hit["from"] - 1
+    return o, [{**s, "end": p["items"][s["ei"]]} for s in links if s["from"] < o < s["to"]]
+
+
+def split_para(p: dict, off: int, tmp: str, new_tmp=_fresh_tmp) -> tuple[dict, dict]:
+    """The client's splitPara. A hyperlink cut by the split is closed in the first paragraph and reopened in the
+    second (new items with new tmps); a click-here field is left to continue in the second paragraph."""
+    off, open_links = link_split(p, off)
     head, tail = slice_items(p["items"], 0, off), slice_items(p["items"], off, para_len(p))
     end_shape = shape_at(p, off) if off > 0 else next((it["cs"] for it in tail if "t" in it), p.get("ecs", 0))
+    reopened = {id(s["begin"]): new_tmp() for s in open_links}
+
+    def new_end(s, begin_ref):
+        t = new_tmp()
+        return {"tmp": t, "cs": s["end"]["cs"], "kind": "fieldEnd", "begin": begin_ref}
+
+    closers = [new_end(s, s["begin"].get("tmp") or s["begin"].get("c")) for s in open_links]
+    openers = [{**{k: v for k, v in s["begin"].items() if k != "c"}, "tmp": reopened[id(s["begin"])]}
+               for s in reversed(open_links)]
+    ends = {id(s["end"]): new_end(s, reopened[id(s["begin"])]) for s in open_links}
+    head = common.merged_items([*head, *closers])
+    tail = common.merged_items([*openers, *[ends.get(id(it), it) for it in tail]])
     first = {**p, "items": head, "ecs": end_shape}
     second = {"tmp": tmp, "ps": p["ps"], "st": p["st"], "pageBreak": False, "columnBreak": False,
               "ecs": p.get("ecs", 0), "items": tail}

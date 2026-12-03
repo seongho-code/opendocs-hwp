@@ -493,6 +493,7 @@ class HwpxAdapter:
     # -- export --
 
     def export(self) -> dict:
+        self.reg.begin_export()
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
@@ -524,6 +525,7 @@ class HwpxAdapter:
             sec["noteShapes"] = NOTES.hwpx_export(root)
             self.note_base[key] = copy.deepcopy(sec["noteShapes"])
             model["sections"].append(secs.keyed(self, key, sec))
+        self.reg.end_export()
         return model
 
     @staticmethod

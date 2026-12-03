@@ -120,10 +120,32 @@ class FileHeader:
         return self.version >= tuple(version)
 
 
-def decompress(data: bytes) -> bytes:
-    """Raw deflate (no zlib header), as 한글 writes compressed streams."""
+#: The most one inflated stream may be (bytes). A deflate stream can expand about 1000 times, so a few kilobytes of
+#: crafted data would otherwise fill the memory; the largest stream of a real document (a big picture) is far below.
+MAX_INFLATED = 512 * 1024 * 1024
+
+
+def decompress(data: bytes, limit: int | None = None) -> bytes:
+    """Raw deflate (no zlib header), as 한글 writes compressed streams.
+
+    The output is produced in steps and counted as it grows; more than ``limit`` bytes is an :class:`HwpError`
+    (a decompression bomb), whatever sizes the file claims."""
+    limit = MAX_INFLATED if limit is None else limit
     d = zlib.decompressobj(-15)
-    return d.decompress(data) + d.flush()
+    out = bytearray()
+    pending = data
+    while not d.eof:
+        chunk = d.decompress(pending, 1 << 20)
+        out += chunk
+        if len(out) > limit:
+            raise HwpError(f"a compressed stream inflates to more than {limit >> 20} MB; refused (decompression bomb)")
+        pending = d.unconsumed_tail
+        if not chunk and not pending:
+            break
+    out += d.flush()
+    if len(out) > limit:
+        raise HwpError(f"a compressed stream inflates to more than {limit >> 20} MB; refused (decompression bomb)")
+    return bytes(out)
 
 
 def compress(data: bytes) -> bytes:

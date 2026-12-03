@@ -79,6 +79,9 @@ def check_item(it: dict) -> None:
         _one_list(it)
         if not _int_in(it.get("number"), 1, 65535):
             raise EditError(f"bad {kind} number")
+        auto = note_auto(it)
+        if auto is not None and auto.get("format", "DIGIT") not in NUM_FORMATS:
+            raise EditError(f"bad {kind} number format {auto.get('format')!r}")
     elif kind == "autoNum":
         if it.get("numType") not in AUTO_NUMBER_TYPES:
             raise EditError(f"bad auto number type {it.get('numType')!r}")

@@ -523,3 +523,110 @@ def test_date_time_dialog(server, chrome, tmp_path):
     page.save()
     assert options[idx] in text_of_para(read(path, False), 0)
     assert page.errors() == []
+
+
+def marks_of(model: dict, para: int) -> list[str]:
+    """The text and field marks of a saved paragraph: ['앞', '<', '링', '>']."""
+    out = []
+    for it in model["sections"][0]["paragraphs"][para]["items"]:
+        if "t" in it:
+            out.append(it["t"])
+        elif it.get("kind") == "fieldBegin":
+            out.append("<")
+        elif it.get("kind") == "fieldEnd":
+            out.append(">")
+    return out
+
+
+def live_marks(chrome, para: int) -> list[str]:
+    return chrome.js(f"""editor.doc.sections[0].paragraphs[{para}].items.filter(i => 't' in i || ['fieldBegin', 'fieldEnd'].includes(i.kind))
+      .map(i => 't' in i ? i.t : (i.kind === 'fieldBegin' ? '<' : '>'))""")
+
+
+@FORMATS
+def test_enter_inside_a_hyperlink_closes_it_and_opens_a_new_one(server, chrome, tmp_path, hwp):
+    path = sample(tmp_path / ("en.hwp" if hwp else "en.hwpx"), hwp=hwp)
+    page = Page(chrome, server, path)
+    select(chrome, 1, 0, 5)  # "둘째 문단" becomes a link
+    chord(chrome, "k", "h")
+    fill(chrome, "lk-target", "https://www.hancom.com/")
+    press(chrome, "link-dialog-ok")
+    closed(chrome, "link-dialog")
+    assert live_marks(chrome, 1) == ["<", "둘째 문단", ">"]
+
+    # Enter inside the link: the first paragraph ends the link, the second starts a copy of it
+    caret(chrome, 1, 2)
+    chrome.key("Enter")
+    assert page.texts()[1:3] == ["둘째", " 문단"]
+    assert live_marks(chrome, 1) == ["<", "둘째", ">"] and live_marks(chrome, 2) == ["<", " 문단", ">"]
+    assert [f["target"] for f in chrome.js(f"{KINDS}('fieldBegin')")] == ["https://www.hancom.com/"] * 2
+    assert chrome.js("editor.sel.focus.para") == 2
+    page.save()  # (a refused save would raise here)
+    model = read(path, hwp)
+    assert marks_of(model, 1) == ["<", "둘째", ">"] and marks_of(model, 2) == ["<", " 문단", ">"]
+    assert [f["target"] for f in kinds(model, "fieldBegin")] == ["https://www.hancom.com/"] * 2
+
+    # again, now that the link is in the file (its field end is replaced by new ones)
+    caret(chrome, 2, 1)
+    chrome.key("Enter")
+    assert [live_marks(chrome, i) for i in (2, 3)] == [["<", " ", ">"], ["<", "문단", ">"]]
+    page.save()
+    model = read(path, hwp)
+    assert [marks_of(model, i) for i in (1, 2, 3)] == [["<", "둘째", ">"], ["<", " ", ">"], ["<", "문단", ">"]]
+
+    # undo puts the one link back, and so does the saved result of that
+    chrome.js("editor.undo(); 1")
+    assert live_marks(chrome, 2) == ["<", " 문단", ">"]
+    page.save()
+    assert marks_of(read(path, hwp), 2) == ["<", " 문단", ">"]
+
+    # Enter at the end of the link text leaves the link whole and starts the next paragraph outside it
+    caret(chrome, 2, 3)
+    chrome.key("Enter")
+    assert live_marks(chrome, 2) == ["<", " 문단", ">"] and live_marks(chrome, 3) == []
+    page.save()
+    assert page.errors() == []
+
+
+@FORMATS
+def test_enter_inside_a_click_here_field_keeps_one_field(server, chrome, tmp_path, hwp):
+    path = sample(tmp_path / ("ec.hwp" if hwp else "ec.hwpx"), hwp=hwp)
+    page = Page(chrome, server, path)
+    caret(chrome, 1, 5)
+    chord(chrome, "k", "e")
+    fill(chrome, "ch-guide", "성명")
+    press(chrome, "click-dialog-ok")
+    closed(chrome, "click-dialog")
+    chrome.type("홍길동")  # fills the field in
+    assert page.texts()[1] == "둘째 문단홍길동"
+    caret(chrome, 1, 7)
+    chrome.key("Enter")
+    assert page.texts()[1:3] == ["둘째 문단홍길", "동"]
+    assert live_marks(chrome, 1) == ["둘째 문단", "<", "홍길"] and live_marks(chrome, 2) == ["동", ">"]
+    assert len(chrome.js(f"{KINDS}('fieldBegin')")) == 1 and len(chrome.js(f"{KINDS}('fieldEnd')")) == 1
+    page.save()
+    model = read(path, hwp)
+    assert marks_of(model, 1) == ["둘째 문단", "<", "홍길"] and marks_of(model, 2) == ["동", ">"]
+    chrome.js("editor.undo(); 1")
+    assert live_marks(chrome, 1) == ["둘째 문단", "<", "홍길동", ">"]
+    page.save()
+    assert marks_of(read(path, hwp), 1) == ["둘째 문단", "<", "홍길동", ">"]
+    assert page.errors() == []
+
+
+def test_ctrl_s_behind_an_open_dialog_says_why_and_saves_after_it_is_closed(server, chrome, tmp_path):
+    path = sample(tmp_path / "ds.hwpx")
+    page = Page(chrome, server, path)
+    caret(chrome, 1, 2)
+    chrome.type("가")
+    assert chrome.js("editor.dirty")
+    chord(chrome, "k", "h")
+    assert dialog_open(chrome, "link-dialog")
+    chrome.key("s", ctrl=not page.mac, meta=page.mac)
+    chrome.wait("[...document.querySelectorAll('.toast.error')].some(t => t.textContent.includes('대화상자'))")
+    assert chrome.js("editor.dirty")  # nothing was saved behind the dialog
+    chrome.key("Escape")
+    closed(chrome, "link-dialog")
+    chrome.js("document.querySelectorAll('.toast').forEach(t => t.remove()); 1")
+    page.save()
+    assert read(path, False)["sections"][0]["paragraphs"][1]["items"][0]["t"].count("가") == 1

@@ -579,7 +579,7 @@ class Hwp5Adapter:
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
-        self.upload_bins: dict[str, int] = {}  # upload id → BinData item index once stored in the file
+        self.upload_bins: dict[str, int] = {}  # upload id → BinData storage id once stored in the file
         names = [s for s in file.cfb.streams() if s.startswith("BodyText/Section")]
         names.sort(key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
         self.streams = names
@@ -588,6 +588,7 @@ class Hwp5Adapter:
     # -- export --
 
     def export(self) -> dict:
+        self.reg.begin_export()
         info = DocInfo(self.file.docinfo)
         self.info = info
         self.baseline = {}
@@ -620,6 +621,7 @@ class Hwp5Adapter:
             sec["noteShapes"] = NOTES.hwp5_export(secd)
             self.note_base[key] = copy.deepcopy(sec["noteShapes"])
             model["sections"].append(secs.keyed(self, key, sec))
+        self.reg.end_export()
         return model
 
     # -- tracked changes (app/track.py, layouts: hwp5/track.py) --
@@ -1176,7 +1178,8 @@ class Hwp5Adapter:
         return True
 
     def _add_storage(self, data: bytes) -> int:
-        """Store an OLE item as a BinData storage (stream, BIN_DATA record, ID_MAPPINGS count); its 1-based index."""
+        """Store an OLE item as a BinData storage (stream, BIN_DATA record, ID_MAPPINGS count); its storage id, which is
+        what the object's records refer to (the id of the BIN_DATA record, not its position in the list)."""
         recs = self.file.docinfo
         where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BIN_DATA]
         used = {struct.unpack_from("<H", recs[i].data, 2)[0] for i in where
@@ -1197,7 +1200,7 @@ class Hwp5Adapter:
         self._bump_mapping(0)
         self.file.cfb.write(f"BinData/BIN{storage:04X}.OLE", R.compress(data) if self.file.header.compressed else data)
         self.file.mark_dirty("DocInfo")
-        return index
+        return storage
 
     def _build_chart(self, it: dict, level: int) -> tuple[bytes, Node]:
         """A new chart: an OLE storage with ``OOXMLChartContents`` and the gso records of an OLE object."""
@@ -2015,7 +2018,9 @@ class Hwp5Adapter:
     # -- pictures --
 
     def _add_binary(self, up) -> int:
-        """Store an uploaded image as a BinData item (stream, BIN_DATA record, ID_MAPPINGS count); its 1-based index."""
+        """Store an uploaded image as a BinData item (stream, BIN_DATA record, ID_MAPPINGS count); its storage id, which
+        is what pictures refer to: the id field of the BIN_DATA record, not its position in the list (they differ when
+        a file's ids are not 1, 2, 3 ... in record order)."""
         if up.id in self.upload_bins:
             return self.upload_bins[up.id]
         recs = self.file.docinfo
@@ -2028,8 +2033,7 @@ class Hwp5Adapter:
             storage += 1
         if storage > 0xFFFF:
             raise EditError("too many embedded images")
-        # a stream no BIN_DATA record refers to (left behind in some files) is replaced: the picture's reference is the
-        # record's index, and readers that take it for the storage id must find the same stream
+        # a stream no BIN_DATA record refers to (left behind in some files) is replaced
         for ext in ("png", "jpg", "gif", "bmp"):
             if f"BinData/BIN{storage:04X}.{ext}" in self.file.cfb:
                 self.file.cfb.delete(f"BinData/BIN{storage:04X}.{ext}")
@@ -2043,8 +2047,8 @@ class Hwp5Adapter:
         data = R.compress(up.data) if self.file.header.compressed else up.data
         self.file.cfb.write(f"BinData/BIN{storage:04X}.{up.format}", data)
         self.file.mark_dirty("DocInfo")
-        self.upload_bins[up.id] = index
-        return index
+        self.upload_bins[up.id] = storage
+        return storage
 
     def _build_picture(self, it: dict, level: int) -> tuple[bytes, Node]:
         up, width, height = check_new_picture(it, self.uploads)
