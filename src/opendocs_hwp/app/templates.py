@@ -84,7 +84,7 @@ def put(cell, text: str, *, align: str = "left", bg: str | None = None, valign: 
 def heights(table, row: int, h: int) -> None:
     for node in table._node.cells.values():
         if node.row == row:
-            node.height = max(node.height, h)
+            node.height = h
 
 
 def grid(doc, rows, cols, col_widths, *, data=None, row_h=None, label_cols=(), label_bg=BLUE, header_rows=0, align="center",
