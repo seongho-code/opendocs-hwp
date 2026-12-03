@@ -4,7 +4,8 @@
 // command id or {html} (a widget such as a select: its element ids stay as they were).
 
 export const MENUS = [
-  { label: '파일', items: ['file.new', 'file.open', '-', 'file.save', 'file.saveas', '-', 'file.docinfo', 'page.setup', '-', 'file.print'] },
+  { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
+    'file.save', 'file.saveas', '-', 'file.docinfo', 'page.setup', '-', 'file.preview', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
     'edit.find', 'edit.replace', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [

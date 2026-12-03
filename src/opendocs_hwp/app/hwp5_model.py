@@ -31,6 +31,7 @@ from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
 from .. import dropcap as DC
+from . import textwm as TW
 from .. import ole as OLE
 import xml.etree.ElementTree as ET
 from .hwpx_model import mat_mul, table_shell
@@ -890,6 +891,9 @@ class Hwp5Adapter:
                 dropcap = DC.style_of(None, _description(data))
                 if dropcap and item.get("shape", {}).get("text"):
                     item["dropcap"] = dropcap
+                shp = item.get("shape", {})
+                if TW.is_mark(_description(data)) and (shp.get("text") or shp.get("type") == "textart"):
+                    item["wm"] = True
                 if comp is not None:
                     try:
                         xf = self._transform(comp)
