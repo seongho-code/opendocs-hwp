@@ -132,9 +132,7 @@ const methods = {
     const masterPages = own.filter((_, i) => i !== k);
     const sections = this.doc.sections.map((s, i) => {
       if (i !== si) return s;
-      const out = { ...s, masterPages };
-      if (!masterPages.length) delete out.masterPages;
-      return out;
+      return { ...s, masterPages }; // [] too: a missing list means "unchanged" to the server
     });
     const doc = { ...this.doc, sections };
     const back = this.masterReturn;

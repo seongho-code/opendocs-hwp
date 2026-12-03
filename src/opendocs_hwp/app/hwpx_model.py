@@ -537,12 +537,13 @@ class HwpxAdapter:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
-               "tabStop": 8000, "outline": 1, "pageStart": 0, "paragraphs": paragraphs}
+               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "paragraphs": paragraphs}
         sec_pr = root.find(f"{HP}p/{HP}run/{HP}secPr")
         if sec_pr is None:
             sec_pr = root.find(f".//{HP}secPr")
         if sec_pr is not None:
             sec["tabStop"] = _int(sec_pr.get("tabStop"), 8000) or 8000
+            sec["grid"] = secs.hwpx_grid(sec_pr)
             sec["outline"] = _int(sec_pr.get("outlineShapeIDRef"), 1)
             start = sec_pr.find(HP + "startNum")
             if start is not None:
@@ -1016,6 +1017,13 @@ class HwpxAdapter:
                     self.file.package.mark_dirty(section.name)
                 if "page" in sec and secs.hwpx_write_page(section.root, sec["page"]):
                     self.file.package.mark_dirty(section.name)
+                if "grid" in sec and secs.hwpx_write_grid(section.root, sec["grid"]):
+                    # 줄/글자 격자 changed: 한글 lays every paragraph of the section out again
+                    for p in section.root.findall(HP + "p"):
+                        for cache in p.findall(HP + "linesegarray"):
+                            p.remove(cache)
+                    self.file.package.mark_dirty(section.name)
+                    self.file._sections_changed = True
                 if "pageBorder" in sec and styles.hwpx_write_page_borders(
                         secs.hwpx_sec_pr(section.root), sec["pageBorder"], self.border_ids):
                     self.file.package.mark_dirty(section.name)

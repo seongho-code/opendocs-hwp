@@ -286,6 +286,61 @@ export function textWidth(text, shape) {
   return w;
 }
 
+// ------------------------------------------------------------------ grid --
+// 줄 격자 / 글자 격자 / 원고지 정서법 (sections[k].grid = {line, char, wonggoji}, HWPUNIT, 0 = off). The grid of the
+// caret's section is `env.grid` while a body paragraph is laid out (null: no grid), see gridOf.
+// [추정] 한글's exact rules are not public; these follow the 원고지 conventions:
+//  * 글자 격자: every character takes a cell of `char`; half-width characters (Latin letters, digits, ASCII
+//    punctuation and the space) take half a cell, two of them share a cell, and a lone one takes the whole cell
+//    (the next full-width character starts on a cell boundary). The glyph is centred in its cell part.
+//  * 원고지 정서법: only lower-case Latin letters and digits go two to a cell; capitals, punctuation and the space
+//    take a cell each.
+//  * 줄 격자: a line's height is rounded up to a multiple of `line` (paragraphs that use the section's grid:
+//    ParaShape.snapToGrid), so lines of different paragraphs stay on the same rows; space before/after paragraphs
+//    is rounded up too. The text is centred in its row.
+//  * Justified/distributed lines are left aligned (the cells fix the positions).
+
+// The grid that applies to the body of section `sec` (null when it has none).
+export function gridOf(sec) {
+  const g = sec?.grid;
+  if (!g || !(g.line > 0 || g.char > 0)) return null;
+  return { line: g.line > 0 ? g.line : 0, char: g.char > 0 ? g.char : 0, wonggoji: !!g.wonggoji };
+}
+
+const gridKey = g => (g ? `${g.line}/${g.char}/${g.wonggoji ? 1 : 0}` : '');
+
+export function isNarrowChar(ch, wonggoji) {
+  const code = ch.codePointAt(0);
+  if (wonggoji) return (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39);
+  return code <= 0x24f || (code >= 0xff61 && code <= 0xff9f);
+}
+
+function gridAtoms(atoms, cell, wonggoji) {
+  let pend = null;
+  const centre = (a, room) => { a.gx = Math.max((room - (a.gw || 0)) / 2, 0); };
+  const flush = () => {
+    if (pend) { pend.w = cell; centre(pend, cell); pend = null; }
+  };
+  for (const a of atoms) {
+    if (a.type === 'ch') {
+      a.gw = a.w;
+      a.sp = 0;
+      if (isNarrowChar(a.ch, wonggoji)) {
+        a.w = cell / 2;
+        centre(a, cell / 2);
+        if (pend) pend = null;
+        else pend = a;
+        continue;
+      }
+      flush();
+      a.w = cell;
+      centre(a, cell);
+    } else if (a.type !== 'hidden' && a.type !== 'anchor') flush();
+  }
+}
+
+const snapUp = (v, g) => (g > 0 && v > 0 ? Math.ceil(v / g - 1e-6) * g : v);
+
 // ------------------------------------------------------------- paragraph --
 
 const paraCache = new WeakMap();
@@ -360,6 +415,7 @@ function atomsOf(p, env, width) {
     atoms.push(a);
     off += 1;
   }
+  if (env.grid?.char) gridAtoms(atoms, env.grid.char, env.grid.wonggoji);
   if (env.ps(p.ps).breakLatin === 'HYPHENATION') {
     // runs of Latin letters: a hyphenated word may break after its second letter and before its second to last
     let from = -1;
@@ -447,7 +503,7 @@ function prefixBox(prefix, env) {
 // apply (edited, other width, placeholder written by a program, no matching positions).
 function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
   const segs = p.lines;
-  if (!options.useStored || !segs || p.lineSig !== paraSig(p) || atoms.some(a => a.trk)) return null;
+  if (env.grid || !options.useStored || !segs || p.lineSig !== paraSig(p) || atoms.some(a => a.trk)) return null;
   const n = atoms.length;
   const total = n ? atoms[n - 1].off + atoms[n - 1].len : 0;
   const tol = Math.max(120, width * 0.004);
@@ -608,7 +664,7 @@ function layoutLines(p, width, env, prefix, obs = null) {
   let lead = 0; // space above the first row: an object is in the way
   // One line from atom i into [x0, x0 + avail]; returns {j, forced, line}.
   const single = ps.lineWrap === 'SQUEEZE' || ps.lineWrap === 'KEEP'; // 한 줄로 입력
-  const shrink = (ps.condense || 0) / 100; // 최소 공백: spaces may shrink by this share to fit one more word
+  const shrink = env.grid?.char ? 0 : (ps.condense || 0) / 100; // 최소 공백: spaces may shrink by this share to fit one more word
   const fill = (x0, avail, isFirst) => {
     let x = isFirst && pre ? pre.w : 0;
     let j = i;
@@ -731,11 +787,21 @@ function layoutLines(p, width, env, prefix, obs = null) {
     }
   }
   lines[lines.length - 1].last = true;
-  for (const line of lines) align(line, ps);
+  const grid = env.grid;
+  for (const line of lines) {
+    if (grid?.line && ps.snapToGrid !== false) {
+      // 줄 격자: the row is a whole number of grid steps and the text sits in its middle
+      const rows = snapUp(Math.max(line.height, line.ascent + line.descent), grid.line);
+      const pad = (rows - line.ascent - line.descent) / 2;
+      if (line.height > 0 && pad > 0) { line.ascent += pad; line.descent += pad; }
+      if (line.height > 0) line.height = rows;
+    }
+    align(line, ps, !!grid?.char);
+  }
   return { lines, atoms, ps, lead };
 }
 
-function align(line, ps) {
+function align(line, ps, cells = false) {
   const boxes = line.boxes;
   let endIdx = boxes.length;
   while (endIdx > 0 && (boxes[endIdx - 1].space || boxes[endIdx - 1].type === 'br' || boxes[endIdx - 1].type === 'hidden' || boxes[endIdx - 1].type === 'anchor')) endIdx -= 1;
@@ -747,6 +813,7 @@ function align(line, ps) {
   const shift = (from, dx) => { for (let k = from; k < boxes.length; k++) boxes[k].x += dx; };
   if (mode === 'CENTER') shift(0, extra / 2);
   else if (mode === 'RIGHT') shift(0, extra);
+  else if (cells) return;
   else if (mode === 'JUSTIFY' || mode === 'DISTRIBUTE' || mode === 'DISTRIBUTE_SPACE') {
     if (mode === 'JUSTIFY' && (line.last || line.forced)) return;
     if (boxes.some(b => b.type === 'tab' && b.custom)) return; // tab stops fix the positions
@@ -782,7 +849,7 @@ export function layoutParagraph(p, width, env, obs = null) {
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
   const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${obsKey}`;
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${gridKey(env.grid)}|${obsKey}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
@@ -806,7 +873,8 @@ export function layoutParagraph(p, width, env, obs = null) {
   const objectOnly = blocks.length > 0 && atoms.every(a => a.type === 'hidden' || a.type === 'anchor');
   // 문단 테두리: the box gap above/below the text is room of its own (a file's stored layout already has it)
   const gap = !stored && visibleBorderFill(env.bf(ps.borderFill)) ? ps.borderOffset || [0, 0, 0, 0] : [0, 0, 0, 0];
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: (ps.before || 0) + (lead || 0) + gap[2], after: (ps.after || 0) + gap[3],
+  const gl = env.grid && ps.snapToGrid !== false ? env.grid.line : 0;
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: snapUp((ps.before || 0) + (lead || 0) + gap[2], gl), after: snapUp((ps.after || 0) + gap[3], gl),
     blocks, floats, wraps, stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
@@ -1257,6 +1325,7 @@ function layoutCore(doc, env, prev = null) {
   let empty = true;
   let g = null;
   let si = 0;
+  let secGrid = null; // 줄/글자 격자 of the section being laid out
   // columns: the definition in force, the current column and the region they started at
   let cols = null;
   let colsKey = '';
@@ -1667,7 +1736,8 @@ function layoutCore(doc, env, prev = null) {
         rec.snaps[pi] = cols.type === 'BALANCED_NEWSPAPER' && cols.n > 1 ? null : snapshot(liveWraps(activeWraps));
       }
       for (const it of p.items) if (!('t' in it) && it.kind === 'cold' && it.cols && zone === 'body') setCols(columnsOf(it.cols, g), true);
-      const L0 = layoutParagraph(p, cw, env);
+      const lay = (q, w, o) => { env.grid = zone === 'body' ? secGrid : null; try { return layoutParagraph(q, w, env, o); } finally { env.grid = null; } };
+      const L0 = lay(p, cw);
       let L = L0;
       if ((p.pageBreak || L.ps.pageBreakBefore) && !empty) newPage();
       else if (p.columnBreak && !empty) breakColumn();
@@ -1675,7 +1745,7 @@ function layoutCore(doc, env, prev = null) {
       if (!L.stored && !L.objectOnly) dirty = true;
       // 다음 문단과 함께 (keeps.js): not for lines that keep 한글's own positions
       if (!empty && !L.objectOnly && !(L.stored && !dirty) && L.ps.keepWithNext) {
-        const need = keepNeed(paragraphs, pi, q => (q === pi ? L : layoutParagraph(paragraphs[q], cw, env)));
+        const need = keepNeed(paragraphs, pi, q => (q === pi ? L : lay(paragraphs[q], cw)));
         if (need > 0 && y + need > bottom() && need <= g.body.h) advance();
       }
       const paraTop = y;
@@ -1693,7 +1763,7 @@ function layoutCore(doc, env, prev = null) {
         const first = paraTop + L0.before;
         const obs = [...activeWraps.filter(o => o.pg === paraPage.index && o.serial === serial && o.y1 > first), ...mine];
         if (obs.length) {
-          L = layoutParagraph(p, cw, env, obs.map(o => ({ x0: o.x0 - cx, y0: o.y0 - first, x1: o.x1 - cx, y1: o.y1 - first, flow: o.flow })));
+          L = lay(p, cw, obs.map(o => ({ x0: o.x0 - cx, y0: o.y0 - first, x1: o.x1 - cx, y1: o.y1 - first, flow: o.flow })));
         }
       }
       activeWraps.push(...mine);
@@ -1811,8 +1881,10 @@ function layoutCore(doc, env, prev = null) {
       rec.start = plan.a0;
       rec.snaps = prev.ck.secs[k].snaps.slice(0, plan.a0);
       env.tabStop = sec.tabStop || 8000;
+      secGrid = gridOf(sec);
     } else {
       si = k;
+      secGrid = gridOf(sec);
       g = geometry(sec);
       env.tabStop = sec.tabStop || 8000;
       if (sec.pageStart) pageNo = sec.pageStart - 1;
@@ -1929,6 +2001,7 @@ export function flatten(page, env) {
       curSerial = 0;
       const mine = [];
       emitList(R, g0.body.x, g0.body.y, mine, env, 0, editing ? 'master' : 'masterView', g0.body.x, g0.body.x + g0.body.w, page);
+      for (const e of mine) e.master = true; // printing may leave a master page's pictures out (워터마크)
       (mp.pageFront ? masterFront : masterOut).push(...zOrdered(mine, zGroups));
     }
   }

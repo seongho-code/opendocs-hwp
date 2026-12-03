@@ -6,7 +6,7 @@ import { openCharDialog, openParaDialog } from './dialogs.js';
 import { Finder } from './find.js';
 import { setupFurnitureUi } from './furniture.js';
 import { setupMasterUi } from './masterpage.js';
-import { printDocument, preparePrint, cleanupPrint } from './print.js';
+import { openPrintDialog, preparePrint, cleanupPrint, planPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
 import { installColumns, setupColumnsUi } from './columns.js';
@@ -84,7 +84,7 @@ const editor = new Editor($('#workspace'), {
 window.editor = editor; // for tests and debugging
 const finder = new Finder(editor, { toast: m => toast(m) });
 window.finder = finder;
-window.printApi = { preparePrint: () => preparePrint(editor), cleanupPrint };
+window.printApi = { preparePrint: o => preparePrint(editor, o), cleanupPrint, planPrint: o => planPrint(editor, o) };
 
 // The command registry, the ribbon, the format row and the menu bar are built before the feature modules look
 // for their buttons by id (js/commands.js, cmd-defs.js, cmd-layout.js, ribbon.js, menubar.js).
@@ -664,7 +664,7 @@ window.addEventListener('keydown', e => {
   if (!mod) return;
   if (!e.shiftKey && !e.altKey && ['KeyF', 'KeyH', 'KeyP'].includes(e.code)) {
     e.preventDefault();
-    if (e.code === 'KeyP') { if (editor.noPrint) { toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error'); return; } printDocument(editor); }
+    if (e.code === 'KeyP') { if (editor.noPrint) { toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error'); return; } openPrintDialog(editor); }
     else finder.open({ replace: e.code === 'KeyH' });
     return;
   }

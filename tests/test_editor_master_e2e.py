@@ -136,7 +136,9 @@ def test_master_undo_leaves_edit_mode_and_delete(server, chrome, tmp_path):
     assert chrome.js("editor.masterPagesOf(0).length") == 1
     assert chrome.js("editor.deleteMaster(0, 0)") is True
     assert chrome.js("editor.masterEdit") is None
-    assert chrome.js("editor.doc.sections[0].masterPages === undefined")
+    assert chrome.js("editor.doc.sections[0].masterPages.length === 0")  # [] (a missing list would mean "unchanged" to the server)
+    page.save()  # the file really loses it
+    assert zipfile.ZipFile(tmp_path / "u.hwpx").namelist() and not [n for n in zipfile.ZipFile(tmp_path / "u.hwpx").namelist() if "masterPage" in n]
     assert chrome.js("editor.openMaster(0, { type: 'OPTIONAL_PAGE', pageNumber: 0 })")  # refused: a reason text
     assert page.errors() == []
 

@@ -534,7 +534,7 @@ class Section:
                                   "spaceColumns": space, "tabStop": tab_stop, "tabStopVal": tab_stop // 2,
                                   "tabStopUnit": "HWPUNIT", "outlineShapeIDRef": outline, "memoShapeIDRef": 0,
                                   "textVerticalWidthHead": 0, "masterPageCnt": len(masters)})
-        el.sub("hp:grid", {"lineGrid": line_grid, "charGrid": char_grid, "wonggojiFormat": 0})
+        el.sub("hp:grid", {"lineGrid": line_grid, "charGrid": char_grid, "wonggojiFormat": attr >> 22 & 1})
         el.sub("hp:startNum", {"pageStartsOn": "BOTH", "page": page, "pic": pic, "tbl": tbl, "equation": eq})
         border = "HIDE_FIRST" if attr >> 3 & 1 else "SHOW_FIRST" if attr >> 8 & 1 else "SHOW_ALL"
         fill = "HIDE_FIRST" if attr >> 4 & 1 else "SHOW_FIRST" if attr >> 9 & 1 else "SHOW_ALL"
