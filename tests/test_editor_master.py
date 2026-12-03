@@ -159,16 +159,39 @@ def test_odd_and_even_master_pages(server, tmp_path, hwp):
     save(server, doc, model)
     got = masters_of(check(path, hwp))
     assert {k: text(v["paragraphs"]) for k, v in got.items()} == {"BOTH": "양쪽", "ODD": "홀수", "EVEN": "짝수"}
-    # delete the odd one: even stays (HWPX), HWP 5.0 needs the ones before a type (it keeps an empty 홀수 page)
+    # delete the odd one: the others stay in both formats (HWP 5.0 names the lists by secd bits, no placeholders)
     out = current(server, doc)
     out["sections"][0]["masterPages"] = [m for m in out["sections"][0]["masterPages"] if m["type"] != "ODD"]
     save(server, doc, out)
     got = masters_of(check(path, hwp))
     assert text(got["EVEN"]["paragraphs"]) == "짝수" and text(got["BOTH"]["paragraphs"]) == "양쪽"
-    if not hwp:
-        assert "ODD" not in got
-    else:
-        assert text(got["ODD"]["paragraphs"]) == ""
+    assert "ODD" not in got
+    if hwp:
+        assert hwp_secd_bits(path) == 0b011  # BOTH and EVEN [관찰: bits 29/30/31 = BOTH/EVEN/ODD]
+
+
+def hwp_secd_bits(path) -> int:
+    f = HwpFile.open(str(path))
+    for r in f.sections[0].records:
+        if r.tag == R.TAG_CTRL_HEADER and r.data[:4] == b"dces":
+            return struct.unpack_from("<I", r.data, 4)[0] >> 29
+    return -1
+
+
+def test_hwp_master_page_bits_and_order(server, tmp_path):
+    """한글 viewer bisect: bits 29/30/31 say which lists exist; the lists come as BOTH, EVEN, ODD."""
+    path = make_file(tmp_path, True)
+    doc = open_doc(server, path)
+    save(server, doc, with_masters(doc["model"], master("ODD", "홀수", "b"), master("EVEN", "짝수", "c")))
+    assert hwp_secd_bits(path) == 0b110
+    got = masters_of(check(path, True))
+    assert {k: text(v["paragraphs"]) for k, v in got.items()} == {"EVEN": "짝수", "ODD": "홀수"}
+    f = HwpFile.open(str(path))
+    texts = [r.data.decode("utf-16le") for r in f.sections[0].records if r.tag == R.TAG_PARA_TEXT]
+    assert [t.strip() for t in texts if t.strip() in ("짝수", "홀수")] == ["짝수", "홀수"]
+    # the same through HWPX
+    back = masters_of(load(convert(str(path))).export())
+    assert {k: text(v["paragraphs"]) for k, v in back.items()} == {"EVEN": "짝수", "ODD": "홀수"}
 
 
 def test_extended_master_pages_in_hwpx(server, tmp_path):

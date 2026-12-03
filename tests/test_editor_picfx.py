@@ -141,7 +141,7 @@ def test_hwp5_picture_with_a_border_has_no_transparency():
         PFX.hwp5_apply(bytes(record), {"adj": {"alpha": 50}})
     record = bytearray(90)
     out = PFX.hwp5_apply(bytes(record), {"adj": {"alpha": 100, "bright": -7, "effect": "BLACK_WHITE"}})
-    assert out[73] == 255 and struct.unpack_from("<bB", out, 68)[0] == -7 and out[70] == 2
+    assert out[73] == 255 and struct.unpack_from("<bb", out, 68)[1] == -7 and out[70] == 2
     assert PFX.parse_hwp5(out)[0]["alpha"] == 100
 
 

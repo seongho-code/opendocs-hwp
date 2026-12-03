@@ -19,8 +19,9 @@ Where they live:
   with ``masterpage`` as non-sections]. ``masterPageCnt`` counts them.
 * HWP 5.0: ``LIST_HEADER`` records (34 bytes, text area width/height at offset 8) with their paragraphs among the
   children of the ``secd`` control, after ``PAGE_BORDER_FILL`` [관찰: basic_바탕쪽.hwp, one 양쪽 page]. The records
-  carry no page type: the k-th list is 양쪽, 홀수, 짝수 in that order [추정, spec 4.3.10.1], so only the prefixes
-  BOTH / BOTH+ODD / BOTH+ODD+EVEN can be written. 마지막 쪽/임의 쪽 (확장 바탕쪽) are not written to HWP 5.0.
+  carry no page type: the ``secd`` attribute bits 29 (양쪽), 30 (짝수), 31 (홀수) say which lists exist and
+  the lists follow in the order BOTH, EVEN, ODD [관찰: 한글 viewer bisect; 한글 refuses a master page without the
+  bits]. A file without the bits is read by position. 마지막 쪽/임의 쪽 (확장 바탕쪽) are not written to HWP 5.0.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ HM = "{%s}" % ns.HM
 OPF = "{%s}" % ns.OPF
 
 TYPES = ("BOTH", "ODD", "EVEN", "LAST_PAGE", "OPTIONAL_PAGE")
-HWP5_TYPES = ("BOTH", "ODD", "EVEN")  # the order the lists have in a secd
+HWP5_TYPES = ("BOTH", "EVEN", "ODD")  # the order the lists have in a secd [관찰: 한글 viewer bisect]
+HWP5_BITS = {"BOTH": 1 << 29, "EVEN": 1 << 30, "ODD": 1 << 31}  # secd attribute bits that say which lists exist
 MAX_MASTERS = 8
 
 
@@ -287,14 +289,26 @@ def hwpx_finish(ad) -> None:
 # -- HWP 5.0 --------------------------------------------------------------------
 
 
+def hwp5_types(secd, count: int) -> list[str]:
+    """The types of the ``count`` master-page lists of a secd: the attribute bits 29 (양쪽), 30 (짝수), 31 (홀수) name
+    them, in that order [관찰]; a file without the bits is read by position, BOTH, EVEN, ODD."""
+    attr = struct.unpack_from("<I", secd.rec.data, 4)[0] if len(secd.rec.data) >= 8 else 0
+    types = [t for t in HWP5_TYPES if attr & HWP5_BITS[t]]
+    if len(types) != count:
+        types = list(HWP5_TYPES[:count]) + ["ODD"] * max(0, count - len(HWP5_TYPES))
+    return types[:count]
+
+
 def hwp5_export(ad, secd) -> list[dict]:
     if secd is None:
         return []
+    groups = ad._list_groups(secd)
+    types = hwp5_types(secd, len(groups))
     out = []
-    for k, (lh, paras) in enumerate(ad._list_groups(secd)):
+    for (lh, paras), kind in zip(groups, types):
         d = lh.rec.data
         width, height = struct.unpack_from("<II", d, 8) if len(d) >= 16 else (0, 0)
-        out.append({"key": ad.reg.key(lh), "type": HWP5_TYPES[min(k, len(HWP5_TYPES) - 1)], "pageNumber": 0,
+        out.append({"key": ad.reg.key(lh), "type": kind, "pageNumber": 0,
                     "pageDuplicate": False, "pageFront": False, "width": width, "height": height,
                     "paragraphs": [ad._paragraph(p) for p in paras]})
     return out
@@ -312,16 +326,8 @@ def hwp5_apply(ad, secd, sec: dict, page: dict) -> bool:
     for mp in mps:
         if mp.get("key") and mp["key"] not in by_key:
             raise EditError(f"unknown master page {mp['key']!r}")
+    # the secd bits say which lists follow, written in the order 양쪽, 짝수, 홀수 [관찰]
     order = sorted(mps, key=lambda mp: HWP5_TYPES.index(mp["type"]))
-    if order:
-        # the lists carry no type, the k-th is 양쪽, 홀수, 짝수: a type missing before a present one is an empty list
-        like = order[0]["paragraphs"][0]
-        blank = {"ps": like["ps"], "st": like["st"], "pageBreak": False, "columnBreak": False, "ecs": like.get("ecs", 0),
-                 "items": []}
-        top = max(HWP5_TYPES.index(mp["type"]) for mp in order)
-        have = {mp["type"] for mp in order}
-        order = sorted(order + [{"type": t, "paragraphs": [dict(blank)]} for t in HWP5_TYPES[:top + 1] if t not in have],
-                       key=lambda mp: HWP5_TYPES.index(mp["type"]))
     level = secd.rec.level + 1
     changed = False
     new_nodes: list = []
@@ -349,6 +355,10 @@ def hwp5_apply(ad, secd, sec: dict, page: dict) -> bool:
     if [id(lh) for lh, _ in new_nodes] != [id(lh) for lh, _ in groups]:
         changed = True
     if changed:
+        attr = struct.unpack_from("<I", secd.rec.data, 4)[0] & 0x1FFFFFFF
+        for mp in order:
+            attr |= HWP5_BITS[mp["type"]]
+        secd.rec.data = secd.rec.data[:4] + struct.pack("<I", attr) + secd.rec.data[8:]
         member = {id(n) for lh, ps in groups for n in [lh, *ps]}
         rest = [c for c in secd.children if id(c) not in member]
         secd.children = rest + [n for lh, ps in new_nodes for n in [lh, *ps]]
