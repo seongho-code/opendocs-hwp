@@ -42,7 +42,9 @@ export const MENUS = [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
     { label: '변경 내용 표시', items: ['review.view.all', 'review.view.final', 'review.view.original'] },
     'review.author', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
-  { label: '도구', items: ['insert.charmap', 'insert.date', '-', 'view.marks', 'file.docinfo', '-', 'tools.shortcuts'] },
+  { label: '도구', items: ['insert.charmap', 'insert.date', '-',
+    { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
+    'view.marks', 'file.docinfo', '-', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
     'table.rowAbove', 'table.rowBelow', 'table.colLeft', 'table.colRight', 'table.delRow', 'table.delCol', 'table.delTable', '-',

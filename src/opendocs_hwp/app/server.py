@@ -12,7 +12,10 @@ API (JSON):
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
     GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes (also uploaded ones, by their id)
-    POST /api/fs          {"path"?}                   → directory listing (folders, .hwp, .hwpx)
+    POST /api/fs          {"path"?, "exts"?, "dirsOnly"?} → directory listing (folders, .hwp/.hwpx or the extensions given)
+    POST /api/doc/<id>/merge/source {"path"} | {"text"}  → {"fields", "records", "warnings", ...} (메일 머지 data)
+    POST /api/doc/<id>/merge {"model", "source", "mode": "document" | "files", ...}
+                                                      → a new unsaved document, or the files written (app/merge.py)
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -48,6 +51,7 @@ from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
+from . import merge as MG
 from .common import EditError
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
@@ -273,6 +277,132 @@ class Session:
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
 
 
+    # -- 메일 머지 (app/merge.py) --
+
+    def scratch_bytes(self, doc: OpenDocument, model: dict) -> bytes:
+        """The bytes the editor would save for ``model``, made on a scratch copy: the document itself is not touched."""
+        with doc.lock:
+            if doc.distribution is not None:
+                raise ApiError("배포용 문서는 메일 머지의 틀로 쓸 수 없습니다.")
+            if doc.stale:
+                doc.rebaseline()
+            fresh = load(doc.base)
+            adopt_state(fresh, carry_state(doc.adapter))
+            try:
+                fresh.export()
+                fresh.reg.end_replay()
+                fresh.apply(model)
+                return fresh.to_bytes()
+            except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
+                raise ApiError(f"cannot merge: {exc}") from None
+
+    def merge_source(self, body: dict):
+        try:
+            return MG.read_source(path=body.get("path") if isinstance(body.get("path"), str) else None,
+                                  text=body.get("text") if isinstance(body.get("text"), str) else None, load=load)
+        except MG.MergeError as exc:
+            raise ApiError(str(exc)) from None
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - whatever a damaged data file does is "cannot read"
+            raise ApiError(f"cannot read the data: {exc}") from None
+
+    def merge(self, doc: OpenDocument, body: dict) -> dict:
+        model, source = body.get("model"), body.get("source")
+        if not isinstance(model, dict) or not isinstance(source, dict):
+            raise ApiError("model and source are required")
+        mode = body.get("mode", "document")
+        if mode not in ("document", "files"):
+            raise ApiError("mode must be document or files")
+        data = self.merge_source(source)
+        rows = data.records
+        window = body.get("range")
+        if isinstance(window, dict):
+            lo, hi = window.get("from"), window.get("to")
+            if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lo, hi)) or lo < 1 or hi < lo:
+                raise ApiError("bad record range")
+            rows = rows[lo - 1: hi]
+        if not rows:
+            raise ApiError("there are no records to merge")
+        template = self.scratch_bytes(doc, model)
+        names = MG.field_names(load(template).export())
+        if not names:
+            raise ApiError("the document has no merge fields: add them with 도구 > 메일 머지 > 메일 머지 표시 달기")
+        missing: set[str] = set()
+        warnings = list(data.warnings)
+        try:
+            if mode == "document":
+                merged = MG.merge_document(template, load, data.fields, rows, missing)
+                return self._merged_document(doc, merged, len(rows), warnings, missing, names, data.fields)
+            return self._merged_files(doc, template, data, rows, body, warnings, missing, names)
+        except MG.MergeError as exc:
+            raise ApiError(str(exc)) from None
+        except (ApiError, HwpError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - a template or data the merge cannot handle: 400, not 500
+            raise ApiError(f"cannot merge: {type(exc).__name__}: {exc}") from None
+
+    @staticmethod
+    def _merge_warnings(warnings: list[str], missing: set[str], fields: list[str], names: list[str]) -> list[str]:
+        out = list(warnings)
+        for name in sorted(missing):
+            out.append(f"자료에 '{name}' 필드가 없어 빈 값으로 채웠습니다.")
+        unused = [f for f in fields if f not in names]
+        if unused and len(unused) == len(fields):
+            out.append("자료의 어떤 필드도 문서에서 쓰이지 않습니다.")
+        return out
+
+    def _merged_document(self, doc, merged: bytes, count: int, warnings, missing, names, fields) -> dict:
+        errors = [str(i) for i in (validate_hwpx(merged) if merged[:4] == b"PK\x03\x04" else validate_hwp(merged))
+                  if i.severity == "error"]
+        if errors:
+            raise ApiError("the merged document would be invalid: " + "; ".join(errors[:5]))
+        adapter = load(merged)
+        stem = Path(doc.name).stem or "문서"
+        out_format = adapter.format
+        new = self._add(adapter, None, f"{stem} (메일 머지).{out_format}", out_format, merged)
+        notes = self._merge_warnings(warnings, missing, fields, names)
+        new.notice = f"메일 머지 결과 {count}건입니다. 저장하지 않은 새 문서이며, 틀 문서는 바뀌지 않습니다." + (
+            f" (경고 {len(notes)}건: {' '.join(notes[:3])})" if notes else "")
+        return self.payload(new) | {"count": count, "warnings": notes}
+
+    def _merged_files(self, doc, template: bytes, data, rows, body: dict, warnings, missing, names) -> dict:
+        folder = body.get("folder")
+        if not isinstance(folder, str) or not folder or "\x00" in folder:
+            raise ApiError("choose the folder for the files")
+        target = Path(folder).expanduser()
+        if not target.is_dir():
+            raise ApiError(f"no such folder: {target}")
+        if len(rows) > MG.MAX_FILE_RECORDS:
+            raise ApiError(f"too many records ({len(rows)}; at most {MG.MAX_FILE_RECORDS})")
+        name_field = body.get("nameField")
+        if name_field is not None and name_field not in data.fields:
+            raise ApiError(f"the name field {name_field!r} is not in the data")
+        template_format = "hwpx" if template[:4] == b"PK\x03\x04" else "hwp"
+        out_format = body.get("format") or template_format
+        if out_format not in ("hwpx", "hwp"):
+            raise ApiError("format must be hwpx or hwp")
+        used = {c.name.rsplit(".", 1)[0].lower() for c in target.iterdir() if c.suffix.lower() in (".hwp", ".hwpx")}
+        files = []
+        index = data.fields.index(name_field) if name_field is not None else None
+        for n, row in enumerate(rows):
+            out = MG.merge_one(template, load, data.fields, row, missing)
+            if out_format != template_format:
+                try:
+                    out = hwpx_to_hwp(out) if out_format == "hwp" else hwp_to_hwpx(out)
+                except (HwpError, KeyError, TypeError, ValueError) as exc:
+                    raise ApiError(f"cannot convert record {n + 1} to {out_format}: {exc}") from None
+            issues = validate_hwpx(out) if out_format == "hwpx" else validate_hwp(out)
+            errors = [str(i) for i in issues if i.severity == "error"]
+            if errors:
+                raise ApiError(f"record {n + 1} would be invalid: " + "; ".join(errors[:3]))
+            stem = MG.file_name(row[index] if index is not None and index < len(row) else "", n, used)
+            path = target / f"{stem}.{out_format}"
+            _write_atomically(path, out)
+            files.append({"name": path.name, "path": str(path)})
+        return {"count": len(files), "files": files, "folder": str(target.resolve()),
+                "warnings": self._merge_warnings(warnings, missing, data.fields, names)}
+
     @staticmethod
     def _roll_back(doc: OpenDocument, state: dict) -> None:
         """Replace the adapter by one rebuilt from the bytes it held before the failed save, giving its objects the
@@ -341,7 +471,7 @@ def _write_atomically(target: Path, data: bytes) -> None:
         raise
 
 
-def list_dir(path: str | None) -> dict:
+def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx"), dirs_only: bool = False) -> dict:
     folder = Path(path).expanduser() if path else Path.home()
     if folder.is_file():
         folder = folder.parent
@@ -359,7 +489,7 @@ def list_dir(path: str | None) -> dict:
         try:
             if child.is_dir():
                 entries.append({"name": child.name, "dir": True})
-            elif child.suffix.lower() in (".hwp", ".hwpx"):
+            elif not dirs_only and child.suffix.lower() in exts:
                 entries.append({"name": child.name, "dir": False, "size": child.stat().st_size})
         except OSError:
             continue
@@ -509,7 +639,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(session.payload(session.new()))
         elif method == "POST" and parts == ["fs"]:
             body = self._body()
-            self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None))
+            exts = body.get("exts")
+            if exts is not None and not (isinstance(exts, list) and len(exts) <= 12 and all(
+                    isinstance(e, str) and 2 <= len(e) <= 8 and e.startswith(".") for e in exts)):
+                raise ApiError("bad exts")
+            self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None,
+                                tuple(e.lower() for e in exts) if exts else (".hwp", ".hwpx"), body.get("dirsOnly") is True))
         elif method == "GET" and parts == ["recent"]:
             self._json(session.store.recent())
         elif method == "POST" and parts == ["recent", "clear"]:
@@ -528,6 +663,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("model is required")
                 path = body.get("path")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+            elif method == "POST" and rest == ["merge", "source"]:
+                self._json(session.merge_source(self._body()).json())
+            elif method == "POST" and rest == ["merge"]:
+                self._json(session.merge(doc, self._body()))
             elif len(rest) >= 1 and rest[0] == "autosave":
                 self._autosave(session, doc, method, rest[1:])
             elif method == "POST" and rest == ["bin"]:

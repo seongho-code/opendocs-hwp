@@ -22,6 +22,7 @@ import { installMemo } from './memo.js';
 import { installTextObj } from './textobj.js';
 import { installBoilerplate } from './boilerplate.js';
 import { installTrack } from './track.js';
+import { installMerge } from './merge.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
 const KEEP_DRAWN = 40; // drawn pages kept in the DOM; beyond this the ones farther than KEEP_NEAR pages from the window go
@@ -88,6 +89,7 @@ export class Editor {
   // ------------------------------------------------------------ document --
 
   load(model) {
+    this.endMergePreview?.({ restore: false });
     M.stampLines(model);
     this.doc = model;
     this.saved = model;
@@ -107,7 +109,7 @@ export class Editor {
     this.scroller.scrollTop = 0;
   }
 
-  get dirty() { return this.doc !== this.saved; }
+  get dirty() { return this.previewing ? this.previewing.dirty : this.doc !== this.saved; } // 메일 머지 미리 보기 (js/merge.js)
 
   firstPos(list, doc = this.doc) {
     const p = M.paragraphsOf(doc, list)[0];
@@ -123,6 +125,7 @@ export class Editor {
   para(pos, doc = this.doc) { return M.paraAt(doc, pos); }
 
   commit(doc, sel, { merge = null, noTrack = false } = {}) {
+    if (this.previewing) return; // 메일 머지 미리 보기 is read-only
     if (this.recording && !noTrack) ({ doc, sel } = this.recordEdit(doc, sel)); // 변경 내용 기록 (js/track.js)
     this.trackDir = null;
     const now = Date.now();
@@ -140,6 +143,7 @@ export class Editor {
   }
 
   undo() {
+    if (this.previewing) return;
     const step = this.undoStack.pop();
     if (!step) return;
     this.redoStack.push({ doc: this.doc, sel: this.sel });
@@ -151,6 +155,7 @@ export class Editor {
   }
 
   redo() {
+    if (this.previewing) return;
     const step = this.redoStack.pop();
     if (!step) return;
     this.undoStack.push({ doc: this.doc, sel: this.sel });
@@ -1371,5 +1376,6 @@ installBoilerplate(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
+installMerge(Editor);
 installNoteShapes(Editor);
 installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

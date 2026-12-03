@@ -380,6 +380,8 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 .page svg.overlay g.mk.comment rect { stroke: #d97706; } .page svg.overlay g.mk.comment text { fill: #b45309; }
 .page svg.overlay g.mk.link rect { stroke: #7c3aed; } .page svg.overlay g.mk.link text { fill: #6d28d9; }
 .page svg.overlay g.mk.click rect { stroke: #059669; } .page svg.overlay g.mk.click text { fill: #047857; }
+.page svg.overlay g.mk.merge rect { stroke: #0e7490; } .page svg.overlay g.mk.merge text { fill: #0e7490; }
+.page svg.overlay g.mk.revision rect { stroke: #dc2626; stroke-dasharray: 40 30; } .page svg.overlay g.mk.revision text { fill: #b91c1c; }
 
 .page svg.overlay rect.pic-frame.box { stroke-dasharray: 4 3; opacity: 0.6; }
 .page svg.overlay rect.pic-handle.crop { fill: #000; }
@@ -467,3 +469,13 @@ dialog.fmt-dialog .tabinfo { color: var(--muted); font-size: 12px; }
 .form-opt { padding: 3px 8px; cursor: default; white-space: nowrap; }
 .form-opt:hover, .form-opt.on { background: #0a64c8; color: #fff; }
 .form-opt.empty { color: #888; background: none; }
+
+/* 메일 머지 */
+#merge-bar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; background: #e0f2fe; border-bottom: 1px solid #7dd3fc; color: #075985; font-size: 13px; }
+#merge-bar[hidden] { display: none; }
+#merge-bar .mb-title { font-weight: 600; margin-right: 6px; }
+#merge-bar .mb-label { margin-left: 8px; color: #0c4a6e; }
+#merge-bar input.num { width: 64px; }
+#merge-bar button:disabled { opacity: 0.4; }
+.mg-warn { margin: 0; padding-left: 18px; color: #b45309; font-size: 12px; }
+.mg-warn:empty { display: none; }

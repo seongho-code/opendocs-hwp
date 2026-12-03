@@ -17,7 +17,7 @@ from typing import Any, Iterable
 
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from ..hwp5.writer import SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
+from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
@@ -197,6 +197,11 @@ def _head_raw(h: dict, numbering: bool, old: bytes | None = None) -> bytes:
 
 
 FIELD_DIRTY = 1 << 15  # field attribute bit 15: the field's content was modified
+
+
+#: Field control id -> the field type the model (and HWPX) names it by. Other ids stay as they are in the file.
+FIELD_TYPE_OF_ID = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", "%mmg": "MAILMERGE",
+                    **{v: k for k, v in FIELD_IDS.items() if k.startswith("REVISION_")}}
 
 
 def _field_command(data: bytes) -> str:
@@ -806,7 +811,9 @@ class Hwp5Adapter:
             item["kind"] = "fieldBegin"
             cdata = node.child(R.TAG_CTRL_DATA)
             item["name"] = _field_name(cdata.rec.data) if cdata is not None else None
-            item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO"}.get(cid, cid)
+            item["fieldType"] = FIELD_TYPE_OF_ID.get(cid, cid)
+            if item["fieldType"] not in ("CLICK_HERE", "HYPERLINK", "MEMO", "MAILMERGE") and len(data) >= 11:
+                item["command"] = _field_command(data)  # shown, never written back (교정 부호, see app/marks.py)
             if cid == "%%me":
                 item.update(MEMO.export_hwp5(node, _field_command(data)))
                 item["lists"] = self._lists(node)
