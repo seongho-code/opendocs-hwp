@@ -45,6 +45,8 @@ function dash(type, w) {
   }
 }
 
+const HAIRLINE = 57; // 0.2 mm in HWPUNIT
+
 function border(side, x1, y1, x2, y2) {
   if (!side || side.type === 'NONE') return '';
   const w = Math.max((side.width || 0.12) * MM, 20);
@@ -57,7 +59,10 @@ function border(side, x1, y1, x2, y2) {
     return `<line x1="${r1(x1 - dx)}" y1="${r1(y1 - dy)}" x2="${r1(x2 - dx)}" y2="${r1(y2 - dy)}" stroke="${color}" stroke-width="${r1(t)}"/>` +
       `<line x1="${r1(x1 + dx)}" y1="${r1(y1 + dy)}" x2="${r1(x2 + dx)}" y2="${r1(y2 + dy)}" stroke="${color}" stroke-width="${r1(t)}"/>`;
   }
-  return `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${color}" stroke-width="${r1(w)}"${dash(side.type, w)}/>`;
+  // [관찰] 한글 draws a hairline (the usual 0.1 / 0.12 mm cell border) as one solid device pixel at any zoom; a true
+  // 0.12 mm line is 0.45 px at 100% and shows as pale gray (the preview image 한글 stores has black 1 px lines).
+  const hair = w < HAIRLINE && (!side.type || side.type === 'SOLID');
+  return `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${color}" stroke-width="${hair ? 1 : r1(w)}"${hair ? ' vector-effect="non-scaling-stroke"' : dash(side.type, w)}/>`;
 }
 
 // Paint for a fill {color, gradient, image}: returns a fill attribute value

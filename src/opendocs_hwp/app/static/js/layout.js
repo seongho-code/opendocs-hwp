@@ -1060,7 +1060,7 @@ export function placeList(listId, paragraphs, width, env) {
       const m = it.outMargin || [0, 0, 0, 0];
       y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
       const home = [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, b.obj.w, 0, width, 0, width), y - Math.max(it.pos?.vertOffset || 0, 0)];
-      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width), y, home });
+      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width) + marginDx(it), y, home });
       y += (b.obj.fullH ?? b.obj.h) + m[3];
       anchor = null;
     }
@@ -1119,6 +1119,18 @@ function floatXY(it, w, h, paraTop, colX, colW, g) {
   if (ref && pos.vertAlign === 'CENTER') fy = base + (ref - h) / 2 + (pos.vertOffset || 0);
   else if (ref && pos.vertAlign === 'BOTTOM') fy = base + ref - h - (pos.vertOffset || 0);
   return [blockX(it, w, colX, colW, g.body.x, g.body.w, g.width), fy];
+}
+
+// [관찰] 한글 keeps a table's 바깥 여백 on the side it is aligned to: a left aligned table in the column starts
+// 바깥 여백 왼쪽 to the right of the column edge (an outMargin of 283 = 1 mm moves it 3 px in the 724 px preview,
+// seen in two 한글-saved files), a right aligned one ends 바깥 여백 오른쪽 before it. Positions relative to the paper
+// or the page body are exact offsets [추정].
+export function marginDx(it) {
+  const m = it.outMargin;
+  const pos = it.pos || {};
+  if (!m || it.kind !== 'table' || pos.horzRelTo === 'PAPER' || pos.horzRelTo === 'PAGE') return 0;
+  if (pos.horzAlign === 'CENTER') return 0;
+  return pos.horzAlign === 'RIGHT' || pos.horzAlign === 'OUTSIDE' ? -(m[1] || 0) : (m[0] || 0);
 }
 
 // x of a block object from its horizontal position settings.
@@ -1554,7 +1566,7 @@ function layoutCore(doc, env, prev = null) {
     const it = a.item;
     const T = a.obj;
     const m = it.outMargin || [0, 0, 0, 0];
-    const x = blockX(it, T.w, cx, cw, g.body.x, g.body.w, g.width);
+    const x = blockX(it, T.w, cx, cw, g.body.x, g.body.w, g.width) + marginDx(it);
     y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
     const cap = T.cap;
     if (cap && cap.side === 'TOP') {
@@ -2055,7 +2067,10 @@ export function flatten(page, env) {
       pos = `${pos.endsWith('TOP') ? 'TOP' : 'BOTTOM'}_${odd === outside ? 'RIGHT' : 'LEFT'}`;
     }
     const box = pos.startsWith('TOP') ? g.headerBox : g.footerBox;
-    const y = box.y + box.h / 2 + size * 0.35;
+    // [관찰] a page number at the bottom sits on the bottom of the footer area (한글 preview of a file with 쪽 번호
+    // 가운데 아래: the digits' center is 6.8 pt above the footer's lower edge, our old place was 21 pt higher);
+    // the baseline is 0.33 em above the edge. The top positions keep the old, centered place [추정].
+    const y = pos.startsWith('TOP') ? box.y + box.h / 2 + size * 0.35 : box.y + box.h - size * 0.33;
     const anchor = pos.endsWith('LEFT') ? 'start' : pos.endsWith('RIGHT') ? 'end' : 'middle';
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
     out.push({ k: 'text', x, y, text, cs, anchor });

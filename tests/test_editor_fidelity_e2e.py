@@ -1,0 +1,107 @@
+"""Display fidelity against what 한글 draws (round "fidelity2"): table 바깥 여백, hairlines and the page number
+place. The numbers come from the preview images 한글 stores (tests/preview_compare.py).
+
+Skipped when Chrome or Chromium is not installed (see test_editor_e2e.py).
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from cdp import Chrome, CDPError, find_chrome
+from opendocs_hwp import HwpxDocument
+from opendocs_hwp.app.server import EditorServer
+from test_editor_e2e import Page
+
+pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = EditorServer(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    try:
+        c = Chrome(1280, 1000)
+    except CDPError as exc:
+        pytest.skip(f"Chrome did not start: {exc}")
+    yield c
+    c.close()
+
+
+PATCH = """const patch = fn => {
+  const sec = editor.doc.sections[0];
+  sec.paragraphs = sec.paragraphs.map(p => ({...p, items: p.items.map(it => ('t' in it) ? it : fn(it))}));
+  editor.update();
+};"""
+
+
+def table_doc(path):
+    doc = HwpxDocument()
+    doc.add_table(1, 2, data=[["가", "나"]])
+    path.write_bytes(doc.to_bytes())
+    return path
+
+
+def test_left_aligned_table_keeps_its_left_outer_margin(server, chrome, tmp_path):
+    """[관찰] 한글-saved files: a left aligned table in the column starts 바깥 여백 왼쪽 right of the column edge
+    (283 HWPUNIT = 3 px of the 724 px preview; reader_writer_SimpleTable.hwpx, inserting_image_cell.hwp)."""
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js(PATCH + """;(async () => {
+      patch(it => it.kind === 'table' ? {...it, inline: false, outMargin: [283, 283, 283, 283]} : it);
+      const page = editor.layout.pages[0];
+      const t = page.items.find(e => e.k === 'table');
+      return {x: t.x, body: page.g.body.x};
+    })()""")
+    assert abs(got["x"] - (got["body"] + 283)) < 0.5
+
+
+def test_right_aligned_table_ends_before_its_right_outer_margin(server, chrome, tmp_path):
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js(PATCH + """;(async () => {
+      patch(it => it.kind === 'table' ? {...it, inline: false, pos: {...(it.pos || {}), horzAlign: 'RIGHT', horzOffset: 0, horzRelTo: 'COLUMN', vertRelTo: 'PARA'}, outMargin: [100, 700, 283, 283]} : it);
+      const page = editor.layout.pages[0];
+      const t = page.items.find(e => e.k === 'table');
+      return {right: t.x + t.T.w, body: page.g.body.x + page.g.body.w};
+    })()""")
+    assert abs(got["right"] - (got["body"] - 700)) < 0.5
+
+
+def test_page_number_sits_on_the_bottom_of_the_footer_area(server, chrome, tmp_path):
+    """[관찰] preview of reader_writer_PageFunctions.hwpx: 쪽 번호 가운데 아래 has its digits 6.8 pt above the footer
+    area's lower edge (baseline 0.33 em above it); the old place was the middle of the area."""
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js(PATCH + """;(async () => {
+      const L = await import('/js/layout.js');
+      const doc = editor.doc;
+      const sec = doc.sections[0];
+      sec.paragraphs = sec.paragraphs.map((p, k) => k ? p : {...p, items: [...p.items, {kind: 'pageNum', c: 'pn1', cs: 0, pos: 'BOTTOM_CENTER', format: 'DIGIT', sideChar: '-'}]});
+      editor.update();
+      const page = editor.layout.pages[0];
+      const out = L.flatten(page, editor.env);
+      const t = out.find(e => e.k === 'text' && /23|1/.test(e.text));
+      const g = page.g;
+      return {y: t.y, bottom: g.footerBox.y + g.footerBox.h, size: editor.env.cs(t.cs).size, mid: g.footerBox.y + g.footerBox.h / 2};
+    })()""")
+    assert abs(got["y"] - (got["bottom"] - got["size"] * 0.33)) < 0.5
+    assert got["y"] > got["mid"] + got["size"]
+
+
+def test_hairline_borders_are_one_device_pixel(server, chrome, tmp_path):
+    """[관찰] 한글 draws 0.1/0.12 mm borders as one solid pixel (the stored previews have black 1 px lines)."""
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js("""(() => {
+      editor.visible.add(0);
+      editor.paintPages();
+      const html = editor.pageEls[0].innerHTML;
+      return (html.match(/vector-effect="non-scaling-stroke"/g) || []).length;
+    })()""")
+    assert got >= 4  # the sides of the cells
