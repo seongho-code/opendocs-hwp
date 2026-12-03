@@ -19,6 +19,9 @@ API (JSON):
     POST /api/doc/<id>/compare {"model", "path", "author", "newer": "other" | "current"}
                                                       → a new unsaved document with the differences as tracked changes
                                                         (app/compare.py); ``compare`` in the answer lists the formatting changes
+    POST /api/doc/<id>/history/{list,text,open,compare,save,delete,clear}  → 문서 이력 (history.py): the versions kept in the
+                                                        file, a version's text / as a new document / compared with the document,
+                                                        a new version (saves the file), delete one / all
     POST /api/doc/<id>/styles/other {"path"}          → the styles of another file (app/styleio.py)
     POST /api/doc/<id>/styles/import {"path", "ids", "mode", "defs"} → the document's definitions with those styles brought in
     POST /api/doc/<id>/styles/export {"model", "ids", "mode", "path"?, "confirm"?}
@@ -50,7 +53,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .. import history as H
+from .. import privacy as PV
 from ..hwp5.document import HwpFile
+from ..hwp5 import records as R
 from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
@@ -105,6 +111,7 @@ class OpenDocument:
         self.digest: str | None = None  # fingerprint of the model last exported (what the editor holds)
         self.restore_failures = 0  # refused saves whose rollback could not give the editor its keys back
         self.compare: dict | None = None  # a 문서 비교 result: the formatting changes and the summary (see Session.compare)
+        self.privacy = privacy_state(adapter)  # 개인 정보 보안 문서 flag (HWP 5.0 header bit 13) and the %cpr fields: shown, see privacy.py
 
     def rebaseline(self) -> dict:
         """Read the adapter's model again: the baseline the next save compares with."""
@@ -124,7 +131,29 @@ class OpenDocument:
             out["notice"] = self.notice
         if self.compare is not None:
             out["compare"] = self.compare
+        if self.privacy["flag"] or self.privacy["fields"]:
+            out["privacy"] = dict(self.privacy)
         return out
+
+
+def privacy_state(adapter) -> dict:
+    """{"flag": FileHeader bit 13 (HWP 5.0), "fields": how many %cpr fields the body holds} (privacy.py). Reads the records
+    the adapter has already parsed."""
+    try:
+        if adapter.format == "hwp":
+            f = adapter.file
+            fields = sum(1 for name in adapter.streams for r in f.records(name)
+                         if r.tag == R.TAG_CTRL_HEADER and r.data[:4] == PV.CTRL_ID)
+            return {"flag": bool(f.header.flags & PV.FLAG), "fields": fields}
+        pkg = adapter.file.package
+        return {"flag": False, "fields": PV.count_fields_hwpx([pkg.read(n) for n in pkg.section_names()])}
+    except Exception:  # noqa: BLE001 - a display convenience: never a reason not to open
+        return {"flag": False, "fields": 0}
+
+
+def container(adapter):
+    """The compound file or package an adapter keeps its parts in (history.py works on it)."""
+    return H.wrap(adapter.file.cfb if adapter.format == "hwp" else adapter.file.package)
 
 
 def model_digest(model: dict) -> str:
@@ -232,7 +261,11 @@ class Session:
         with doc.lock:
             return doc.info() | {"model": doc.rebaseline()}
 
-    def save(self, doc: OpenDocument, model: dict, path: str | None) -> dict:
+    def save(self, doc: OpenDocument, model: dict, path: str | None, *, version: dict | None = None,
+             privacy: bool | None = None) -> dict:
+        """Save the document. ``version`` = {"author", "desc"}: also keep this state as a new version of the document
+        history (history.py); ``privacy``: write (True) or clear (False) the 개인 정보 보안 문서 bit of an HWP 5.0 file,
+        None keeps what the document has."""
         with doc.lock:
             if path and "\x00" in path:
                 raise ApiError("bad file name")
@@ -248,6 +281,11 @@ class Session:
                 if doc.path is not None and target.resolve() == doc.path:
                     raise ApiError("배포용 문서 원본에는 저장할 수 없습니다. 다른 이름으로 저장하세요.")
                 doc.adapter.file.allow_restricted_save()
+            if privacy and save_format != "hwp":
+                raise ApiError("개인 정보 보안 문서 표시는 HWP 5.0(.hwp) 파일에만 쓸 수 있습니다.")
+            want_private = (doc.privacy["flag"] if privacy is None else privacy) and save_format == "hwp"
+            if version is not None and doc.distribution is not None:
+                raise ApiError("배포용 문서에는 이력을 저장할 수 없습니다.")
             doc.adapter.created = {}
             if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
                 doc.rebaseline()
@@ -257,11 +295,18 @@ class Session:
             try:
                 try:
                     doc.adapter.apply(model)
+                    if doc.adapter.format == "hwp" and privacy is not None:
+                        self._private_flag(doc, want_private)
+                    if version is not None:
+                        H.add_version(container(doc.adapter), H.strip(doc.adapter.to_bytes()),
+                                      author=version["author"], desc=version["desc"])
                     adapter_bytes = doc.adapter.to_bytes()
                     data = adapter_bytes
                     if save_format != doc.adapter.format:
                         data = hwpx_to_hwp(data) if save_format == "hwp" else hwp_to_hwpx(data)
-                except (EditError, HwpError, KeyError, TypeError) as exc:
+                    if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
+                        data = PV.set_flag_bytes(data, want_private)
+                except (EditError, HwpError, H.HistoryError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
                 issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
                 errors = [str(i) for i in issues if i.severity == "error"]
@@ -284,11 +329,24 @@ class Session:
             old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
             doc.distribution = None  # what was written is an ordinary document
+            doc.privacy = privacy_state(doc.adapter)
+            if save_format != "hwp":
+                doc.privacy["flag"] = False
+            elif doc.adapter.format != "hwp":
+                doc.privacy["flag"] = bool(want_private)
             doc.saves += 1
             self.store.clear(old_key)
             self.store.clear(self.autosave_key(doc))
             self._remember(target)
-            return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
+            return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {}) | (
+                {"history": [v.json() for v in H.list_versions(container(doc.adapter))]} if version is not None else {})
+
+    @staticmethod
+    def _private_flag(doc: OpenDocument, on: bool) -> None:
+        """An HWP 5.0 adapter keeps the 개인 정보 보안 문서 bit in its compound file (an HWPX adapter gets it on the converted bytes)."""
+        f = doc.adapter.file
+        if PV.set_hwp_flag(f.cfb, on):
+            f.header = R.FileHeader.parse(f.cfb.read("FileHeader"))
 
 
     def insert_document(self, doc: OpenDocument, req: dict) -> dict:
@@ -405,7 +463,8 @@ class Session:
                 fresh.export()
                 fresh.reg.end_replay()
                 fresh.apply(model)
-                return fresh.to_bytes()
+                data = fresh.to_bytes()
+                return H.strip(data) if H.has_history(container(fresh)) else data  # a result is a document of its own
             except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
                 raise ApiError(f"cannot merge: {exc}") from None
 
@@ -543,8 +602,12 @@ class Session:
         current = self.scratch_bytes(doc, model)
         old, new = (current, raw) if newer == "other" else (raw, current)
         old_name, new_name = (doc.name, target.name) if newer == "other" else (target.name, doc.name)
+        return self._compare_open(old, new, old_name, new_name, body.get("author"))
+
+    def _compare_open(self, old: bytes, new: bytes, old_name: str, new_name: str, author) -> dict:
+        """Compare two documents' bytes and open the result as a new unsaved document (문서 비교 and 문서 이력 > 비교)."""
         try:
-            res = CMP.compare_documents(old, new, load=load, author=body.get("author"))
+            res = CMP.compare_documents(old, new, load=load, author=author)
         except ApiError:
             raise
         except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
@@ -564,6 +627,136 @@ class Session:
                       "저장하지 않은 새 문서이며 두 원본은 바뀌지 않습니다.")
         out.compare = {"old": old_name, "new": new_name, "summary": s, "formats": res["formats"], "warnings": res["warnings"]}
         return self.payload(out)
+
+    # -- 문서 이력 (history.py) --
+
+    @staticmethod
+    def _version_number(value) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 1_000_000:
+            raise ApiError("bad version number")
+        return value
+
+    def history_list(self, doc: OpenDocument) -> dict:
+        with doc.lock:
+            versions = H.list_versions(container(doc.adapter))
+        return {"versions": [v.json() for v in versions], "format": doc.adapter.format, "name": doc.name, "canSave": doc.distribution is None,
+                "hasPath": doc.path is not None,
+                "note": "이 편집기가 저장한 버전은 문서 전체를 담고 있어 보기·열기·비교를 할 수 있습니다. 한글이 저장한 이력 항목은 암호화·차이 정보 형식이 "
+                        "공개되지 않아 번호·날짜·작성자·설명만 보이고 본문은 복원하지 못합니다."}
+
+    def _snapshot(self, doc: OpenDocument, n: int) -> tuple[bytes, H.Version]:
+        n = self._version_number(n)
+        try:
+            return H.read_snapshot(container(doc.adapter), n)
+        except H.HistoryError as exc:
+            if any(v.n == n and v.kind == "hancom" for v in H.list_versions(container(doc.adapter))):
+                raise ApiError("한글이 저장한 이력 항목은 본문을 복원할 수 없습니다(차이 정보 형식이 공개되지 않음).") from None
+            raise ApiError(str(exc)) from None
+
+    def history_text(self, doc: OpenDocument, n) -> dict:
+        with doc.lock:
+            data, version = self._snapshot(doc, n)
+        try:
+            text, count = H.text_of_model(load(data).export())
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a version whose document cannot be read
+            raise ApiError(f"cannot read version {n}: {type(exc).__name__}: {exc}") from None
+        return {"version": version.json(), "text": text, "paragraphs": count}
+
+    def history_open(self, doc: OpenDocument, n) -> dict:
+        """The document of a version as a new unsaved document (the file and the history stay as they are)."""
+        with doc.lock:
+            data, version = self._snapshot(doc, n)
+        try:
+            adapter = load(data)
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(f"cannot read version {n}: {type(exc).__name__}: {exc}") from None
+        stem = (Path(doc.name).stem or "문서").replace("/", "_")
+        out = self._add(adapter, None, f"{stem} (버전 {version.n}).{adapter.format}", adapter.format, data)
+        out.notice = (f"버전 {version.n}({version.date or '날짜 없음'}, {version.author or '작성자 없음'})의 문서입니다. 저장하지 않은 새 문서이며 "
+                      "이력이 든 원래 문서는 바뀌지 않습니다.")
+        return self.payload(out)
+
+    def history_compare(self, doc: OpenDocument, body: dict) -> dict:
+        """A version compared with the document as the editor holds it (the version is the older one by default)."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        newer = body.get("newer", "current")
+        if newer not in ("current", "version"):
+            raise ApiError("newer must be current or version")
+        with doc.lock:
+            snap, version = self._snapshot(doc, body.get("n"))
+        current = self.scratch_bytes(doc, model)
+        label = f"{doc.name} 버전 {version.n}"
+        old, new = (snap, current) if newer == "current" else (current, snap)
+        old_name, new_name = (label, doc.name) if newer == "current" else (doc.name, label)
+        return self._compare_open(old, new, old_name, new_name, body.get("author"))
+
+    def history_save(self, doc: OpenDocument, body: dict) -> dict:
+        """파일 > 문서 이력 > 새 버전 저장: the document is saved as usual and its state kept as a new version."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        desc, author = body.get("description"), body.get("author", "")
+        if not isinstance(desc, str) or not desc.strip():
+            raise ApiError("write a description of the version")
+        if not isinstance(author, str):
+            raise ApiError("bad author")
+        path = body.get("path")
+        return self.save(doc, model, path if isinstance(path, str) and path else None,
+                         version={"author": author.strip() or "사용자", "desc": desc.strip()})
+
+    def history_edit(self, doc: OpenDocument, remove: int | None) -> dict:
+        """Delete version ``remove``, or (None) all of them. The open adapter, the bytes the editor can fall back to and the
+        file on disk are changed alike, so the deletion is not undone by the next save."""
+        if remove is not None:
+            remove = self._version_number(remove)
+
+        def edit(c) -> None:
+            if remove is None:
+                H.clear(c, hancom=True)
+                if c.format == "hwp":
+                    header = R.FileHeader.parse(c.cfb.read("FileHeader"))
+                    header.flags &= ~R.FLAG_HISTORY
+                    c.cfb.write("FileHeader", header.to_bytes())
+            else:
+                H.remove_version(c, remove)
+
+        with doc.lock:
+            if doc.distribution is not None:
+                raise ApiError("배포용 문서의 이력은 지울 수 없습니다.")
+            cont = container(doc.adapter)
+            versions = H.list_versions(cont)
+            if remove is None and not versions:
+                raise ApiError("지울 이력이 없습니다.")
+            try:
+                if remove is not None and not any(v.n == remove and v.kind == "opendocs" for v in versions):
+                    raise H.HistoryError(f"no version {remove}" + (" (한글이 저장한 이력 항목은 하나씩 지울 수 없고, '이력 모두 지우기'로만 지웁니다)"
+                                                                  if any(v.n == remove for v in versions) else ""))
+                edit(cont)
+                if doc.adapter.format == "hwp":
+                    doc.adapter.file.header = R.FileHeader.parse(doc.adapter.file.cfb.read("FileHeader"))
+                if doc.base is not None:
+                    base = H.open_bytes(doc.base)
+                    try:
+                        edit(base)
+                    except H.HistoryError:
+                        pass
+                    doc.base = H.to_bytes(base)
+                if doc.path is not None and doc.path.is_file():
+                    try:
+                        disk = H.open_bytes(doc.path.read_bytes())
+                        edit(disk)
+                        _write_atomically(doc.path, H.to_bytes(disk))
+                    except (H.HistoryError, OSError):
+                        pass  # the file on disk is not (or no longer) the document: nothing to change there
+            except H.HistoryError as exc:
+                raise ApiError(str(exc)) from None
+            return {"versions": [v.json() for v in H.list_versions(container(doc.adapter))]}
 
     @staticmethod
     def _styles_choice(body: dict) -> tuple[list[int], str]:
@@ -922,7 +1115,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body.get("model"), dict):
                     raise ApiError("model is required")
                 path = body.get("path")
-                self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+                privacy = body.get("privacy")
+                if privacy is not None and not isinstance(privacy, bool):
+                    raise ApiError("privacy must be true or false")
+                self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
             elif method == "POST" and rest == ["insert"]:
                 self._json(session.insert_document(doc, self._body()))
             elif method == "POST" and rest == ["distribution"]:
@@ -943,6 +1139,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(session.merge(doc, self._body()))
             elif method == "POST" and rest == ["compare"]:
                 self._json(session.compare(doc, self._body()))
+            elif len(rest) == 2 and rest[0] == "history" and method == "POST":
+                body = self._body()
+                if rest[1] == "list":
+                    self._json(session.history_list(doc))
+                elif rest[1] == "text":
+                    self._json(session.history_text(doc, body.get("n")))
+                elif rest[1] == "open":
+                    self._json(session.history_open(doc, body.get("n")))
+                elif rest[1] == "compare":
+                    self._json(session.history_compare(doc, body))
+                elif rest[1] == "save":
+                    self._json(session.history_save(doc, body))
+                elif rest[1] == "delete":
+                    self._json(session.history_edit(doc, body.get("n") if "n" in body else -1))
+                elif rest[1] == "clear":
+                    self._json(session.history_edit(doc, None))
+                else:
+                    raise ApiError("not found", HTTPStatus.NOT_FOUND)
             elif method == "POST" and rest == ["styles", "other"]:
                 self._json(session.styles_other(doc, self._body()))
             elif method == "POST" and rest == ["styles", "import"]:

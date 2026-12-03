@@ -668,7 +668,7 @@ class Comparer:
         out = []
         for tag, x1, x2, y1, y2 in merged:
             if tag != "equal":
-                tag = "delete" if x1 == x2 else "insert" if y1 == y2 else "replace"
+                tag = "insert" if x1 == x2 else "delete" if y1 == y2 else "replace"
             out.append((tag, i1 + a1 + x1, i1 + a1 + x2, j1 + b1 + y1, j1 + b1 + y2))
         return out
 

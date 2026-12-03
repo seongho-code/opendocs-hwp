@@ -46,6 +46,8 @@ import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
 import { setupCompareUi } from './compare.js';
+import { setupPrivacyUi, privacyNotice } from './privacy.js';
+import { setupHistoryUi } from './history.js';
 import { setupStyleIoUi } from './styleio.js';
 import { setupDocFieldsUi } from './docfields.js';
 import { setupXrefUi } from './xref.js';
@@ -435,12 +437,12 @@ function showBanner(text) {
 }
 
 function show(payload) {
-  state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat };
+  state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null };
   const lock = payload.distribution || null;  // 배포용 문서: read-only, with the restrictions the file declares
   editor.readOnly = !!lock;
   editor.noCopy = !!lock && !lock.copyAllowed;
   editor.noPrint = !!lock && !lock.printAllowed;
-  showBanner(payload.notice || (lock && lock.notice) || '');
+  showBanner(payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy));
   editor.docId = payload.id;
   editor.fileFormat = payload.saveFormat;
   editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
@@ -478,15 +480,21 @@ async function openPath(path) {
 }
 
 let saving = false;
-async function save(path = null) {
+// `opts`: {version: {description, author}} also keeps this state as a version of the 문서 이력, {privacy: true|false} writes or clears
+// the 개인 정보 보안 문서 bit of an .hwp file. Resolves to the server's answer (null when nothing was saved).
+async function save(path = null, opts = {}) {
   if (!state.info) return;
   if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return; }
   if (!path && (!state.info.path || editor.readOnly)) return saveAs();  // a 배포용 문서 is never saved over
-  if (saving) return;
+  if (saving) return null;
   saving = true;
   const doc = editor.doc;
   try {
-    const res = await call('POST', `/api/doc/${state.info.id}/save`, { model: editor.serialize(), path });
+    const body = { model: editor.serialize(), path };
+    if (opts.privacy !== undefined) body.privacy = opts.privacy;
+    const res = opts.version
+      ? await call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
+      : await call('POST', `/api/doc/${state.info.id}/save`, body);
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
     editor.filePath = res.path || '';
     editor.fileName = res.name || '';
@@ -497,9 +505,13 @@ async function save(path = null) {
     editor.markSaved(doc, res.created);
     // styles were deleted: the ids above them moved, so the document is read again
     if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
+    state.info.privacy = res.privacy || null;
+    if (!editor.readOnly && (res.privacy || document.getElementById('doc-banner').textContent.startsWith('개인 정보 보안'))) showBanner(privacyNotice(res.privacy));
     toast(`${res.name}에 저장했습니다.`);
+    return res;
   } catch (err) {
     toast(err.message, 'error');
+    return null;
   } finally {
     saving = false;
     refreshStatus();
@@ -733,6 +745,11 @@ const outlineUi = setupOutlineUi({ editor, $ });
 setupCompareUi({
   editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o), outline: outlineUi,
   confirmOpen: () => !editor.dirty || confirm('비교 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+});
+setupPrivacyUi({ editor, toast, call, getInfo: () => state.info, save: (path, opts) => save(path, opts) });
+setupHistoryUi({
+  editor, toast, call, getInfo: () => state.info, show: payload => show(payload), save: (path, opts) => save(path, opts), outline: outlineUi,
+  confirmOpen: () => !editor.dirty || confirm('새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 setupStyleIoUi({ editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o) });
 setupTocUi({ editor, toast, $ });

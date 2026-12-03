@@ -4,7 +4,7 @@
 // command id or {html} (a widget such as a select: its element ids stay as they were).
 
 export const MENUS = [
-  { label: '파일', items: ['file.new', 'file.open', '-', 'file.save', 'file.saveas', '-', 'file.docinfo', 'page.setup', '-', 'file.print'] },
+  { label: '파일', items: ['file.new', 'file.open', '-', 'file.save', 'file.saveas', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
     'edit.find', 'edit.replace', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
@@ -39,7 +39,7 @@ export const MENUS = [
     'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', 'page.manuscript', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
     'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
     'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
-  { label: '보안', items: ['security.password', 'security.distribution', '-', 'file.recover'] },
+  { label: '보안', items: ['security.password', 'security.distribution', '-', 'security.privacy', 'security.privacy.save', '-', 'file.history', 'file.recover'] },
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
     { label: '변경 내용 표시', items: ['review.view.all', 'review.view.final', 'review.view.original'] },
