@@ -305,6 +305,16 @@ def check_structure(model: Any) -> None:
         text(sec.get("key"), "a section key")
         text(sec.get("tmp"), "a section tmp id")
         visit_list(sec.get("paragraphs"), 0)
+        masters = sec.get("masterPages")
+        if masters is not None:
+            if not isinstance(masters, list):
+                bad("master pages must be a list")
+            for mp in masters:
+                if not isinstance(mp, dict):
+                    bad("a master page must be an object")
+                text(mp.get("key"), "a master page key")
+                text(mp.get("tmp"), "a master page tmp id")
+                visit_list(mp.get("paragraphs"), 0)
 
 
 def check_unique_keys(model: dict) -> None:
