@@ -33,6 +33,7 @@ from ..hwp5 import shape_ext as SX
 from . import picfx as PFX
 from . import shapes3 as S3
 from .. import dropcap as DC
+from . import textwm as TW
 from .common import BORDER_TYPES, EditError
 
 HP = "{%s}" % ns.HP
@@ -285,6 +286,18 @@ def check_style(sh: dict, *, line_changed: bool = True, fill_changed: bool = Tru
     return {"line": line, "fill": fill, "line_changed": line_changed, "fill_changed": fill_changed}
 
 
+def _check_wm(it: dict, spec: dict) -> None:
+    """``wm: true`` marks a text watermark (textwm.py): a floating text box or text art."""
+    wm = it.get("wm")
+    if wm is None:
+        return
+    if wm is not True:
+        raise EditError("wm must be true")
+    if not (spec["text"] or spec["type"] == "textart") or spec["inline"] or spec.get("dropcap"):
+        raise EditError("a text watermark is a floating text box or text art")
+    spec["wm"] = True
+
+
 def check_new_shape(it: dict) -> dict:
     """Validate a new shape item; the normalized spec used by the builders."""
     sh = it.get("shape")
@@ -316,10 +329,16 @@ def check_new_shape(it: dict) -> dict:
         spec["id"] = it["oid"]
     if typ in S3.NEW_TYPES or sh.get("honorMatrix"):
         spec_matrix(sh, spec)
+        if is_turned(it) and spec["orig"][0] and spec["orig"][1]:
+            # the editor's matrix of a turned new shape already holds the turn, which is written from ``angle`` below:
+            # only its scale is kept (else the shape would be turned twice)
+            cw, ch = unturned_size(it)
+            spec["m"] = [cw / spec["orig"][0], 0.0, 0.0, 0.0, ch / spec["orig"][1], 0.0]
     if typ in S3.NEW_TYPES:
         S3.check_extra(typ, sh, spec["orig"][0], spec["orig"][1], spec, it)
         if typ != "container" and any(not lst.get("caption") for lst in it.get("lists") or ()):
             raise EditError("only a text box holds paragraph lists")
+        _check_wm(it, spec)
         return spec
     if sh.get("shadow") is not None:
         spec["shadow"] = S3.check_shadow(sh["shadow"])
@@ -366,6 +385,7 @@ def check_new_shape(it: dict) -> dict:
         if not spec["text"] or spec["inline"]:
             raise EditError("a drop cap is a floating text box")
         spec["dropcap"] = dropcap
+    _check_wm(it, spec)
     return spec
 
 
@@ -501,6 +521,7 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
                       "vertOffset": p["vertOffset"], "horzOffset": p["horzOffset"]})
     el.sub("hp:outMargin", dict(zip(("left", "right", "top", "bottom"), spec["outMargin"])))
     el.sub("hp:shapeComment", children=[DC.comment(spec["dropcap"]) if spec.get("dropcap")
+                                         else TW.COMMENT if spec.get("wm")
                                          else DESCRIPTIONS["textbox" if spec["text"] else typ]])
     return el
 

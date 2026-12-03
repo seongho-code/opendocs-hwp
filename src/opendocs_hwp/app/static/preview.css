@@ -1,0 +1,46 @@
+/* 파일 > 미리 보기 (js/preview.js): a full-window, read-only page view, and the 문서마당 gallery (js/templates.js). */
+#preview { position: fixed; inset: 0; z-index: 900; display: flex; flex-direction: column; background: #5a5d61; outline: none; color: #1b1b1b; }
+#preview .pv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; padding: 6px 14px; background: #2d3033; color: #f2f2f2; font-size: 13px; }
+#preview .pv-group { display: flex; align-items: center; gap: 6px; }
+#preview .pv-end { margin-left: auto; }
+#preview .pv-btn { min-width: 30px; padding: 4px 10px; border: 1px solid #5d6166; border-radius: 4px; background: #3b3f43; color: #f2f2f2; font: inherit; cursor: pointer; }
+#preview .pv-btn:hover:not(:disabled) { background: #4a4f54; }
+#preview .pv-btn:disabled { opacity: 0.4; cursor: default; }
+#preview #pv-print { background: #2f6fd1; border-color: #2f6fd1; }
+#preview .pv-num { width: 56px; padding: 3px 4px; border: 1px solid #5d6166; border-radius: 4px; background: #1f2224; color: #f2f2f2; font: inherit; text-align: right; }
+#preview .pv-count { opacity: 0.8; }
+#preview .pv-check { display: flex; align-items: center; gap: 5px; }
+#preview .pv-check select { padding: 3px 4px; border: 1px solid #5d6166; border-radius: 4px; background: #1f2224; color: #f2f2f2; font: inherit; }
+#preview .pv-check input:disabled + span { opacity: 0.45; }
+#preview .pv-stage { flex: 1; min-height: 0; overflow: auto; }
+#preview .pv-pages { display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: var(--pv-gap, 24px); padding: var(--pv-gap, 24px); box-sizing: border-box; min-height: 100%; }
+#preview .pvm-page, #preview .pvm-two { align-items: center; align-content: center; }
+#preview .pvm-width, #preview .pvm-75, #preview .pvm-100, #preview .pvm-150 { flex-direction: column; align-items: center; flex-wrap: nowrap; }
+#preview .pv-page { position: relative; flex: none; overflow: hidden; background: #fff; box-shadow: 0 1px 8px rgba(0, 0, 0, 0.55); }
+#preview .pv-page svg { display: block; }
+#preview .pv-memo .print-memo { position: absolute; left: 0; top: 0; background: #fff; font-family: "Malgun Gothic", "Noto Sans CJK KR", sans-serif; font-size: 10pt; color: #000; overflow: hidden; }
+#preview .print-memo h2 { font-size: 14pt; margin: 0 0 6mm; }
+#preview .print-memo h3 { font-size: 10.5pt; margin: 0 0 1mm; }
+#preview .print-memo small { font-weight: normal; color: #444; }
+#preview .print-memo p { margin: 0 0 1mm; }
+#preview .memo-entry { margin: 0 0 5mm; }
+#preview .memo-anchor { color: #555; font-size: 9pt; }
+
+/* 문서마당 */
+#tpl-dialog { width: min(980px, 94vw); }
+#tpl-dialog .tpl-body { display: flex; gap: 14px; height: min(560px, 68vh); }
+#tpl-dialog .tpl-cats { flex: none; width: 150px; margin: 0; padding: 0; list-style: none; border-right: 1px solid #d0d4da; overflow: auto; }
+#tpl-dialog .tpl-cats li { padding: 7px 10px; cursor: pointer; border-radius: 4px; }
+#tpl-dialog .tpl-cats li[aria-selected="true"] { background: #dce8fb; font-weight: 600; }
+#tpl-dialog .tpl-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-content: start; overflow: auto; padding: 2px 6px 8px 2px; }
+#tpl-dialog .tpl-card { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 2px solid transparent; border-radius: 6px; background: #f4f6f9; cursor: pointer; text-align: left; font: inherit; }
+#tpl-dialog .tpl-card[aria-selected="true"] { border-color: #2f6fd1; background: #e8f0fd; }
+#tpl-dialog .tpl-thumb { display: flex; align-items: center; justify-content: center; height: 188px; background: #e3e6ea; overflow: hidden; }
+#tpl-dialog .tpl-thumb svg { max-width: 100%; max-height: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+#tpl-dialog .tpl-name { font-weight: 600; font-size: 13px; }
+#tpl-dialog .tpl-desc { font-size: 11px; color: #555; min-height: 2.6em; }
+#tpl-dialog .tpl-empty { grid-column: 1 / -1; padding: 30px; color: #666; text-align: center; }
+#tpl-dialog .tpl-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+#tpl-dialog .tpl-foot .grow { flex: 1; }
+#tpl-dialog .tpl-info { margin-top: 6px; font-size: 12px; color: #444; min-height: 1.4em; }
+@media print { #preview { display: none !important; } }

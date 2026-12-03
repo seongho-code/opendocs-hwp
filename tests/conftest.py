@@ -14,6 +14,7 @@ def _session_cache(tmp_path_factory):
     into the user's real cache, and test runs in parallel (other worktrees) race on that one recent.json."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("OPENDOCS_HWP_CACHE", str(tmp_path_factory.mktemp("cache-session")))
+        mp.setenv("OPENDOCS_HWP_TEMPLATES", str(tmp_path_factory.mktemp("templates-session")))
         yield
 
 
@@ -21,3 +22,9 @@ def _session_cache(tmp_path_factory):
 def _private_cache(_session_cache, tmp_path_factory, monkeypatch):
     """The editor's autosave copies and recent-files list go to a temporary folder, never the user's cache."""
     monkeypatch.setenv("OPENDOCS_HWP_CACHE", str(tmp_path_factory.mktemp("cache")))
+
+
+@pytest.fixture(autouse=True)
+def _private_templates(tmp_path_factory, monkeypatch):
+    """The user's 문서마당 (templates) folder is a temporary one, never ``~/.opendocs-hwp``."""
+    monkeypatch.setenv("OPENDOCS_HWP_TEMPLATES", str(tmp_path_factory.mktemp("templates")))

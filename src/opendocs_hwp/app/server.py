@@ -26,6 +26,12 @@ API (JSON):
     POST /api/doc/<id>/styles/import {"path", "ids", "mode", "defs"} → the document's definitions with those styles brought in
     POST /api/doc/<id>/styles/export {"model", "ids", "mode", "path"?, "confirm"?}
                                                       → the styles written into another file, or a new document that holds them
+    POST /api/new         {"template"?, "user"?, "format"?} → a new unsaved document, from a built-in 문서마당 template (id, hwpx |
+                                                        hwp) or one of the user's own (app/templates.py)
+    GET  /api/templates                               → {"categories", "builtin", "user"}: the 문서마당 gallery
+    POST /api/templates/model {"template"? | "user"?, "format"?} → {"name", "model"} to draw a thumbnail (no document is opened)
+    POST /api/templates/delete {"user"}               → {"deleted"}: remove a template of the user's
+    POST /api/doc/<id>/template {"model", "name", "replace"?} → {"id", "name", "format"}: store the document as a user template
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -69,6 +75,7 @@ from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
 from . import merge as MG
 from . import styleio as SIO
+from . import templates as TPL
 from .common import EditError
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
@@ -251,10 +258,63 @@ class Session:
     def autosave_key(self, doc: OpenDocument) -> str:
         return self.store.key(doc.path, self.sid, doc.id)
 
-    def new(self) -> OpenDocument:
-        data = HwpxDocument().to_bytes()
-        adapter = HwpxAdapter(HwpxFile.open(data))
-        return self._add(adapter, None, "새 문서", "hwpx", data)
+    def new(self, body: dict | None = None) -> OpenDocument:
+        """A new unsaved document: blank, or from a 문서마당 template (``template``: built-in id; ``user``: the user's)."""
+        body = body or {}
+        if body.get("template") is None and body.get("user") is None:
+            data = HwpxDocument().to_bytes()
+            adapter = HwpxAdapter(HwpxFile.open(data))
+            return self._add(adapter, None, "새 문서", "hwpx", data)
+        data, fmt, name = self.template_bytes(body)
+        try:
+            adapter = load(data)
+        except ApiError:
+            raise
+        except Exception as exc:  # a stored template that no longer parses
+            raise ApiError(f"cannot open the template: {exc}") from None
+        doc = self._add(adapter, None, f"{name}.{adapter.format}", adapter.format, data)
+        doc.notice = f"문서마당 '{name}'에서 만든 새 문서입니다. 저장하지 않은 문서이며, 빨간 글자는 누름틀입니다."
+        return doc
+
+    @staticmethod
+    def template_bytes(body: dict) -> tuple[bytes, str, str]:
+        """(bytes, format, name) of the template a request names."""
+        fmt = body.get("format", "hwpx")
+        if fmt not in ("hwpx", "hwp"):
+            raise ApiError("the format is hwpx or hwp")
+        try:
+            if body.get("user") is not None:
+                if body.get("template") is not None:
+                    raise ApiError("name one template")
+                return TPL.user_read(body["user"])
+            tid = body.get("template")
+            if not isinstance(tid, str):
+                raise ApiError("template is required")
+            return TPL.build(tid, fmt), fmt, TPL.BY_ID[tid][2] if tid in TPL.BY_ID else tid
+        except (EditError, HwpError) as exc:
+            raise ApiError(str(exc)) from None
+
+    def save_template(self, doc: OpenDocument, body: dict) -> dict:
+        """파일 > 현재 문서를 문서마당에 저장: the document as the editor would save it, kept in the user's folder."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        name = body.get("name")
+        try:
+            TPL.check_name(name)
+        except EditError as exc:
+            raise ApiError(str(exc)) from None
+        data = self.scratch_bytes(doc, model)
+        fmt = "hwpx" if data[:4] == b"PK\x03\x04" else "hwp"
+        errors = [str(i) for i in (validate_hwpx(data) if fmt == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        if errors:
+            raise ApiError("the template would be invalid: " + "; ".join(errors[:5]))
+        try:
+            return TPL.user_save(name, data, fmt, replace=body.get("replace") is True)
+        except EditError as exc:
+            raise ApiError(str(exc)) from None
+        except OSError as exc:
+            raise ApiError(f"cannot store the template: {exc.strerror or exc}", HTTPStatus.INTERNAL_SERVER_ERROR) from None
 
     @staticmethod
     def payload(doc: OpenDocument) -> dict:
@@ -1089,7 +1149,22 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(f"cannot open {doc.name}: {exc}") from None
             self._json(payload)
         elif method == "POST" and parts == ["new"]:
-            self._json(session.payload(session.new()))
+            self._json(session.payload(session.new(self._body())))
+        elif method == "GET" and parts == ["templates"]:
+            self._json({"categories": TPL.CATEGORIES, "builtin": TPL.listing(), "user": TPL.user_list()})
+        elif method == "POST" and parts == ["templates", "model"]:
+            data, _, name = session.template_bytes(self._body())
+            try:
+                self._json({"name": name, "model": load(data).export()})
+            except ApiError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a stored file that no longer parses
+                raise ApiError(f"cannot read the template: {exc}") from None
+        elif method == "POST" and parts == ["templates", "delete"]:
+            try:
+                self._json({"deleted": TPL.user_delete(self._body().get("user"))})
+            except EditError as exc:
+                raise ApiError(str(exc)) from None
         elif method == "POST" and parts == ["fs"]:
             body = self._body()
             exts = body.get("exts")
@@ -1119,6 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
                 if privacy is not None and not isinstance(privacy, bool):
                     raise ApiError("privacy must be true or false")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
+            elif method == "POST" and rest == ["template"]:
+                self._json(session.save_template(doc, self._body()))
             elif method == "POST" and rest == ["insert"]:
                 self._json(session.insert_document(doc, self._body()))
             elif method == "POST" and rest == ["distribution"]:

@@ -98,6 +98,7 @@ registry.init({
   ask: (...a) => ask(...a), saveFormat: () => state.info?.saveFormat,
   insertFile: () => openDialog('insert'),
   distribution: () => openDistributionDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }),
+  call, info: () => state.info, newFromTemplate: req => newFromTemplate(req),
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
 defineBuiltins(registry, registry.app);
@@ -470,6 +471,12 @@ async function newDoc() {
   try { show(await call('POST', '/api/new', {})); } catch (err) { toast(err.message, 'error'); }
 }
 
+// 파일 > 새 문서 > 문서마당…: a new unsaved document made by the server from a template (js/templates.js)
+async function newFromTemplate(request) {
+  if (!confirmDiscard()) return;
+  try { show(await call('POST', '/api/new', request)); } catch (err) { toast(err.message, 'error'); }
+}
+
 async function openPath(path) {
   try {
     show(await call('POST', '/api/open', { path }));
@@ -677,6 +684,7 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (!mod) return;
+  if (e.altKey && !e.shiftKey && e.code === 'KeyP') { e.preventDefault(); registry.run('file.preview'); return; } // 미리 보기
   if (!e.shiftKey && !e.altKey && ['KeyF', 'KeyH', 'KeyP'].includes(e.code)) {
     e.preventDefault();
     if (e.code === 'KeyP') { if (editor.noPrint) { toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error'); return; } openPrintDialog(editor); }

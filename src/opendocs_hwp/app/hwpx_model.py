@@ -37,6 +37,7 @@ from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
 from .. import dropcap as DC
+from . import textwm as TW
 from .. import ole as OLE
 from . import sections as secs
 from . import masterpage as MP
@@ -745,6 +746,8 @@ class HwpxAdapter:
             dropcap = DC.style_of(el.get("dropcapstyle"), note.text if note is not None else None)
             if dropcap and item["shape"].get("text"):
                 item["dropcap"] = dropcap
+            if note is not None and TW.is_mark(note.text) and (item["shape"].get("text") or item["shape"]["type"] == "textart"):
+                item["wm"] = True
             xf = self._transform(el)
             del xf["m"], xf["orig"]  # a shape carries its matrix in ``shape.m``
             item.update(xf)

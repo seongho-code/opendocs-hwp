@@ -150,7 +150,7 @@ function sheetFor(group, pagesInfo, nup) {
   return first.height >= first.width ? { w: hi, h: lo, cols: c, rows: r } : { w: lo, h: hi, cols: r, rows: c };
 }
 
-function memoSheets(plan, size) {
+export function memoSheets(plan, size) {
   const sheets = [];
   let cur = [];
   let used = 0;
@@ -175,6 +175,20 @@ function memoSheets(plan, size) {
   }).join('');
 }
 
+// The SVG body of page `i` as printed (and as the 미리 보기 shows it): without the page background and the pictures of a
+// 바탕쪽 when `o.watermark` is off, without 머리말/꼬리말 when `o.hideFurniture`. The document and the screen are not
+// changed (a copy of the page is drawn). Gradient ids get `prefix`: the editor's own copies are on the screen at the same time.
+export function pageMarkup(editor, i, o, prefix = 'pr') {
+  let page = editor.layout.pages[i];
+  const hide = { ...(page.hide || {}) };
+  if (o.hideFurniture) { hide.header = true; hide.footer = true; }
+  if (!o.watermark) hide.fill = true;
+  // a copy of the page: the layout's own page keeps its drawing cache
+  if (o.hideFurniture || !o.watermark) page = { ...page, hide, flat: undefined, flatKey: undefined, idx: undefined };
+  const skip = o.watermark ? null : e => e.master && e.k === 'picture';
+  return renderPage(page, editor.env, { binUrl: editor.binUrl, skip }).replace(/\bp(\d+_g\d+)\b/g, `${prefix}$1`);
+}
+
 // Build the print root and its stylesheet for `plan`. {sheets: number of sheet elements, urls}.
 export function buildPrint(editor, plan) {
   const { options: o } = plan;
@@ -190,15 +204,7 @@ export function buildPrint(editor, plan) {
   let urls = [];
   const bodyOf = i => {
     if (cache.has(i)) return cache.get(i);
-    let page = pages[i];
-    const hide = { ...(page.hide || {}) };
-    if (o.hideFurniture) { hide.header = true; hide.footer = true; }
-    if (!o.watermark) hide.fill = true;
-    // a copy of the page: the layout's own page keeps its drawing cache
-    if (o.hideFurniture || !o.watermark) page = { ...page, hide, flat: undefined, flatKey: undefined, idx: undefined };
-    const skip = o.watermark ? null : e => e.master && e.k === 'picture';
-    // gradient ids get their own prefix: the on-screen copies are hidden while printing
-    const body = renderPage(page, env, { binUrl: editor.binUrl, skip }).replace(/\bp(\d+_g\d+)\b/g, 'pr$1');
+    const body = pageMarkup(editor, i, o, 'pr');
     urls = urls.concat(images(body));
     cache.set(i, body);
     return body;
@@ -290,7 +296,7 @@ export async function printDocument(editor, options = {}) {
 
 // ------------------------------------------------------------- dialog --
 
-function stored() {
+export function storedOptions() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(OPTIONS_KEY) || '{}') }; } catch (err) { return { ...DEFAULTS }; }
 }
 
@@ -301,9 +307,9 @@ function remember(o) {
 const checkbox = (id, checked, disabled = false) => h('input', { id, type: 'checkbox', checked: !!checked, disabled });
 
 // 인쇄: what to print and how. `onPrint(options)` runs after the dialog closed (the default prints with the browser).
-export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o) } = {}) {
+export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o), initial = {} } = {}) {
   const facts = printFacts(editor);
-  const cur = stored();
+  const cur = { ...storedOptions(), ...initial };
   const ranges = [['all', `모두 (${facts.pages}쪽)`], ['current', `현재 쪽 (${currentPageIndex(editor) + 1}쪽)`], ['pages', '쪽 지정'],
     ...(facts.selection ? [['selection', '선택한 부분이 있는 쪽']] : [])];
   const note = h('div', { class: 'dlg-note', id: 'print-note' },

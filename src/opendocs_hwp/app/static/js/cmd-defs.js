@@ -10,11 +10,14 @@ import { defineNumberingCommands } from './numdlg.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { openTabDialog } from './tabdlg.js';
 import { openPrintDialog } from './print.js';
+import { openPreview } from './preview.js';
+import { openTemplateGallery, saveAsTemplate } from './templates.js';
 import { copySelection, pasteClipboard } from './contextmenu.js';
 import { gotoPageIndex } from './outline.js';
 import { formatShortcut } from './commands.js';
 import * as M from './model.js';
-import { clearWatermark, hasWatermark, openWatermark } from './borders.js';
+import { clearWatermark } from './borders.js';
+import { openWatermarkDialog, clearTextWatermark, anyWatermark } from './textwm.js';
 import { defineMasterCommands } from './masterpage.js';
 import { defineManuscriptCommands } from './manuscript.js';
 import { defineNoteCommands } from './noteshape.js';
@@ -63,7 +66,14 @@ export function defineBuiltins(registry, app) {
 
   registry.define([
     // ------------------------------------------------------------------ file
-    { id: 'file.new', el: 'btn-new', label: '새 문서', menuLabel: '새 문서', run: () => app.newDoc(), keepFocus: true },
+    { id: 'file.new', el: 'btn-new', label: '새 문서', menuLabel: '빈 문서', tip: '새 문서', run: () => app.newDoc(), keepFocus: true },
+    { id: 'file.templates', label: '문서마당', menuLabel: '문서마당…', noRibbon: true, keepFocus: true,
+      tip: '문서마당: 공문, 보고서, 이력서 같은 틀로 새 문서 만들기', run: () => openTemplateGallery(app) },
+    { id: 'file.templateSave', label: '문서마당에 저장', menuLabel: '현재 문서를 문서마당에 저장…', noRibbon: true, keepFocus: true,
+      tip: '지금 문서를 내 문서마당의 틀로 저장', run: () => saveAsTemplate(app) },
+    { id: 'file.preview', label: '미리 보기', menuLabel: '미리 보기', noRibbon: true, keepFocus: true, shortcut: 'Mod+Alt+P',
+      tip: '인쇄될 모양으로 쪽을 훑어봅니다 (Esc로 닫기)',
+      run: ({ editor }) => (editor.noPrint ? toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error') : openPreview(editor, { toast })) },
     { id: 'file.open', el: 'btn-open', label: '열기', menuLabel: '열기…', shortcut: 'Mod+O', run: () => app.openDialog('open'), keepFocus: true },
     { id: 'file.save', el: 'btn-save', label: '저장', menuLabel: '저장하기', shortcut: 'Mod+S', run: () => app.save(), keepFocus: true },
     { id: 'file.saveas', el: 'btn-saveas', label: '다른 이름으로', menuLabel: '다른 이름으로 저장하기…', tip: '다른 이름으로 저장', shortcut: 'Mod+Shift+S', run: () => app.saveAs(), keepFocus: true },
@@ -184,9 +194,9 @@ export function defineBuiltins(registry, app) {
     { id: 'page.setup', el: 'pg-setup', label: '편집 용지', menuLabel: '편집 용지…', shortcut: 'F7' },
     { id: 'page.border', el: 'pg-border', label: '쪽 테두리', menuLabel: '쪽 테두리/배경…', tip: '쪽 테두리/배경' },
     { id: 'page.watermark', label: '워터마크', menuLabel: '워터마크 넣기…', noRibbon: true, keepFocus: true,
-      tip: '쪽 배경에 워터마크 그림 넣기 (쪽 테두리/배경의 배경 그림 + 워터마크 효과)', run: ({ editor }) => openWatermark(editor, { toast }) },
-    { id: 'page.watermarkDel', label: '워터마크 지우기', menuLabel: '워터마크 지우기', noRibbon: true, tip: '쪽 배경 그림 지우기',
-      run: ({ editor }) => clearWatermark(editor), enabled: ctx => hasWatermark(ctx.editor) },
+      tip: '워터마크 넣기: 그림(쪽 배경 그림 + 워터마크 효과) 또는 글자(바탕쪽의 글상자·글맵시)', run: ({ editor }) => openWatermarkDialog(editor, { toast }) },
+    { id: 'page.watermarkDel', label: '워터마크 지우기', menuLabel: '워터마크 지우기', noRibbon: true, tip: '워터마크 지우기: 쪽 배경 그림과 글자 워터마크',
+      run: ({ editor }) => { clearTextWatermark(editor); clearWatermark(editor); }, enabled: ctx => anyWatermark(ctx.editor) },
     { id: 'page.break', el: 'btn-pagebreak', label: '쪽 나누기', shortcut: 'Mod+Enter', run: ({ editor }) => editor.splitParagraph({ pageBreak: true }) },
     { id: 'page.section', el: 'pg-section', label: '구역 나누기', shortcut: 'Alt+Shift+Enter' },
     { id: 'page.columns', el: 'pg-columns', label: '다단 설정', menuLabel: '다단 설정…', tip: '다단 설정 (단 개수·종류·너비·구분선)' },
