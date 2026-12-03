@@ -682,6 +682,7 @@ window.addEventListener('keydown', e => {
     if (mod && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); toast('열려 있는 대화상자를 닫은 뒤 저장하세요.', 'error'); }
     return;
   }
+  if (e.key === 'F3' && !mod && !e.altKey) { e.preventDefault(); finder.stepKey(e.shiftKey ? -1 : 1); return; } // 다음/이전 찾기
   if (e.key === 'F9' && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('field.refresh'); return; } // 필드 새로 고침
   // 한글 shortcuts: Alt+L 글자 모양, Alt+T 문단 모양, Ctrl+NumPad+/− 수준 증가/감소
   if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyL' || e.code === 'KeyT')) {

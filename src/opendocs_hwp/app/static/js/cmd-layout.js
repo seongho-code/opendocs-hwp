@@ -7,7 +7,7 @@ export const MENUS = [
   { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
     'file.save', 'file.saveas', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
-    'edit.find', 'edit.replace', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
+    'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
     { label: '확대 배율', items: ['view.zoom.50', 'view.zoom.75', 'view.zoom.100', 'view.zoom.125', 'view.zoom.150', 'view.zoom.200', '-',
       'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },
@@ -48,7 +48,7 @@ export const MENUS = [
     'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
-    'view.marks', 'file.docinfo', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.prefs', 'tools.shortcuts'] },
+    'view.marks', 'file.docinfo', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.prefs', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
     'table.rowAbove', 'table.rowBelow', 'table.colLeft', 'table.colRight', 'table.delRow', 'table.delCol', 'table.delTable', '-',

@@ -32,6 +32,7 @@ import { defineStyleIoCommands } from './styleio.js';
 import { defineFieldCommands } from './cmd-fields.js';
 import { defineConvCommands } from './cmd-conv.js';
 import { defineTableStyleCommands } from './table-style.js';
+import { defineBlockToolCommands } from './blocktools.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -49,6 +50,7 @@ export function defineBuiltins(registry, app) {
   defineHistoryCommands(registry, app);
   defineStyleIoCommands(registry, app);
   defineTableStyleCommands(registry, app);
+  defineBlockToolCommands(registry, app); // 문단 정렬, 블록 계산
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;
@@ -97,6 +99,8 @@ export function defineBuiltins(registry, app) {
       run: ({ editor }) => editor.selectAll() },
     { id: 'edit.find', el: 'btn-find', label: '찾기', menuLabel: '찾기…', shortcut: 'Mod+F', run: ({ app: a }) => a.finder.open(), keepFocus: true },
     { id: 'edit.replace', el: 'btn-replace', label: '바꾸기', menuLabel: '찾아 바꾸기…', shortcut: 'Mod+H', run: ({ app: a }) => a.finder.open({ replace: true }), keepFocus: true },
+    { id: 'edit.findnext', label: '다음 찾기', noRibbon: true, menuLabel: '다음 찾기', shortcut: 'F3', tip: '다음 찾기 (찾기 창의 방향을 따릅니다)', icon: '<path d="M10 4v12 M5 11l5 5 5-5"/>', run: ({ app: a }) => a.finder.stepKey(1), keepFocus: true },
+    { id: 'edit.findprev', label: '이전 찾기', noRibbon: true, menuLabel: '이전 찾기', shortcut: 'Shift+F3', tip: '이전 찾기', icon: '<path d="M10 16V4 M5 9l5-5 5 5"/>', run: ({ app: a }) => a.finder.stepKey(-1), keepFocus: true },
     { id: 'edit.goto', el: 'vw-goto', label: '찾아가기', menuLabel: '찾아가기…', tip: '찾아가기: 쪽, 줄, 책갈피', shortcut: 'Alt+G' },
 
     // ------------------------------------------------------------------ view
