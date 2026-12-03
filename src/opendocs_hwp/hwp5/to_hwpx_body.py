@@ -364,6 +364,25 @@ class Section:
         name = self.ctrl_name(node)
         el = Element("hp:fieldBegin", {"id": fid, "type": kind, "name": name, "editable": attr & 1,
                                        "dirty": attr >> 15 & 1, "zorder": -1, "fieldid": inst})
+        if kind == "MEMO":  # [추정] see app/memo.py: author and date as parameters, the paragraphs as a subList
+            def part(key: str) -> str:
+                marker = f"{key}:wstring:"
+                at = command.find(marker)
+                colon = command.find(":", at + len(marker)) if at >= 0 else -1
+                if colon < 0 or not command[at + len(marker): colon].isdigit():
+                    return ""
+                return command[colon + 1: colon + 1 + int(command[at + len(marker): colon])]
+
+            params = Element("hp:parameters", {"cnt": 4, "name": ""})
+            params.sub("hp:integerParam", {"name": "Prop"}, [str(prop)])
+            params.sub("hp:stringParam", {"name": "Command"}, [])
+            params.sub("hp:stringParam", {"name": "Author"}, [part("Author")])
+            params.sub("hp:stringParam", {"name": "CreateDateTime"}, [part("Date")])
+            el.append(params)
+            groups = self.list_groups(node.children)
+            if groups:
+                el.append(self.sub_list(groups[0][0], groups[0][1]))
+            return el
         params = Element("hp:parameters", {"cnt": 2, "name": ""})
         params.sub("hp:integerParam", {"name": "Prop"}, [str(prop)])
         params.sub("hp:stringParam", {"name": "Command"}, [command])

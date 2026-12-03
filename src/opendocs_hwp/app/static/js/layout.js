@@ -13,6 +13,7 @@ import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './tr
 // hidden atoms (`trk`), see atomsOf.
 const HIDDEN_TRACK = { kind: 'trackHidden' };
 import { tabWidth } from './tabs.js';
+import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
@@ -387,6 +388,7 @@ function canBreakBetween(a, b, ps) {
 // object from the line's top, so its bottom is the line's bottom, not the baseline.
 export function objectBase(b) {
   const it = b.item;
+  if (b.obj?.base) return b.obj.base; // 덧말 / 글자 겹치기 (js/textobj-draw.js)
   const m = it?.outMargin || [0, 0, 0, 0];
   const bl = it?.kind === 'equation' ? it.eq?.baseLine : 0;
   if (!bl || !b.obj) return { a: b.h * 0.85, d: b.h * 0.15 };
@@ -832,6 +834,7 @@ function objectLayout(it, env, width) {
   let O;
   if (it.kind === 'table') O = layoutTable(it, env);
   else if (it.kind === 'shape') O = shapeLayout(it, env);
+  else if (hasTextObj(it)) O = (it.kind === 'dutmal' ? dutmalLayout : composeLayout)(it, env, textWidth); // 덧말, 글자 겹치기
   else O = { kind: it.kind, w: it.width || 1, h: it.height || 1, item: it };
   const cap = captionOf(it, env, O.w);
   if (!cap) return O;
@@ -2058,7 +2061,7 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
     out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home });
     for (const t of O.texts) emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
   } else {
-    out.push({ k: O.kind === 'picture' || O.kind === 'ole' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, home });
+    out.push({ k: O.kind === 'picture' || O.kind === 'ole' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, tx: O.tx, home });
   }
 }
 

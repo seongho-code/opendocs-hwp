@@ -39,6 +39,8 @@ from . import tables2 as T2
 from . import shapes3 as S3
 from ..hwp5 import shape_ext as SX
 from . import equations as EQ
+from . import textobj as TX
+from . import memo as MEMO
 from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
@@ -798,7 +800,10 @@ class Hwp5Adapter:
             item["kind"] = "fieldBegin"
             cdata = node.child(R.TAG_CTRL_DATA)
             item["name"] = _field_name(cdata.rec.data) if cdata is not None else None
-            item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK"}.get(cid, cid)
+            item["fieldType"] = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO"}.get(cid, cid)
+            if cid == "%%me":
+                item.update(MEMO.export_hwp5(node, _field_command(data)))
+                item["lists"] = self._lists(node)
             if cid == "%clk" and len(data) >= 11:
                 item.update({"dirty": bool(struct.unpack_from("<I", data, 4)[0] & FIELD_DIRTY),
                              "guide": field_guide(_field_command(data)),
@@ -810,6 +815,12 @@ class Hwp5Adapter:
             self.mark_names[key] = item["name"]
         elif kind == "comment":
             item["lists"] = self._lists(node)
+        elif kind in ("dutmal", "compose"):
+            fields = (TX.parse_dutmal if kind == "dutmal" else TX.parse_compose)(data)
+            if fields is not None:
+                item["inline"] = True
+                item[kind] = fields
+                self.eq_base[key] = TX.snapshot(item)  # (the equation table also holds 덧말 / 글자 겹침 snapshots)
         elif kind == "table":
             item.update(self._table(node))
             self.table_base[key] = table_struct(item)
@@ -1767,6 +1778,8 @@ class Hwp5Adapter:
                 self._changed = True
             if it.get("kind") == "equation" and it["c"] in self.eq_base and self._apply_equation(ctrl, it) and para:
                 self._reset_lines(para)
+            if it.get("kind") in ("dutmal", "compose") and it["c"] in self.eq_base and self._apply_textobj(ctrl, it) and para:
+                self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             if it.get("kind") == "table" and it["c"] in self.tprop_base:
@@ -1963,6 +1976,8 @@ class Hwp5Adapter:
             return self._build_equation(it, level)
         if it.get("kind") == "ole":
             return self._build_chart(it, level)
+        if it.get("kind") in ("dutmal", "compose"):
+            return self._build_textobj(it, level)
         if it.get("kind") in FURNITURE_KINDS:
             return build_hwp5(self, it, level)
         if it.get("kind") in secs.SECTION_KINDS:
@@ -2072,6 +2087,43 @@ class Hwp5Adapter:
         if (width, height) != struct.unpack_from("<II", ctrl.rec.data, 16):
             ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
         self.eq_base[it["c"]] = EQ.snapshot({**it, "eq": eq})
+        self._changed = True
+        return True
+
+    def _build_textobj(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new 덧말 or 글자 겹치기: a CTRL_HEADER only (spec tables 150, 151)."""
+        kind = it["kind"]
+        fields = TX.check_new(it)
+        if kind == "compose":
+            self._check_compose_shapes(fields)
+        cid = _cid("tdut" if kind == "dutmal" else "tcps")
+        data = (TX.dutmal_data if kind == "dutmal" else TX.compose_data)(fields)
+        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, data))
+        raw = _ctrl_chars(23, cid)
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.eq_base[key] = TX.snapshot({**it, kind: fields})
+        return raw, ctrl
+
+    def _check_compose_shapes(self, c: dict) -> None:
+        count = len(DocInfo(self.file.docinfo).by_tag.get(R.TAG_CHAR_SHAPE, []))
+        for v in c["prs"]:
+            if v != TX.NONE_ID and v >= count:
+                raise EditError(f"unknown character shape {v!r}")
+
+    def _apply_textobj(self, ctrl: Node, it: dict) -> bool:
+        """A known 덧말 / 글자 겹치기: rewritten only when the editor changed a field."""
+        want = b"tudt" if it["kind"] == "dutmal" else b"spct"
+        if not isinstance(ctrl, Node) or ctrl.rec.tag != R.TAG_CTRL_HEADER or ctrl.rec.data[:4] != want:
+            raise EditError(f"{it['c']} is not a {it['kind']}")
+        fields = TX.changes(self.eq_base[it["c"]], it)
+        if fields is None:
+            return False
+        if it["kind"] == "compose":
+            self._check_compose_shapes(fields)
+        ctrl.rec.data = (TX.dutmal_data if it["kind"] == "dutmal" else TX.compose_data)(fields, ctrl.rec.data)
+        self.eq_base[it["c"]] = TX.snapshot({**it, it["kind"]: fields})
         self._changed = True
         return True
 

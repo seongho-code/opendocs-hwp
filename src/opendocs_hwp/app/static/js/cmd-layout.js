@@ -16,6 +16,8 @@ export const MENUS = [
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect'] },
     '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', '-',
+    { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', '-', 'memo.prev', 'memo.next', 'view.memos'] },
+    'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',
     'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh'] },
   { label: '서식', items: [
     'format.char', 'format.para', 'format.tabs', 'format.style', '-',
@@ -37,7 +39,7 @@ export const MENUS = [
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
     { label: '변경 내용 표시', items: ['review.view.all', 'review.view.final', 'review.view.original'] },
-    'review.author', '-', 'insert.comment'] },
+    'review.author', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-', 'view.marks', 'file.docinfo', '-', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
@@ -71,7 +73,7 @@ export const RIBBON_TABS = [
     { label: '그리기', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect', { html: CONN_TYPE }] },
     { label: '넣기', items: ['insert.link', 'insert.bookmark', 'insert.click', 'insert.comment'] },
-    { label: '문자', items: ['insert.charmap', 'insert.date'] },
+    { label: '문자', items: ['insert.charmap', 'insert.date', 'insert.dutmal', 'insert.compose', 'insert.boilerplate.add', 'insert.boilerplate'] },
     { label: '주석', items: ['insert.footnote', 'insert.endnote', 'page.noteShape'] },
     { label: '차례', items: ['insert.toc', 'insert.tocrefresh'] },
   ] },
@@ -95,6 +97,7 @@ export const RIBBON_TABS = [
   { id: 'review', label: '검토', groups: [
     { label: '변경 내용 기록', items: ['review.record', { html: TRACK_VIEW }, 'review.author'] },
     { label: '변경 내용', items: ['review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll'] },
+    { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', 'memo.prev', 'memo.next', 'view.memos'] },
   ] },
   { id: 'view', label: '보기', groups: [
     { label: '확대/축소', items: ['view.zoom.100', 'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },

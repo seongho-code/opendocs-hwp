@@ -776,6 +776,9 @@ class SectionWriter:
         params = {p.get("name"): p for p in c.iter() if p.tag in (HP + "stringParam", HP + "integerParam")}
         prop = _int(params["Prop"].text) if "Prop" in params else (9 if kind == "CLICK_HERE" else 0)
         command = (params["Command"].text or "") if "Command" in params else ""
+        if kind == "MEMO":  # [추정] see app/memo.py
+            command = self.memo_command((params["Author"].text or "") if "Author" in params else "",
+                                        (params["CreateDateTime"].text or "") if "CreateDateTime" in params else "")
         if not command and kind == "CLICK_HERE":
             guide = (params["Direction"].text or "") if "Direction" in params else ""
             help_ = (params["HelpState"].text or "") if "HelpState" in params else ""
@@ -788,7 +791,22 @@ class SectionWriter:
         records = [_rec(R.TAG_CTRL_HEADER, 0, data)]
         if c.get("name"):
             records.append(_rec(R.TAG_CTRL_DATA, 1, self.param_set(c.get("name", ""))))
+        if kind == "MEMO":  # the memo's paragraphs follow as a list, as in a hidden comment
+            sub = c.find(HP + "subList")
+            paragraphs = sub.findall(HP + "p") if sub is not None else []
+            if paragraphs:
+                head = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub)) + b"\x00" * 8
+                records += [_rec(R.TAG_LIST_HEADER, 1, head)] + self.shifted(self.paragraph_list(paragraphs, 0), 1)
         para.control(3, cid, records)
+
+    @staticmethod
+    def memo_command(author: str, date: str) -> str:
+        """Command string of a memo field (app/memo.py)."""
+        def n(t: str) -> int:
+            return len(t.encode("utf-16-le")) // 2
+
+        body = f"Author:wstring:{n(author)}:{author} Date:wstring:{n(date)}:{date} "
+        return f"Memo:set:{n(body)}:{body} "
 
     def field_end(self, para: _Para, c: ET.Element) -> None:
         """필드 끝: an inline control whose info is the control id with its last byte replaced by the field's

@@ -17,6 +17,9 @@ import { installNoteShapes } from './noteshape.js';
 import { installEquations } from './equation.js';
 import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
+import { installMemo } from './memo.js';
+import { installTextObj } from './textobj.js';
+import { installBoilerplate } from './boilerplate.js';
 import { installTrack } from './track.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
@@ -1360,6 +1363,9 @@ installFurniture(Editor);
 installEquations(Editor);
 installCharts(Editor);
 installMarks(Editor);
+installMemo(Editor);
+installTextObj(Editor);
+installBoilerplate(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
