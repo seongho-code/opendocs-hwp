@@ -581,7 +581,8 @@ def _hwp5_state(ad) -> dict:
 
 #: HWP 5.0 control id -> field type of the computed fields (the ids of hwp5/writer.py FIELD_IDS).
 HWP5_GENERIC = {"%smr": "SUMMERY", "%usr": "USER_INFO", "%dte": "DATE", "%ddt": "DOC_DATE", "%pat": "PATH",
-                "%fmu": "FORMULA", "%xrf": "CROSSREF"}
+                "%fmu": "FORMULA", "%xrf": "CROSSREF",
+                "%cpr": "PRIVATE_INFO_SECURITY"}  # 개인 정보 보호 필드 [스펙 표 128]; the HWPX type name follows the FIELD_* naming [추정]
 
 
 def hwp5_index_keys(data: bytes) -> tuple[str, str]:

@@ -63,6 +63,11 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
             extra.append(ExtraPart(master.attrs["id"], f"Contents/{master.attrs['id'].replace('masterpage', 'masterPage')}.xml",
                                    "application/xml", to_xml_bytes(master), spine=True))
     binaries = _binaries(hwp, head, warnings)
+    from .. import history as H
+
+    if any(H.HWP_NAME.match(n) for n in hwp.cfb.streams()):  # the versions this editor kept (history.py); 한글's DocHistory is dropped
+        for n, blob in H.blobs(H.wrap(hwp.cfb)):
+            extra.append(ExtraPart(f"odhist{n}", f"{H.HWP_DIR}/Version{n}.bin", "application/octet-stream", blob, listed=False))
     parts = PackageParts(header_xml=to_xml_bytes(header_el), section_xmls=sections, binaries=binaries,
                          extra_parts=extra, preview_lines=_preview(hwp), metadata=_metadata(hwp))
     return build_package(parts)

@@ -82,6 +82,7 @@ FIELD_IDS = {
     "REVISION_HYPERLINK": "%%*h", "REVISION_LINEATTACH": "%%*A", "REVISION_LINELINK": "%%*i",
     "REVISION_LINETRANSFER": "%%*t", "REVISION_RIGHTMOVE": "%%*r", "REVISION_LEFTMOVE": "%%*l",
     "REVISION_TRANSFER": "%%*n", "REVISION_SIMPLEINSERT": "%%*e", "REVISION_SPLIT": "%spl", "REVISION_CHANGE": "%%mr", "REVISION_SIGN": "%sig",
+    "PRIVATE_INFO_SECURITY": "%cpr",  # FIELD_PRIVATE_INFO_SECURITY [스펙 표 128]; the OWPML type name is a guess from the naming [추정]
 }
 FIELD_DIRTY = 1 << 15
 FORM_TAGS = frozenset(FO.ID_OF_KIND)
@@ -1581,6 +1582,15 @@ class SectionWriter:
 # ---------------------------------------------------------------------------
 
 
+def _carry_history(pkg: HwpxPackage, cfb: CompoundFile) -> None:
+    """The versions this editor kept in the package (history.py) go into the compound file; 한글's own history parts
+    cannot be written as DocHistory streams (their layout is not public) and are dropped."""
+    from .. import history as H
+
+    if any(H.HWPX_NAME.match(n) for n in pkg.names()):
+        H.copy_versions(H.wrap(pkg), H.wrap(cfb))
+
+
 def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = True,
                 track_changes: str = "keep") -> bytes:
     """Translate an HWPX package (ours, or one with the same elements) to HWP 5.0 bytes.
@@ -1628,4 +1638,5 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     preview = "Preview/PrvText.txt"
     if preview in pkg:
         cfb.write("PrvText", pkg.read(preview).decode("utf-8", "replace").encode("utf-16-le"))
+    _carry_history(pkg, cfb)
     return cfb.to_bytes()
