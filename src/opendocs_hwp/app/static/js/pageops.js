@@ -179,6 +179,14 @@ export async function copyBlock(editor, block) {
   const all = M.paragraphsOf(editor.doc, block.list);
   const next = [...all.slice(0, block.to + 1), ...copy, ...all.slice(block.to + 1)];
   const doc = M.withList(editor.doc, block.list, next);
+  if (editor.checkModel) { // the server makes new controls under stricter rules than it reads them: ask before changing anything
+    try {
+      await editor.checkModel(editor.withTrack(M.serialize(doc, editor.keyOfTmp, editor.dirtyFields)));
+    } catch (err) {
+      return `이 쪽은 복제할 수 없습니다. (${String(err.message).replace(/^cannot save: /, '')})`;
+    }
+  }
+  if (editor.doc !== block.doc) return '복제하는 동안 문서가 바뀌었습니다. 다시 해 보세요.';
   const at = block.to + 1;
   const pos = { list: block.list, para: at, off: M.canonical(next[at], 0) };
   editor.commit(doc, { anchor: pos, focus: pos });

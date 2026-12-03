@@ -742,6 +742,7 @@ async function uploadImage(blob) {
   return data;
 }
 editor.uploadImage = uploadImage; // (쪽 테두리/배경의 배경 그림, 워터마크)
+editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 const numberingUi = setupNumberingUi({ editor, upload: uploadImage, toast });

@@ -37,6 +37,7 @@ API (JSON):
     POST /api/templates/model {"template"? | "user"?, "format"?} → {"name", "model"} to draw a thumbnail (no document is opened)
     POST /api/templates/delete {"user"}               → {"deleted"}: remove a template of the user's
     POST /api/doc/<id>/template {"model", "name", "replace"?} → {"id", "name", "format"}: store the document as a user template
+    POST /api/doc/<id>/check    {"model"} → {"ok": true}: whether the model could be saved (a scratch copy, nothing changes; 400 with the reason otherwise)
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -581,7 +582,7 @@ class Session:
 
     # -- 메일 머지 (app/merge.py) --
 
-    def scratch_bytes(self, doc: OpenDocument, model: dict) -> bytes:
+    def scratch_bytes(self, doc: OpenDocument, model: dict, what: str = "merge") -> bytes:
         """The bytes the editor would save for ``model``, made on a scratch copy: the document itself is not touched."""
         with doc.lock:
             if doc.distribution is not None:
@@ -597,7 +598,7 @@ class Session:
                 data = fresh.to_bytes()
                 return H.strip(data) if H.has_history(container(fresh)) else data  # a result is a document of its own
             except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
-                raise ApiError(f"cannot merge: {exc}") from None
+                raise ApiError(f"cannot {what}: {exc}") from None
 
     def merge_source(self, body: dict):
         try:
@@ -1302,6 +1303,12 @@ class Handler(BaseHTTPRequestHandler):
                 if privacy is not None and not isinstance(privacy, bool):
                     raise ApiError("privacy must be true or false")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
+            elif method == "POST" and rest == ["check"]:
+                model = self._body().get("model")
+                if not isinstance(model, dict):
+                    raise ApiError("model is required")
+                session.scratch_bytes(doc, model, "save")
+                self._json({"ok": True})
             elif method == "POST" and rest == ["template"]:
                 self._json(session.save_template(doc, self._body()))
             elif method == "POST" and rest == ["insert"]:
