@@ -229,7 +229,7 @@ def test_cli_convert_hwp_to_hwpx(tmp_path, capsys):
     out = tmp_path / "a.hwpx"
     assert main(["convert", str(src), str(out)]) == 0
     assert validate_hwpx(out.read_bytes()) == []
-    assert main(["convert", str(src), str(tmp_path / "a.txt")]) == 1
+    assert main(["convert", str(src), str(tmp_path / "a.pdf")]) == 1
 
 
 def test_unsupported_content_raises_instead_of_dropping(tmp_path):

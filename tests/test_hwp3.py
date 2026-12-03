@@ -235,7 +235,7 @@ def test_cli_converts_by_signature_not_by_extension(tmp_path, capsys):
     assert main(["convert", str(src), str(out)]) == 0
     assert validate_hwpx(out.read_bytes()) == []
     assert HwpxFile.open(out.read_bytes()).text == "옛 문서"
-    assert main(["convert", str(src), str(tmp_path / "bad.txt")]) == 1
+    assert main(["convert", str(src), str(tmp_path / "bad.pdf")]) == 1
     assert main(["text", str(src)]) == 0
     assert "옛 문서" in capsys.readouterr().out
 
