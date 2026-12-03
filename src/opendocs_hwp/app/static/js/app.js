@@ -48,6 +48,7 @@ import { setupConvUi } from './editconv.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
+import { setupDrawlibUi } from './drawlib.js';
 import { setupCompareUi } from './compare.js';
 import { setupPrivacyUi, privacyNotice } from './privacy.js';
 import { setupHistoryUi } from './history.js';
@@ -745,6 +746,7 @@ setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), i
 const numberingUi = setupNumberingUi({ editor, upload: uploadImage, toast });
 setupObjectUi(editor, { toast });
 setupDraw3Ui(editor, { toast });
+setupDrawlibUi({ editor, toast });
 setupEquationUi(editor);
 setupChartUi(editor);
 setupMarksUi({ editor, toast, $ });

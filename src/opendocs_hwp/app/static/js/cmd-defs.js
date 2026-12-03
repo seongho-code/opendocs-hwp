@@ -25,6 +25,7 @@ import { defineManuscriptCommands } from './manuscript.js';
 import { defineNoteCommands } from './noteshape.js';
 import { defineMemoCommands } from './cmd-memo.js';
 import { defineMergeCommands } from './merge.js';
+import { defineDrawlibCommands } from './drawlib.js';
 import { defineCompareCommands } from './compare.js';
 import { definePrivacyCommands } from './privacy.js';
 import { defineHistoryCommands } from './history.js';
@@ -44,6 +45,7 @@ export function defineBuiltins(registry, app) {
   defineManuscriptCommands(registry, app);
   defineNoteCommands(registry, app);
   defineMergeCommands(registry, app);
+  defineDrawlibCommands(registry, app);
   defineCompareCommands(registry, app);
   definePrivacyCommands(registry, app);
   defineHistoryCommands(registry, app);
