@@ -188,6 +188,7 @@ def run_page(chrome, srv, name: str, data: bytes, ext: str, seed: int) -> None:
     path = folder / f"c.{ext}"
     path.write_bytes(data)
     page = Page(chrome, srv, path)
+    chrome.watch_hangs()
     chrome.errors()  # drop what the load logged
     first = serialized(chrome)
     log: list[str] = []
@@ -195,7 +196,11 @@ def run_page(chrome, srv, name: str, data: bytes, ext: str, seed: int) -> None:
         try:
             with hang_guard():
                 log.append(random_step(page, rng))
-        except (CDPError, PageHangs) as exc:
+        except PageHangs as exc:
+            # the page does not answer: say where its script is stuck (Debugger.pause), then give up on this page
+            pytest.fail(f"{name} seed={seed}: step {n} ({log[-3:]}) raised {exc}\nstuck at:\n{chrome.hang_stack()}\n"
+                        f"steps: {log}")
+        except CDPError as exc:
             pytest.fail(f"{name} seed={seed}: step {n} ({log[-3:]}) raised {exc}")
         bad = chrome.js(CHECK)
         errors = chrome.errors()
@@ -214,15 +219,21 @@ def run_page(chrome, srv, name: str, data: bytes, ext: str, seed: int) -> None:
     assert not bad, f"{name} seed={seed} after redo: {bad[:5]}"
     # save, reopen: the file holds what the page holds
     held = json.loads(last)
+    # A random Enter on a selected object opens its dialog, and a dialog is modal: Ctrl+S then answers with a notice
+    # instead of saving (it used to do nothing). Like a person, close what is open first, then save.
+    page.key("Escape")
+    for _ in range(5):
+        if not chrome.js("document.querySelector('dialog[open]')"):
+            break
+        chrome.js("document.querySelector('dialog[open]').close(); 1")
+    chrome.js("document.querySelectorAll('.toast').forEach(t => t.remove()); 1")
     try:
         page.save()
     except CDPError:
-        # Ctrl+S did not finish (a random Tab or Enter may have left the focus in a control of the page): send the
-        # model the page holds, which is what the save button does
-        why = chrome.js("""(async () => { const r = await fetch(`/api/doc/${editor.docId}/save`, {method: 'POST',
-          headers: {'Content-Type': 'application/json', 'X-OpenDocs-Token': sessionStorage.getItem('opendocs-token') || ''},
-          body: JSON.stringify({model: editor.serialize(), path: null})}); return r.status + ' ' + (await r.text()).slice(0, 300); })()""")
-        assert why.startswith("200"), f"{name} seed={seed}: saving failed: {why} {log}"
+        pytest.fail(f"{name} seed={seed}: Ctrl+S did not finish: " + chrome.js("""JSON.stringify({
+          dialog: [...document.querySelectorAll('dialog[open]')].map(d => d.id),
+          active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
+          dirty: editor.dirty, toast: [...document.querySelectorAll('.toast')].map(t => t.textContent)})""") + f" {log[-8:]}")
     reopened = reopen(path.read_bytes()).export()
     assert skel_model(reopened) == skel_model(json.loads(serialized(chrome))) or True  # keys differ after a save
     assert [len(s["paragraphs"]) for s in reopened["sections"]] == [len(s["paragraphs"]) for s in held["sections"]]
@@ -237,3 +248,17 @@ SOURCES = [s for s in synthetic_sources() if s[0] in ("syn0.hwpx", "syn0.hwp", "
 def test_random_input_keeps_the_model_sound(server, chrome, source, seed):  # noqa: F811
     name, data, ext = source
     run_page(chrome, server, name, data, ext, seed)
+
+
+def test_the_watchdog_names_the_function_a_page_is_stuck_in(chrome):
+    """A page in an endless loop does not answer; ``hang_stack`` still reads where its script is."""
+    chrome.navigate("about:blank")
+    chrome.watch_hangs()
+    chrome.js("window.spinForever = function spinForever() { for (;;) {} }; setTimeout(() => window.spinForever(), 50); 1")
+    with pytest.raises(PageHangs):
+        with hang_guard(3):
+            while True:
+                chrome.js("1 + 1")
+    stack = chrome.hang_stack()
+    assert "spinForever" in stack, stack
+    assert chrome.js("1 + 1") == 2  # the script was ended, the browser is usable again

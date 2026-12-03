@@ -157,13 +157,48 @@ class Chrome:
                 if "error" in msg:
                     raise CDPError(f"{method}: {msg['error']}")
                 return msg.get("result", {})
-            self.events.append(msg)
+            if not str(msg.get("method", "")).startswith("Debugger."):  # (every parsed script reports itself)
+                self.events.append(msg)
             if msg.get("method") == "Page.javascriptDialogOpening":
                 # e.g. "leave with unsaved changes?" when a test navigates away: accept it,
                 # or the pending call would wait for an answer forever
                 self.counter += 1
                 self.ws.send(json.dumps({"id": self.counter, "method": "Page.handleJavaScriptDialog",
                                          "params": {"accept": True}}))
+
+    def watch_hangs(self) -> None:
+        """Turn the debugger on, so that :meth:`hang_stack` can interrupt a page that is stuck in a loop."""
+        self.call("Debugger.enable")
+
+    def hang_stack(self, wait: float = 10.0) -> str:
+        """The JavaScript stack of a page that stopped answering (an endless loop), one frame per line.
+
+        Pauses the page with ``Debugger.pause`` (the debugger interrupts running script; other commands would queue
+        behind it) and reads the call frames of the pause event, then ends the script. The debugger has to be on
+        before the page hangs (:meth:`watch_hangs`): a page that is stuck cannot start it."""
+        self.ws.sock.settimeout(2)
+        try:
+            self.counter += 1
+            self.ws.send(json.dumps({"id": self.counter, "method": "Debugger.pause"}))
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                try:
+                    msg = json.loads(self.ws.recv())
+                except (socket.timeout, TimeoutError):
+                    continue
+                if msg.get("method") == "Debugger.paused":
+                    frames = msg["params"]["callFrames"]
+                    for method in ("Debugger.resume", "Debugger.disable", "Runtime.terminateExecution"):
+                        self.counter += 1  # end the stuck script so the browser can be used again
+                        self.ws.send(json.dumps({"id": self.counter, "method": method}))
+                    return "\n".join(
+                        f"  {f['functionName'] or '(anonymous)'}  {f['url'].rsplit('/', 1)[-1]}:"
+                        f"{f['location']['lineNumber'] + 1}:{f['location']['columnNumber'] + 1}" for f in frames[:25])
+            return "(the page did not pause)"
+        except (CDPError, OSError) as exc:
+            return f"(no stack: {exc})"
+        finally:
+            self.ws.sock.settimeout(30)
 
     def errors(self) -> list[str]:
         out = []

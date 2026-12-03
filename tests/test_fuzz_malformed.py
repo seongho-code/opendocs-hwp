@@ -18,7 +18,7 @@ import zlib
 
 import pytest
 
-from fuzz_lib import Client, all_sources, fresh_dir, seeds, skel_model, synthetic_sources
+from fuzz_lib import Client, Refused, all_sources, fresh_dir, seeds, skel_model, synthetic_sources
 from fuzz_mutate import mutate
 from fuzz_ops import random_ops
 from opendocs_hwp.app.server import EditorServer, load
@@ -53,6 +53,7 @@ def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int) 
     base_b = c.wire()
     uploads = [up.data for up in c.doc.adapter.uploads.items.values()]
     for n in range(cases):
+        c = fresh()  # every case starts from the document as opened
         base = rng.choice([base_a, base_b])
         model, note = mutate(base, rng)
         before = c.path.read_bytes()
@@ -60,7 +61,6 @@ def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int) 
         tag = f"{name} seed={seed} case {n} [{note}]"
         if status == 500:
             problems.append(f"{tag}: 500 {body.get('error') if isinstance(body, dict) else body!r}")
-            c = fresh()
             continue
         if status not in (200, 400):
             problems.append(f"{tag}: status {status}")
@@ -73,18 +73,29 @@ def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int) 
                 problems.append(f"{tag}: temporary files left: {stray}")
             if not isinstance(body, dict) or not body.get("error"):
                 problems.append(f"{tag}: 400 without a message")
-            # the session still serves its document (a refused save may have been applied in part, see the notes in
-            # docs/editor-notes.md, so what it holds is not compared with the original)
+            # the session still serves its document, and a refused save left no trace in it: the original model
+            # saves, leaves the file as it was, and an edit after it saves too
             status, now, _ = request(srv, "GET", f"/api/doc/{c.doc.id}")
             if status != 200:
                 problems.append(f"{tag}: after the refusal the document cannot be read back: {status}")
-            c = fresh()
+            if c.doc.restore_failures:
+                problems.append(f"{tag}: the adapter could not be restored after the refusal")
+            try:
+                twin = fresh()  # the same document never refused anything
+                twin.save()
+                c.save()
+                if c.path.read_bytes() != twin.path.read_bytes():
+                    problems.append(f"{tag}: the unchanged model saved after a refusal differs from a document that "
+                                    "was never refused")
+                random_ops(c, rng, 2)
+                c.save()
+            except Refused as exc:
+                problems.append(f"{tag}: saving after a refusal: {exc}")
         else:  # accepted: the saved file has to open again
             try:
                 load(c.path.read_bytes()).export()
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"{tag}: saved but cannot be reopened: {type(exc).__name__}: {exc}")
-            c = fresh()
     return problems
 
 

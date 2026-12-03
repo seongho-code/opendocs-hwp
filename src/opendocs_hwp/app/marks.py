@@ -4,8 +4,11 @@ New controls follow the new-control protocol of app/common.py (``tmp`` + ``kind`
 
 ``fieldBegin``  ``{fieldType: "HYPERLINK", target, name?}`` or
                 ``{fieldType: "CLICK_HERE", guide, memo?, name?, dirty?}``. Always sent together with
-``fieldEnd``    ``{begin: <tmp of its fieldBegin>}`` later in the same paragraph (hyperlinks and
-                click-here fields hold their text between the two, as in files 한글 writes).
+``fieldEnd``    ``{begin: <tmp of its fieldBegin, or the key of an existing one>}`` later in the same paragraph
+                (hyperlinks and click-here fields hold their text between the two, as in files 한글 writes). A
+                click-here field may end in a later paragraph of the same list (한글 keeps one field when Enter is
+                pressed in it; files with such fields exist), a hyperlink may not: the editor closes it at the
+                paragraph break and opens a new one in the next paragraph, as 한글 does.
 ``bookmark``    ``{name}`` (a point bookmark; block bookmarks are not made).
 ``comment``     ``{lists: [{tmp, paragraphs}]}`` (숨은 설명).
 
@@ -193,9 +196,11 @@ def check_model(model: dict, names: dict[str, str]) -> None:
     fresh: list[tuple[str, str]] = []
 
     def visit(paragraphs: list[dict], in_comment: bool) -> None:
-        for p in paragraphs:
-            begun: dict[str, int] = {}
-            ended: dict[str, int] = {}
+        # the field begins of this list (new ones by tmp, existing ones by key): ref -> (field type, paragraph index)
+        begun: dict[str, tuple[str | None, int]] = {}
+        fresh_begins: set[str] = set()
+        ended: dict[str, int] = {}
+        for pi, p in enumerate(paragraphs):
             for it in p["items"]:
                 if "t" in it:
                     continue
@@ -205,19 +210,28 @@ def check_model(model: dict, names: dict[str, str]) -> None:
                     counts[it["name"]] = counts.get(it["name"], 0) + 1
                     if is_new or it["name"] != names.get(it["c"]):
                         fresh.append((it.get("c") or "new", it["name"]))
-                if is_new and kind == "fieldBegin":
-                    begun[str(it.get("tmp"))] = begun.get(str(it.get("tmp")), 0) + 1
+                if kind == "fieldBegin":
+                    ref = str(it.get("tmp")) if is_new else str(it["c"])
+                    if ref in begun:
+                        raise EditError("a field begin is used twice")
+                    begun[ref] = (it.get("fieldType"), pi)
+                    if is_new:
+                        fresh_begins.add(ref)
                 elif is_new and kind == "fieldEnd":
                     ref = str(it.get("begin"))
                     if ref not in begun:
+                        raise EditError("a field end must come after its field begin in the same list")
+                    ftype, at = begun[ref]
+                    if at != pi and ftype != "CLICK_HERE":
                         raise EditError("a field end must come after its field begin in the same paragraph")
                     ended[ref] = ended.get(ref, 0) + 1
                 elif is_new and kind == "comment" and in_comment:
                     raise EditError("a hidden comment cannot be placed in a hidden comment")
                 for lst in it.get("lists", ()):
                     visit(lst["paragraphs"], in_comment or kind == "comment")
-            if any(n != 1 for n in begun.values()) or set(begun) != set(ended) or any(n != 1 for n in ended.values()):
-                raise EditError("every new field needs exactly one field end")
+        if (any(n != 1 for n in ended.values()) or fresh_begins - set(ended)
+                or any(ref not in begun for ref in ended)):
+            raise EditError("every new field needs exactly one field end")
 
     for sec in model["sections"]:
         visit(sec["paragraphs"], False)
@@ -303,6 +317,19 @@ def _set_param(field: ET.Element, name: str, text: str, string: bool = True) -> 
     p.text = text
 
 
+def _hwpx_begin_of(ad, key: str) -> tuple[str, str] | None:
+    """(field id, fieldid) of an existing field begin of the file, by the key the editor holds."""
+    try:
+        el = ad.reg.get(key)
+    except EditError:
+        return None
+    field = el if isinstance(el, ET.Element) and el.tag == HP + "fieldBegin" else (
+        el.find(HP + "fieldBegin") if isinstance(el, ET.Element) else None)
+    if field is None:
+        return None
+    return field.get("id", ""), field.get("fieldid", "")
+
+
 def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     ftype = it["fieldType"]
     click = ftype == "CLICK_HERE"
@@ -356,7 +383,7 @@ def build_hwpx(ad, it: dict) -> ET.Element:
         ctrl.append(hwpx_field(ad, it, fid))
         refs[str(it["tmp"])] = (fid, FIELD_IDS_HWPX[it["fieldType"]])
     else:
-        ref = refs.get(str(it["begin"]))
+        ref = refs.get(str(it["begin"])) or _hwpx_begin_of(ad, str(it["begin"]))
         if ref is None:
             raise EditError("a field end must come after its field begin")
         ET.SubElement(ctrl, HP + "fieldEnd", {"beginIDRef": str(ref[0]), "fieldid": ref[1]})
@@ -481,6 +508,18 @@ def _set_hwp5_name(node, name: str) -> None:
         cdata.rec.data = SectionWriter.param_set(name)
 
 
+def _hwp5_begin_of(ad, key: str) -> tuple[bytes, int, int] | None:
+    """(ctrl id, property byte, attributes) of an existing field begin of the file, by its key."""
+    try:
+        node = ad.reg.get(key)
+    except EditError:
+        return None
+    data = node.rec.data if hasattr(node, "rec") and node.rec.tag == R.TAG_CTRL_HEADER else b""
+    if len(data) < 9 or data[3:4] != b"%":
+        return None
+    return data[:4], data[8], struct.unpack_from("<I", data, 4)[0]
+
+
 def build_hwp5(ad, it: dict, level: int):
     """(the control's WCHARs, its record tree at ``level`` or None) of a new field begin/end, bookmark or
     hidden comment."""
@@ -515,7 +554,7 @@ def build_hwp5(ad, it: dict, level: int):
         state["begin"][str(it["tmp"])] = (cid, prop, attr)
         raw = _ctrl_chars(3, cid)
     else:  # fieldEnd: an inline control (no CTRL_HEADER)
-        ref = state["begin"].get(str(it["begin"]))
+        ref = state["begin"].get(str(it["begin"])) or _hwp5_begin_of(ad, str(it["begin"]))
         if ref is None:
             raise EditError("a field end must come after its field begin")
         cid, prop, attr = ref

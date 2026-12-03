@@ -131,3 +131,23 @@ def test_section_without_definition_first_is_refused():
 def test_null_byte_paths_are_refused(server):
     status, _ = raw_request(server, "POST", "/api/open", json.dumps({"path": "a\x00.hwpx"}).encode())
     assert status == 400
+
+
+@pytest.mark.parametrize("ext", ["hwp", "hwpx"])
+def test_a_new_note_with_a_bad_number_format_is_refused_not_a_500(ext):
+    from fuzz_lib import Refused
+
+    doc = HwpxDocument()
+    doc.add_paragraph("text")
+    c = Client(doc.to_hwp_bytes() if ext == "hwp" else doc.to_bytes(), ext, fresh_dir(), "n")
+    auto = {"tmp": "a1", "cs": 0, "kind": "autoNum", "numType": "FOOTNOTE", "number": 1, "format": -1, "prefix": "",
+            "suffix": ")", "sup": False}
+    body = {"tmp": "p1", "ps": 0, "st": 0, "pageBreak": False, "columnBreak": False, "ecs": 0,
+            "items": [auto, {"t": " x", "cs": 0}]}
+    note = {"tmp": "n1", "cs": 0, "kind": "footnote", "number": 1,
+            "lists": [{"tmp": "l1", "vAlign": "TOP", "paragraphs": [body]}]}
+    c.model["sections"][0]["paragraphs"][0]["items"].append(note)
+    with pytest.raises(Refused, match="format"):  # used to raise ValueError (a 500) in the HWP 5.0 writer
+        c.save()
+    c.model["sections"][0]["paragraphs"][0]["items"].pop()
+    c.save()  # and the document is as it was

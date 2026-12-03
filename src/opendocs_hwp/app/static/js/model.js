@@ -131,14 +131,42 @@ export function shapeAt(p, off) {
   return before ?? after ?? p.ecs ?? 0;
 }
 
-export function splitPara(p, off) {
+// Hyperlinks cut by a paragraph split. A link does not run over a paragraph break (한글 splits it in two): it is
+// closed at the end of the first paragraph and a copy of it opens the second. The split moves out of a link when it
+// is at the very start or end of one (nothing of the link is cut then). `open` lists the links that are cut,
+// innermost first. A click-here field is not touched: it may continue in the next paragraph (see app/marks.py).
+export function linkSplit(p, off) {
+  const links = fieldSpans(p).filter(s => s.begin.fieldType === 'HYPERLINK');
+  let o = off;
+  for (let pass = 0; pass <= links.length; pass++) {
+    const hit = links.find(s => o === s.to || o === s.from);
+    if (!hit) break;
+    o = o === hit.to ? hit.to + 1 : hit.from - 1;
+  }
+  return { off: o, open: links.filter(s => s.from < o && o < s.to).map(s => ({ ...s, end: p.items[s.ei] })) };
+}
+
+// Split `p` at `off` into [first, second]. Also says how many items were added at the end of the first paragraph
+// (the ends of the cut links) and at the start of the second (their new beginnings), for callers that insert text.
+export function splitParaAt(p, off) {
+  const { off: o, open } = linkSplit(p, off);
   const len = paraLen(p);
-  const head = sliceItems(p.items, 0, off);
-  const tail = sliceItems(p.items, off, len);
-  const endShape = off > 0 ? shapeAt(p, off) : (tail.find(isText)?.cs ?? p.ecs);
+  let head = sliceItems(p.items, 0, o);
+  let tail = sliceItems(p.items, o, len);
+  const endShape = o > 0 ? shapeAt(p, o) : (tail.find(isText)?.cs ?? p.ecs);
+  const reopened = new Map(open.map(s => [s, newTmp()]));
+  const closers = open.map(s => { const t = newTmp(); return { tmp: t, c: `~${t}`, cs: s.end.cs, kind: 'fieldEnd', begin: s.begin.tmp ?? s.begin.c }; });
+  const openers = [...open].reverse().map(s => { const t = reopened.get(s); return { ...s.begin, tmp: t, c: `~${t}` }; });
+  const ends = new Map(open.map(s => { const t = newTmp(); return [s.end, { tmp: t, c: `~${t}`, cs: s.end.cs, kind: 'fieldEnd', begin: reopened.get(s) }]; }));
+  head = mergeItems([...head, ...closers]);
+  tail = mergeItems([...openers, ...tail.map(it => ends.get(it) ?? it)]);
   const first = { ...p, items: head, ecs: endShape };
   const second = { ps: p.ps, st: p.st, pageBreak: false, columnBreak: false, ecs: p.ecs, items: tail, tmp: newTmp() };
-  return [first, second];
+  return { parts: [first, second], closers: closers.length, openers: openers.length };
+}
+
+export function splitPara(p, off) {
+  return splitParaAt(p, off).parts;
 }
 
 export function joinParas(a, b) {
@@ -341,9 +369,10 @@ export function insertChunks(doc, pos, chunks, shapes = null) {
     const n = chunks[0].reduce((s, it) => s + itemLen(it), 0);
     return { doc: withPara(doc, pos.list, pos.para, np), pos: { ...pos, off: pos.off + n } };
   }
-  const [head, tail] = splitPara(p, pos.off);
+  const { parts: [head, tail], closers, openers } = splitParaAt(p, pos.off);
   const firstShape = [...chunks[0]].reverse().find(isText)?.cs;
-  const out = [{ ...replaceInPara(head, paraLen(head), paraLen(head), chunks[0]), ...(firstShape !== undefined ? { ecs: firstShape } : {}) }];
+  const at = paraLen(head) - closers; // the first line goes inside the links that were cut, before their ends
+  const out = [{ ...replaceInPara(head, at, at, chunks[0]), ...(firstShape !== undefined ? { ecs: firstShape } : {}) }];
   for (let i = 1; i < chunks.length - 1; i++) {
     const shape = shapes?.[i] || { ps: p.ps, st: p.st };
     const cs = chunks[i].find(isText)?.cs ?? p.ecs;
@@ -352,10 +381,10 @@ export function insertChunks(doc, pos, chunks, shapes = null) {
   }
   const lastChunk = chunks[chunks.length - 1];
   const lastShape = shapes?.[chunks.length - 1];
-  const lastPara = { ...replaceInPara(tail, 0, 0, lastChunk), ...(lastShape ? { ps: lastShape.ps, st: lastShape.st } : {}) };
+  const lastPara = { ...replaceInPara(tail, openers, openers, lastChunk), ...(lastShape ? { ps: lastShape.ps, st: lastShape.st } : {}) };
   out.push(lastPara);
   const next = [...paras.slice(0, pos.para), ...out, ...paras.slice(pos.para + 1)];
-  const off = lastChunk.reduce((s, it) => s + itemLen(it), 0);
+  const off = openers + lastChunk.reduce((s, it) => s + itemLen(it), 0);
   return { doc: withList(doc, pos.list, next), pos: { list: pos.list, para: pos.para + chunks.length - 1, off } };
 }
 
@@ -390,6 +419,7 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     if (dirtyFields && it.kind === 'fieldBegin' && it.dirty === false && dirtyFields.has(it.c)) it = { ...it, dirty: true };
     let out = it;
     if (it.from && keyOfTmp.has(it.from)) out = { ...it, from: keyOfTmp.get(it.from) };
+    if (it.kind === 'fieldEnd' && it.begin && keyOfTmp.has(it.begin)) out = { ...out, begin: keyOfTmp.get(it.begin) };
     if (it.tmp) {
       out = { ...out };
       const key = keyOfTmp.get(it.tmp);

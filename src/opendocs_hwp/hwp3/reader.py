@@ -232,12 +232,18 @@ def is_hwp3(data: bytes) -> bool:
     return data[:24] == SIGNATURE[:24]  # "HWP Document File V3.00 "
 
 
+MAX_BODY = 512 * 1024 * 1024  # bytes a gzip body may inflate to
+
+
 def _decompress(blob: bytes) -> bytes:
     """[스펙] 1: the part after the front matter is one gzip stream."""
     for wbits in (31, -15, 15):
         try:
             d = zlib.decompressobj(wbits)
-            return d.decompress(blob) + d.flush()
+            out = d.decompress(blob, MAX_BODY)
+            if d.unconsumed_tail or (len(out) >= MAX_BODY and not d.eof):
+                raise Hwp3Error(f"the document body inflates to more than {MAX_BODY >> 20} MB; refused (decompression bomb)")
+            return out + d.flush()
         except zlib.error:
             continue
     raise Hwp3Error("cannot decompress the document body (gzip)")

@@ -486,6 +486,7 @@ class HwpxAdapter:
     # -- export --
 
     def export(self) -> dict:
+        self.reg.begin_export()
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
@@ -509,6 +510,7 @@ class HwpxAdapter:
             root = section.root
             paragraphs = [self._paragraph(p) for p in root.findall(HP + "p")]
             model["sections"].append(secs.keyed(self, key, self._section(root, paragraphs)))
+        self.reg.end_export()
         return model
 
     @staticmethod

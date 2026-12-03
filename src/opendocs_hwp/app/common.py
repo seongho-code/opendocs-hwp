@@ -64,7 +64,6 @@ consecutive ids after the document's own; saving adds them in order.
 from __future__ import annotations
 
 import copy
-import itertools
 from typing import Any
 
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -106,21 +105,64 @@ class EditError(ValueError):
 
 
 class Registry:
-    """Stable keys for the objects behind the model (kept for the whole session)."""
+    """Stable keys for the objects behind the model (kept for the whole session).
+
+    ``log`` lists the keys handed out during the last export, one entry per call in call order. A document rebuilt
+    from the same bytes (after a refused save, see ``Session.save``) exports in the same order, so ``replay`` of
+    that list gives its objects the keys the editor already holds."""
 
     def __init__(self, prefix: str) -> None:
         self._prefix = prefix
-        self._counter = itertools.count(1)
+        self._next = 1
         self._by_id: dict[int, str] = {}
         self.objects: dict[str, Any] = {}
+        self.log: list[str] = []
+        self._log: list[str] | None = None  # the log of an export in progress
+        self._replay: list[str] | None = None
+        self._pos = 0
+        self.diverged = False  # a replayed export asked for keys in another order than the one recorded
+
+    def _assign(self, obj: Any, k: str) -> str:
+        self._by_id[id(obj)] = k
+        self.objects[k] = obj  # keeps the object alive, so ids are never reused
+        return k
 
     def key(self, obj: Any) -> str:
         k = self._by_id.get(id(obj))
+        if self._replay is not None:
+            want = self._replay[self._pos] if self._pos < len(self._replay) else None
+            self._pos += 1
+            if k is None and want is not None and want not in self.objects:
+                k = self._assign(obj, want)
+            elif k != want:
+                self.diverged = True
         if k is None:
-            k = f"{self._prefix}{next(self._counter)}"
-            self._by_id[id(obj)] = k
-            self.objects[k] = obj  # keeps the object alive, so ids are never reused
+            k = self._assign(obj, f"{self._prefix}{self._next}")
+            self._next += 1
+        if self._log is not None:
+            self._log.append(k)
         return k
+
+    def begin_export(self) -> None:
+        self._log = []
+
+    def end_export(self) -> None:
+        self.log, self._log = self._log or [], None
+
+    def replay(self, log: list[str], next_number: int) -> None:
+        """Hand out the keys of ``log`` (in that order) to the next export; new keys continue from ``next_number``."""
+        self._replay, self._pos, self.diverged = list(log), 0, False
+        self._next = max(self._next, next_number)
+
+    def end_replay(self) -> bool:
+        """Stop replaying; True when the replayed export asked for exactly the recorded keys."""
+        ok = not self.diverged and self._replay is not None and self._pos == len(self._replay)
+        self._replay = None
+        return ok
+
+    @property
+    def next_number(self) -> int:
+        return self._next
 
     def peek(self, obj: Any) -> str | None:
         """The key of ``obj`` if it has one (no key is made)."""

@@ -429,7 +429,7 @@ class DocInfoWriter:
         check = bullet.get("checkedChar", "")[:1]
         image = bullet.find(HC + "img") if bullet.get("useImage") == "1" else None
         index = 0
-        if image is not None:  # 그림 글머리표: BinItem number (1-based, the order of BIN_DATA)
+        if image is not None:  # 그림 글머리표: the storage id of the BIN_DATA record (this writer numbers them 1, 2 ... in record order)
             ids = {bid: k + 1 for k, (bid, _) in enumerate(self.bin_items)}
             ref = image.get("binaryItemIDRef")
             if ref not in ids:
@@ -1513,6 +1513,7 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     binaries = [m for m in pkg.manifest() if m.href.startswith("BinData/") and m.href in pkg]
     bin_items = [(m.id, m.href.rsplit(".", 1)[-1].lower()) for m in binaries]
     info = DocInfoWriter(head, len(sections), bin_items, track_changes)
+    # a picture refers to the storage id of its BIN_DATA record; the records written above get 1, 2 ... in this order
     writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
 
     flags = (R.FLAG_COMPRESSED if compress else 0) | (R.FLAG_TRACK_CHANGES if info.changes else 0)
