@@ -114,57 +114,63 @@ def _escape_attr(value: str) -> str:
     return value.replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
 
 
-class _Writer:
-    def __init__(self, part: XmlPart) -> None:
-        self.part = part
-        self.out: list[str] = []
-        self._q: dict[str, str] = {}
+def serialize(part: XmlPart) -> bytes:
+    # (written with local names and one closure: a section is hundreds of thousands of elements)
+    out: list[str] = []
+    append = out.append
+    root = part.root
+    nested = part.nested_namespaces
+    qcache: dict[str, str] = {}
+    comment, pi = ET.Comment, ET.ProcessingInstruction
+    text_special = _TEXT_SPECIAL.search
+    attr_special = _ATTR_SPECIAL.search
 
-    def qname(self, name: str) -> str:
-        hit = self._q.get(name)
+    def qname(name: str) -> str:
+        hit = qcache.get(name)
         if hit is None:
-            hit = self._q[name] = self._qname(name)
+            if name.startswith("{"):
+                uri, local = name[1:].split("}", 1)
+                if uri == "http://www.w3.org/XML/1998/namespace":
+                    hit = "xml:" + local
+                else:
+                    prefix = part.prefix_for(uri)
+                    hit = f"{prefix}:{local}" if prefix else local
+            else:
+                hit = name
+            qcache[name] = hit
         return hit
 
-    def _qname(self, name: str) -> str:
-        if name.startswith("{"):
-            uri, local = name[1:].split("}", 1)
-            if uri == "http://www.w3.org/XML/1998/namespace":
-                return "xml:" + local
-            prefix = self.part.prefix_for(uri)
-            return f"{prefix}:{local}" if prefix else local
-        return name
-
-    def element(self, el: ET.Element) -> None:
+    def element(el: ET.Element) -> None:
         tag = el.tag
-        if tag is ET.Comment:
-            self.out.append(f"<!--{el.text or ''}-->")
-        elif tag is ET.ProcessingInstruction:
-            self.out.append(f"<?{el.text or ''}?>")
+        if tag is comment:
+            append(f"<!--{el.text or ''}-->")
+        elif tag is pi:
+            append(f"<?{el.text or ''}?>")
         else:
-            name = self.qname(tag)
-            self.out.append("<" + name)
-            if el is self.part.root:
-                self.out.append("\x00NS\x00")  # filled in once all prefixes are known
-            elif el in self.part.nested_namespaces:
-                self.out.append(_declarations(self.part.nested_namespaces[el]))
+            name = qcache.get(tag) or qname(tag)
+            append("<" + name)
+            if el is root:
+                append("\x00NS\x00")  # filled in once all prefixes are known
+            elif nested and el in nested:
+                append(_declarations(nested[el]))
             for key, value in el.attrib.items():
-                self.out.append(f' {self.qname(key)}="{_escape_attr(value)}"')
-            if el.text or len(el):
-                self.out.append(">")
-                if el.text:
-                    self.out.append(_escape_text(el.text))
+                if attr_special(value):
+                    value = _escape_attr(value)
+                append(f' {qcache.get(key) or qname(key)}="{value}"')
+            text = el.text
+            if text or len(el):
+                append(">")
+                if text:
+                    append(_escape_text(text) if text_special(text) else text)
                 for child in el:
-                    self.element(child)
-                self.out.append(f"</{name}>")
+                    element(child)
+                append(f"</{name}>")
             else:
-                self.out.append("/>")
-        if el.tail and el is not self.part.root:
-            self.out.append(_escape_text(el.tail))
+                append("/>")
+        tail = el.tail
+        if tail and el is not root:
+            append(_escape_text(tail) if text_special(tail) else tail)
 
-
-def serialize(part: XmlPart) -> bytes:
-    writer = _Writer(part)
-    writer.element(part.root)
-    body = "".join(writer.out).replace("\x00NS\x00", _declarations(part.namespaces), 1)
+    element(root)
+    body = "".join(out).replace("\x00NS\x00", _declarations(part.namespaces), 1)
     return part.declaration + body.encode("utf-8")
