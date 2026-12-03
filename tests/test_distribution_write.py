@@ -220,6 +220,25 @@ def test_session_save_distribution_keeps_the_document_editable(server, tmp_path,
         server.session.save_distribution(again, server.session.payload(again)["model"], str(tmp_path / "again.hwp"))
 
 
+def test_an_uncompressed_document_is_written_as_a_compressed_distribution_document():
+    """[관찰] 한글's viewer shows an empty document for an uncompressed 배포용 문서; the sample 한글 saved is compressed."""
+    base = editor_doc().to_hwp_bytes(compress=False)
+    assert not R.FileHeader.parse(CompoundFile.open(base).read("FileHeader")).compressed
+    data = HwpFile.open(base).to_distribution_bytes(no_copy=True)
+    cfb = CompoundFile.open(data)
+    header = R.FileHeader.parse(cfb.read("FileHeader"))
+    assert header.compressed and header.flags & R.FLAG_DISTRIBUTION
+    for name in ("DocInfo", "BodyText/Section0"):
+        R.decompress(cfb.read(name))  # raw deflate
+    assert R.parse_records(view_plain_inflated(data))[0].tag == R.TAG_PARA_HEADER
+    back = HwpFile.open(data)
+    assert back.text == HwpFile.open(base).text and back.distribution.restricts_copy and errors(data) == []
+
+
+def view_plain_inflated(data: bytes) -> bytes:
+    return R.decompress(view_plain(data))
+
+
 # -- samples -----------------------------------------------------------------------------------------------------------
 
 
@@ -234,3 +253,15 @@ def test_samples_roundtrip(name):
     back = HwpFile.open(data)
     assert back.text == plain.text and back.distribution.restriction_bits == 0x8003
     assert [len(s.paragraphs) for s in back.sections] == [len(s.paragraphs) for s in plain.sections]
+
+
+@pytest.mark.skipif(not SAMPLES, reason="OPENDOCS_HWP_SAMPLES is not set")
+def test_an_uncompressed_sample_with_scripts_is_compressed_everywhere():
+    src = Path(SAMPLES, "hwplib", "basic_그림.hwp").read_bytes()  # flags 0, has Scripts/* and a picture
+    assert not HwpFile.open(src).header.compressed
+    data = HwpFile.open(src).to_distribution_bytes()
+    cfb = CompoundFile.open(data)
+    assert R.FileHeader.parse(cfb.read("FileHeader")).compressed
+    for name in ("DocInfo", "BodyText/Section0", "Scripts/DefaultJScript", "Scripts/JScriptVersion"):
+        R.decompress(cfb.read(name))
+    assert HwpFile.open(data).text == HwpFile.open(src).text and errors(data) == []

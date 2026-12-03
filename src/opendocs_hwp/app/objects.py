@@ -445,6 +445,9 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     ow, oh = spec.get("orig") or (w, h)
     m = spec.get("m") or [1, 0, 0, 0, 1, 0]
     typ = spec["type"]
+    if typ in ("line", "connectLine"):
+        # [관찰] 한글 does not draw a HWPX line whose sz, orgSz or curSz has a width or height of 0: at least 1
+        w, h, ow, oh = max(w, 1), max(h, 1), max(ow, 1), max(oh, 1)
     oid = spec.get("id") or ctx.new_id()
     pos = spec.get("pos") or {}
     attrs = {"id": oid, "zOrder": ctx.new_z(), "numberingType": "PICTURE" if not level else "NONE",
@@ -464,6 +467,8 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     el = Element(f"hp:{typ}", attrs)
     # the matrix into the object box: translation in transMatrix, the linear part (scale, flip, turn) in scaMatrix
     cw, ch = (round(ow * abs(m[0])), round(oh * abs(m[4]))) if _is_axis(m) and (ow or oh) else (ow, oh)
+    if typ in ("line", "connectLine"):
+        cw, ch = max(cw, 1), max(ch, 1)
     el.sub("hp:offset", {"x": round(m[2]) if level else 0, "y": round(m[5]) if level else 0})
     el.sub("hp:orgSz", {"width": ow, "height": oh})
     el.sub("hp:curSz", {"width": cw, "height": ch})
@@ -744,9 +749,9 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
 
 
 def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:
-    """LIST_HEADER of a text box [관찰: 30 bytes in 한글's files]."""
+    """LIST_HEADER of a text box [관찰: 33 bytes in 한글's files, 30 before]."""
     attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5
-    return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(10)
+    return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(13)
 
 
 def hwp5_shape_tail(spec: dict) -> bytes:

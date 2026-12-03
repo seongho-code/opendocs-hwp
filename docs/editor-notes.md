@@ -438,7 +438,7 @@ eq: {script, size (HWPUNIT, 1000 = 10pt), color "#RRGGBB", lineMode "CHAR"|"LINE
 * 명령 표(`eqlayout.js`의 `KNOWN`, 시험 `tests/test_equation_layout_node.py`의 `COMMANDS`): 분수 `over atop choose binom`, 근호 `sqrt root..of`,
   첨자 `^ _ sup sub lsub lsup`(모든 조합), 큰 연산자 `sum prod coprod union inter int oint dint tint odint otint` + `from..to`/`_ ^`/`small`(`SMALLUNION`처럼 붙여 써도 됨),
   `lim Lim`(+ [추정] `max min det gcd Pr`도 아래 첨자를 아래에), `left..right`(괄호 종류 `( ) [ ] { } | lline rline ldline rdline lceil rceil lfloor rfloor langle rangle < > / \\ none`,
-  자동 크기), `big bigg`(뒤의 괄호를 그만큼 크게), `matrix pmatrix bmatrix dmatrix`(+`col lcol rcol`로 칸 단위 입력), `cases pile lpile rpile eqalign ladder sladder longdiv`,
+  자동 크기), `bigg`(뒤의 괄호를 그만큼 크게. [스펙] 문서에는 BIGG만 있고 [관찰] 뷰어는 `big`을 그냥 글자로 그려 `big`은 명령에서 뺐다), `matrix pmatrix bmatrix dmatrix`(+`col lcol rcol`로 칸 단위 입력), `cases pile lpile rpile eqalign ladder sladder longdiv`,
   장식 `hat check tilde acute grave dot ddot bar vec dyad arch under`, `rm it bold`, `~ ` ` ` `"…"`, `# &`, `not`, `rel buildrel`, `color {R,G,B}`, `scale`(무시).
   그리스 문자 24 + 변형 8(`vartheta varpi varsigma varupsilon varphi varepsilon` [스펙] + `varrho varkappa` [추정]), 관계·화살표·집합·기타 기호는 문서의 이름을 모두 넣었다.
 * 대소문자: [스펙] `lim`과 `Lim`은 구별한다. [관찰/스펙 표] `larrow ←`와 `LARROW ⇐`, `Alpha Α`와 `alpha α`처럼 표에 대소문자 두 형태가 따로 있는 것만 구별한다.
@@ -2142,7 +2142,7 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - **HWPX**: `hp:video`. 속성 `videotype`(`Local`/`Web`), `fileIDRef`(manifest의 동영상 항목), `imageIDRef`(manifest의 포스터), `tag`(웹)이고 공통 개체 속성과 `offset/orgSz/curSz/flip/rotationInfo/renderingInfo` + `sz/pos/outMargin`을 둡니다.
   **[관찰]**: 한글이 저장한 hwpxlib의 `testFile/reader_writer/SimpleVideo.hwpx`의 `hp:video`도 같은 속성 이름·순서, `videotype="Local"`이고 끝에 `hp:shapeComment`("동영상입니다.")가 있습니다.
   다른 점: 한글은 동영상 항목을 `imageN` id, `media-type="image/avi"`처럼 `image/확장자`로 올리고, 이 표본은 동영상을 파일 밖에 연결(`isEmbeded="0"`, href는 만든 사람 컴퓨터의 절대 경로)했습니다.
-  이 편집기가 쓴 `videoN`·`video/mp4` 항목도 한글 뷰어에서 포스터와 재생 단추가 보입니다(2026-12-03 확인). 연결된 동영상은 읽고 HWPX로 다시 저장할 수 있지만 HWP 5.0으로 바꾸기는 아직 거절합니다(연결 BinData 미구현).
+  이 편집기가 쓴 `videoN`·`video/mp4` 항목도 한글 뷰어에서 포스터와 재생 단추가 보입니다(2026-12-03 확인). 연결된 동영상은 HWP 5.0으로 바꿀 때 LINK 종류 BIN_DATA 기록(속성 종류 0, 절대 경로·상대 경로 [스펙 표 17], 우리는 같은 경로를 두 번 씀)이 되고 BinData 흐름은 없습니다. 동영상은 이 기록을 목록 순서 번호(1부터)로 가리킵니다 [추정: 연결 항목의 번호 매김을 보여 주는 한글 표본이 없음]. HWP 5.0 → HWPX는 그 기록을 다시 `isEmbeded="0"`·href=경로인 매니페스트 항목으로 만듭니다. 한글 뷰어에서 연결 기록이 든 HWP를 열어 보는 확인은 남았습니다.
   읽을 때는 `videotype`/`videoType` 대소문자를 가리지 않습니다. 파일은 `BinData/videoN.mp4`로 manifest에 `video/mp4` 등으로 올립니다(`content.hpf`의 `media-type`).
 - 웹 동영상의 `tag`는 스펙대로 "웹 태그"입니다. 편집기는 주소(URL)나 퍼가기(embed) 코드를 그대로 `tag`에 넣고, 화면용 `url`은 그 안의 첫 `http(s)://` 주소입니다. 한글이 `tag`에 어떤 형식(주소만, `<iframe>` 코드)을 기대하는지는 모릅니다 [추정].
 
@@ -2360,6 +2360,28 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 
 `OPENDOCS_FUZZ_ITERATIONS`(시드 수), `OPENDOCS_FUZZ_SEED`, `OPENDOCS_FUZZ_ROUNDS`, 그리고 큰 크기(수십만 글자·수십만 런)를 켜는 `OPENDOCS_FUZZ_LONG=1`. 기본 실행은 크기를 줄여 추가 시간을 3분 안팎으로 둡니다.
 
+## 한글 뷰어로 확인한 HWP 5.0 인코딩 (바탕쪽 비트, 글상자 비트 24, 그림 대비/밝기, 변경 추적 비트)
+
+한글 뷰어(macOS)에서 변형 파일을 열어 확인한 결과입니다. 아래는 모두 [관찰]이고(스펙 아님), 증거는 변형 파일을 만든 스크립트와 캡처 쪽에 있습니다.
+
+- **바탕쪽**: `secd` CTRL_HEADER 속성의 비트 29 = 양쪽(BOTH), 비트 30 = 짝수(EVEN), 비트 31 = 홀수(ODD)가 "어떤 바탕쪽이 있는가"를 말합니다.
+  비트 없이 바탕쪽 LIST_HEADER를 쓰면 한글이 "파일이 손상"이라고 합니다. 목록(LIST_HEADER + 문단)은 **양쪽, 짝수, 홀수** 순서로, 비트가 선 종류만 쓰입니다.
+  뷰어 시험(첫 쪽은 홀수 쪽): 양쪽만 = 그 글, 홀수만 = 그 글, 짝수만 = 첫 쪽에 아무것도 없음, 짝수+홀수 [D, E] = E, 셋 다 [F, G, H] = H, 양쪽+홀수 [I, J] = J.
+  홀수 바탕쪽은 홀수 쪽에서 양쪽을 대신합니다. 샘플 `basic_바탕쪽.hwp`는 비트 29만, `basic_etc.hwp`는 비트 29와 31에 목록 2개입니다.
+  - 읽기: `app/masterpage.py` `hwp5_types`와 `hwp5/to_hwpx_body.py`가 비트로 종류를 정합니다. 비트가 없거나 개수가 안 맞는 파일은 위치(양쪽, 짝수, 홀수)로 읽습니다.
+  - 쓰기: `masterpage.hwp5_apply`와 `hwp5/writer.py`(`section_def`, `master_pages`)가 비트를 세우고 있는 종류만 위 순서로 씁니다. 빈 자리 목록(자리 채움)은 더 이상 쓰지 않습니다.
+    바뀌지 않은 파일은 그대로(스트림 동일)입니다. 이전의 "양쪽, 홀수, 짝수 위치" 가정 [추정]은 틀렸습니다.
+- **글이 있는 도형**: SHAPE_COMPONENT 속성의 비트 24(0x1000000)가 도형에 글 목록(LIST_HEADER + 문단)이 있다는 표시이고, 없으면 한글이 파일이 손상되었다고 합니다.
+  `hwp5/writer.py`는 이미 세웠지만 편집기의 `_build_shape`(`app/hwp5_model.py`)가 `text=`를 안 넘겼습니다(글상자, 글상자 워터마크, 그리기마당, 캡션/중첩/회전 글상자). 이제 넘깁니다.
+  `app/objects.py`의 글상자 LIST_HEADER는 30바이트에서 샘플과 같은 33바이트(마지막 0이 13바이트)로 맞췄습니다(샘플 4개 모두 33).
+- **그림 정보**: 한글은 **대비를 먼저, 밝기를 그다음**으로 읽습니다(스펙 표 32의 순서와 반대). 그림 글머리표는 이미 이 순서였습니다.
+  그림 레코드의 오프셋 68(대비), 69(밝기), 채우기 그림, HWP → HWPX 변환까지 모두 바꿨습니다. 같은 파일을 이전 버전으로 열면 두 값이 서로 바뀌어 보입니다.
+- **변경 추적**: FileHeader 속성 비트 14(0x4000, 변경 추적 문서)가 서 있으면 뷰어가 모든 파일을 거부합니다(DocInfo의 1032바이트 TRACKCHANGE 레코드를 한글 파일에서 복사해 넣어도 마찬가지).
+  비트를 끄면 우리가 쓴 작성자/변경 레코드와 본문 표시(삽입/삭제 시작·끝)가 모두 열립니다(`T_a`, `C_a`, `C_b`). 그래서 쓰기는 비트 14를 **세우지 않고**,
+  편집기는 바꾼 파일을 저장할 때 이미 서 있는 비트를 끕니다. 레코드와 표시는 그대로 둡니다. 비트 14가 있는 한글 저장 샘플은 없어서 한글이 이 비트로 무엇을 하는지는 [추정]도 못 합니다.
+  `T_a`가 "변경 추적 ⟨빈칸⟩ 인간은"만 보여 주는 것은 원문(`reader_writer_ChangeTrack.hwpx`)이 `변경 추적`, 탭, `인간은`이기 때문이고 우리 표시가 글을 숨기는 것이 아닙니다(삭제 표시 안의 "추적"도 보임).
+- 시험: `tests/test_hwp5_viewer_fixes.py`(샘플 비트, 글상자 비트 24와 33바이트, 대비/밝기, 변경 추적 비트), `tests/test_editor_master.py`(비트와 순서), `test_editor_picfx.py`, `test_editor_track.py`(비트 14가 꺼져 있음).
+
 ## HWP 5.0 단 정의·연결선·글맵시·그림자·양식·메모 바로잡기 (14차)
 
 뷰어(한글)로 열어 보니 HWP 5.0 쪽의 아래 항목이 틀렸습니다. HWPX 쪽은 그대로입니다. 레코드 배치는 공개 스펙과 한글이 저장한 표본으로는 정해지지 않아,
@@ -2426,3 +2448,47 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 - [관찰: 뷰어] `P_a~P_f`도 모두 상자 셋(시간만, 비어 있음)이라 목록 머리 값은 원인이 아닙니다. 다음 확인용 `bisect2/Q_a~Q_f`: 자식 목록을 둔 채 구역 끝 목록 추가, 번호 0부터, 목록 위치(마지막 문단 앞·구역 맨 앞), 번호 1000대, 문단 수준 0. 여전히 새 메모는 HWP 5.0에 쓰지 않습니다.
 - [관찰: 뷰어] 회전한 글맵시 워터마크(가운데 놓기)는 `CENTER/CENTER`로 두면 오른쪽 아래로 밀렸습니다(한글이 돌리기 전 상자로 가운데를 잡는 것으로 보임 [추정]). 글맵시 워터마크 가운데 놓기는 돌린 상자의 모서리 오프셋(타일과 같은 방식)으로 씁니다.
 
+## 한글 뷰어에서 찾은 기능 오류 고치기 (14차, edfix)
+
+한글 뷰어(macOS)로 우리가 만든 파일을 열어 본 결과를 항목별로 따졌습니다. 표시: [스펙] 공개 스펙, [관찰] 한글 뷰어나 한글이 저장한 파일, [추정] 추측.
+
+고친 것:
+
+- **배포용 문서를 압축 없이 저장하면 뷰어가 빈 문서를 보여 줌** (`hwp5/distribution.py`, `make_distribution`). 원본이 압축하지 않은 파일(한글 시료 `basic_*.hwp`는 모두 플래그 0)이면
+  `ViewText`는 암호화만 하고 `BodyText`는 자리표시 문단만 있었는데, 뷰어는 "빈 문서 1"(제목 없음, 0글자)을 보였습니다. 편집기가 만든 압축 파일과 한글이 저장한 시료
+  `distribution.hwp`(플래그 0x5)는 열렸습니다 [관찰]. 이제 압축하지 않은 원본은 `DocInfo`, `Scripts/*`, `DocHistory/*`, `ViewText`(암호화 전), `BodyText`를 deflate하고
+  압축 플래그를 켜서 씁니다. 원본이 이미 압축이면 달라진 것이 없습니다. 압축 여부가 원인이라는 것은 [추정]입니다(압축한 쪽만 열렸다는 관찰뿐, 다른 원인을 가르는 변형 파일은 못 만들었습니다).
+- **HWPX 직선의 너비나 높이가 0이면 뷰어가 그리지 않음** (`app/objects.py` `hwpx_element`, `hwp5/to_hwpx_objects.py` `shape_element`). 원고지 칸 선처럼 가로선(높이 0)과 세로선(너비 0)의 `sz`,
+  `orgSz`, `curSz`가 0이었습니다. 1로 바꾸니 보였습니다 [관찰]. 한글이 저장한 HWP 시료 `basic_선-사각형-타원.hwp`에는 너비나 높이가 0인 직선이 있어서(HWP→HWPX 변환 결과가 1×11932, 15501×1이 됨) 변환 시험은 그 차이를 허용합니다 [관찰].
+  새로 만드는 선·연결선(`line`, `connectLine`)은 상자 크기와 원래 크기, 현재 크기가 모두 1 이상이고 끝점은 그대로(0,0 → 0,3000)입니다. HWP→HWPX 변환도 같은 값을 씁니다.
+  이미 있는 개체의 크기 고침(`changes`)은 건드리지 않았습니다. 새로 만든 선이 HWP에도 같은 요소를 거쳐 가므로 HWP 파일에도 1이 들어갑니다(눈에 안 띔).
+- **수식 글꼴 입력칸이 문자열 입력이었음** (`js/equation.js`). 뷰어는 `HYhwpEQ`와 `HancomEQN`은 두 형식에서 맞게 그리고 `Batang` 같은 글꼴은 깨뜨렸습니다 [관찰]. 이제 선택 상자이고
+  선택지는 `HYhwpEQ`(기본값. 한글 시료 `basic_수식.hwp`, `reader_writer_SimpleEquation.hwpx`가 쓰는 값 [관찰])와 `HancomEQN`입니다. 문서가 이미 가진 다른 글꼴 이름은 "(이 문서의 글꼴)"이라는
+  덧붙임과 함께 선택지로 남아서 설정을 눌러도 값이 바뀌지 않습니다.
+- **수식 명령 `big`이 뷰어에서 글자로 그려짐** (`js/eqlayout.js`). 수식 명세의 명령은 `BIGG`뿐입니다 [스펙: 수식 명세 "BIGG 기호"]. 뷰어도 `bigg`는 먹고 `big`은 `big`이라는 글자로 그렸습니다 [관찰].
+  편집기 조판이 `big`을 명령으로 알던 것을 지워서 미리 보기도 뷰어와 같아졌습니다. 팔레트는 처음부터 `bigg`만 썼습니다. 뷰어가 `bigg`를 크게 그리는지는 이 캡처로는 가릴 수 없었습니다([추정]: 크기 확대는 뒤의 기호가 한 글자일 때만).
+
+고치지 않은 것(이유):
+
+- **라벨 첫 줄이 비어 있음**: 정상입니다. 라벨 만들기를 `start: {row: 2, col: 1}`(시작 위치)로 불러서 첫 줄을 건너뛴 것입니다.
+- **메일 머지 편지 틀의 "위와 같이{{이름}} 청구합니다."**: 정상입니다. 시험 틀(`tests/merge_lib.py`)이 "위와 같이 청구합니다."를 "위와 같이" 바로 뒤에서 잘라 필드를 넣어서 공백이 필드 뒤에 있습니다. 제품 코드의 문제가 아닙니다.
+- **글→표 결과가 틀림**: 편집기가 아니라 파일을 만든 스크립트의 문제였습니다. 스크립트가 `make_table`로 표를 하나 더 만들 때, 마지막 문단이 이미 글→표로 만든 표라서 새 표가 그 앞에 들어갔고
+  (표 목록의 마지막 번호가 옛 표를 가리킴) 글자가 옛 표 칸에 쳐졌으며 그 표를 다시 글로 바꿨습니다. 편집기 쪽은 같은 단계를 직접 따라 해 보니 표 칸 글이 맞았습니다. 올바른 순서로 다시 만든 파일은 `out/text_table.*`입니다.
+- **HWP 3.0 입력 파일(`hwp3_sample_input.hwp`)이 빈 화면**: 우리가 직접 만든 합성 HWP 3.0 파일입니다. 뷰어는 읽지 못하는 파일에 같은 "빈 문서(제목 없음)" 화면을 보입니다 [관찰]. 한글이 저장한
+  진짜 HWP 3.0 파일은 시료에 없어서 뷰어가 HWP 3.0을 읽는지는 가릴 수 없습니다. 변환한 `hwp3_sample.hwp/.hwpx`는 맞게 열렸습니다.
+- **구역을 유지한 문서 끼워 넣기(`insert_sample_sections_into_hwp.hwp`)가 "<I> <II> 1)"만 보임**: 상태 줄이 1/2쪽, 1/2구역, 27글자입니다. 대상 시료(`basic_각주미주.hwp`)의 첫 구역은 각주·미주 표시뿐이고,
+  끼워 넣은 구역은 둘째 쪽이라 캡처에 안 나온 것으로 보입니다 [추정]. 이상은 아닙니다.
+
+못 가린 것(변형 파일을 `out/bisect/`에 두었음):
+
+- **`%pat`(파일 경로) 필드가 `{?}`**: 우리는 명령 문자열에 `$name`(또는 `$path`, `$dir`)을 썼는데 이것은 [추정]이었고 뷰어가 모르는 문자열입니다 [관찰: 한글이 저장한 시료에는 `%smr`의 `$author`만 있고 `%pat`은 없음].
+  `bisect/pat_*.hwp`는 명령 문자열만 다른 열두 개입니다(`bisect/manifest.md`). 뷰어에서 맞게 보이는 것이 나오면 `app/static/js/docfields.js`의 `PATH_KEYS`, `marks.py`와 문서 필드 절을 그 값으로 바꿉니다.
+- **HWP→HWP 문서 끼워 넣기에서 표가 든 원본을 끼우면 뷰어가 빈 화면**(`insert_sample_hwp_into_hwp.hwp`; HWPX→HWP는 열림): 레코드를 비교하면 DocInfo(번호 매핑 3/6/13), 문단 머리, 글자·문단 모양 번호는 맞습니다.
+  한글이 저장한 표와 달라진 곳은 `TAG_TABLE` 속성의 bit 26, 첫 칸 `LIST_HEADER` 길이(65 대 47), 개체 공통 속성 bit 29입니다. 이것들이 원인인지는 [추정]도 못 했고 `bisect/ins_*.hwp`로 대상·원본을 하나씩 바꿔 봐야 합니다.
+
+시험: `tests/test_distribution_write.py`(압축하지 않은 원본과 시료의 배포용 문서가 압축으로 쓰이고 되읽힘), `tests/test_editor_objects.py`(HWPX 직선 상자 ≥ 1, 끝점 유지, HWP→HWPX에서 0인 선), `tests/test_editor_manuscript_e2e.py`(원고지 HWPX의 선 32개 상자 ≥ 1),
+`tests/test_editor_equations_e2e.py`(글꼴 선택 상자, 아는 글꼴 둘과 문서의 글꼴 유지), `tests/test_equation_layout_node.py`(`big`은 명령이 아님).
+
+- **캡션 표시 비트 (개체 공통 속성 비트 29)** [관찰: 한글 뷰어, 그림·도형·표 × 4 방향]: hwplib 샘플의 개체(그림/도형/표) 중 캡션이 있는 3개(`basic_글상자.hwp`의 글상자, `basic_표.hwp`의 표 등)는 CTRL_HEADER 속성의 비트 29가 모두 서 있고,
+  캡션이 없는 54개는 모두 꺼져 있습니다(스펙 표 70은 비트 26~28까지만 설명). 뷰어에서 캡션이 있는 변형 12개가 모두 거부되고(문단 마스크 비트 11, 줄 너비 0은 원인이 아님) 캡션을 뗀 대조군은 열렸습니다. 그래서 캡션이 있을 때 비트 29를 세우고 없앨 때 끕니다
+  (`hwp5/writer.py` `object_common`, 편집기 `_caption_bit`). 비트 29만 세운 변형 15개가 모두 열리고 캡션이 맞는 쪽에 보였습니다.

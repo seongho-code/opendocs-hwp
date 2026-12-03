@@ -492,7 +492,7 @@ def parse_fill(d: bytes, pos: int) -> tuple[dict, int]:
                            "colors": [c for c in colors if c]}
     if kind & 2:
         mode = d[pos]
-        bright, contrast, effect, bin_id = struct.unpack_from("<bbBH", d, pos + 1)
+        contrast, bright, effect, bin_id = struct.unpack_from("<bbBH", d, pos + 1)  # contrast first [관찰: 한글 viewer]
         pos += 6
         out["image"] = {"src": str(bin_id), "mode": IMAGE_MODES[mode] if mode < len(IMAGE_MODES) else "TOTAL",
                         "bright": bright, "contrast": contrast, "effect": PFX.effect_name(effect)}
@@ -695,10 +695,7 @@ class Hwp5Adapter:
                 at = (same[-1] if same else last) + 1
                 recs.insert(at, R.Record(tag, 1, encode(entry)))
                 self._bump_mapping(slot)
-        header = self.file.header
-        if not header.flags & R.FLAG_TRACK_CHANGES:
-            header.flags |= R.FLAG_TRACK_CHANGES
-            self.file.cfb.write("FileHeader", header.to_bytes())
+        # FileHeader bit 14 stays clear: the Hancom viewer refuses every file that has it [관찰]
         self.file.mark_dirty("DocInfo")
 
     def _prune_track(self) -> None:
@@ -1467,6 +1464,11 @@ class Hwp5Adapter:
         self.streams = names
         self.trees = [roots for _, roots, _ in final]
         self._prune_track()
+        header = self.file.header
+        if header.flags & R.FLAG_TRACK_CHANGES and self.file._dirty:
+            # a file we changed is saved without bit 14 (변경 추적 문서): the viewer refuses it otherwise [관찰]
+            header.flags &= ~R.FLAG_TRACK_CHANGES
+            self.file.cfb.write("FileHeader", header.to_bytes())
         self.sec_keys = new_keys
 
     # -- new character / paragraph shapes --
@@ -1689,7 +1691,7 @@ class Hwp5Adapter:
                 if entry.get("fill"):
                     fill += struct.pack("<IIi", _colorref(entry["fill"]), 0x999999, -1)
                 if image:
-                    fill += struct.pack("<BbbBH", IMAGE_MODES.index(image["mode"]), image["bright"], image["contrast"],
+                    fill += struct.pack("<BbbBH", IMAGE_MODES.index(image["mode"]), image["contrast"], image["bright"],
                                         PFX.EFFECTS.index(image["effect"]), bin_id)
                 fill += struct.pack("<I", 0) + bytes(bin(kind).count("1"))
             else:
@@ -1953,6 +1955,16 @@ class Hwp5Adapter:
                     self._changed = True
                     owners.pop(id(owner), None)  # its children moved: look again
 
+    @staticmethod
+    def _caption_bit(ctrl: Node, on: bool) -> None:
+        """Bit 29 of the object's common attribute is set exactly when it has a caption [관찰: hwplib samples]."""
+        d = ctrl.rec.data
+        if len(d) < 8:
+            return
+        (attr,) = struct.unpack_from("<I", d, 4)
+        attr = attr | (1 << 29) if on else attr & ~(1 << 29)
+        ctrl.rec.data = d[:4] + struct.pack("<I", attr) + d[8:]
+
     def _apply_caption(self, ctrl: Node, it: dict) -> bool:
         """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
         now = OBJ.check_caption(it)
@@ -1966,6 +1978,7 @@ class Hwp5Adapter:
             lh, ps = old
             at = ctrl.children.index(lh)
             del ctrl.children[at: at + 1 + len(ps)]
+            self._caption_bit(ctrl, False)
             self.cap_base[it["c"]] = None
             self._changed = True
             return True
@@ -1985,6 +1998,7 @@ class Hwp5Adapter:
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]
             lst["_built"] = True
+            self._caption_bit(ctrl, True)
             self.cap_base[it["c"]] = sig
             self._changed = True
             return True
@@ -2401,7 +2415,7 @@ class Hwp5Adapter:
             ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
             comp_id = _cid({"rect": "$rec", "ellipse": "$ell", "line": "$lin", "polygon": "$pol"}[spec["type"]])
             comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1,
-                                 writer.shape_component(el, comp_id) + OBJ.hwp5_shape_tail(spec)))
+                                 writer.shape_component(el, comp_id, text=bool(spec["text"])) + OBJ.hwp5_shape_tail(spec)))
             ctrl.children.append(comp)
         if spec["text"]:
             lst = it["lists"][0]

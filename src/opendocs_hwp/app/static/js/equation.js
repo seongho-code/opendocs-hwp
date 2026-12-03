@@ -16,6 +16,7 @@ import { GROUPS } from './eqpalette.js';
 
 const DEFAULT_VERSION = 'Equation Version 60';
 const DEFAULT_FONT = 'HYhwpEQ';
+export const EQ_FONTS = ['HYhwpEQ', 'HancomEQN'];
 const MIN_PT = 1;
 const MAX_PT = 200;
 const PX = 96 / 7200;
@@ -170,7 +171,12 @@ export function openEquationDialog(editor, item) {
   const size = h('input', { id: 'eq-size', type: 'number', min: String(MIN_PT), max: String(MAX_PT), step: '0.5', class: 'num', value: String(size0 / 100) });
   const color = h('input', { id: 'eq-color', type: 'color', value: (eq?.color || '#000000').toLowerCase() });
   const baseIn = h('input', { id: 'eq-baseline', type: 'number', min: '0', max: '100', step: '1', class: 'num', value: String(eq ? eq.baseLine : 0) });
-  const fontIn = h('input', { id: 'eq-font', type: 'text', maxlength: '64', value: eq ? (eq.font ?? DEFAULT_FONT) : DEFAULT_FONT });
+  // [관찰] the viewer draws HYhwpEQ and HancomEQN equations right in both formats, any other face (Batang ...) garbled. A font
+  // this file already has stays as an extra choice so that opening and pressing 설정 loses nothing.
+  const fontNow = eq ? (eq.font || DEFAULT_FONT) : DEFAULT_FONT;
+  const fontIn = h('select', { id: 'eq-font' }, ...[...new Set([...EQ_FONTS, fontNow])].map(f =>
+    h('option', { value: f, text: EQ_FONTS.includes(f) ? f : `${f} (이 문서의 글꼴)` })));
+  fontIn.value = fontNow;
   let baseTouched = false;
 
   const insertText = text => {

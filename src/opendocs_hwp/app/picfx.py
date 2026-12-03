@@ -2,7 +2,7 @@
 
 Model fields of a picture item (all optional, absent = the file has none or could not be read):
 
-* ``bright``, ``contrast``: -100..100 (HWPX ``hc:img@bright/contrast``, HWP 5.0 picture info bytes 0 and 1)
+* ``bright``, ``contrast``: -100..100 (HWPX ``hc:img@bright/contrast``, HWP 5.0 picture info bytes 1 and 0: contrast comes first [관찰: 한글 viewer])
 * ``effect``: ``REAL_PIC`` | ``GRAY_SCALE`` | ``BLACK_WHITE`` | ``PATTERN8x8`` (the watermark is the preset
   ``REAL_PIC`` with ``bright`` 70 and ``contrast`` -70 [추정])
 * ``alpha``: transparency in percent 0..100, or null when the file cannot hold one (HWP 5.0 picture with a border)
@@ -174,7 +174,7 @@ def parse_hwp5(data: bytes) -> tuple[dict, list[tuple[str, int, int]] | None]:
     SHAPE_COMPONENT_PICTURE record."""
     out: dict = {}
     width = struct.unpack_from("<i", data, 4)[0] if len(data) >= 8 else 0
-    bright, contrast, effect = struct.unpack_from("<bbB", data, 68)
+    contrast, bright, effect = struct.unpack_from("<bbB", data, 68)  # contrast first [관찰: 한글 viewer]
     out["bright"], out["contrast"], out["effect"] = bright, contrast, effect_name(effect)
     out["alpha"] = alpha_pct(data[73]) if width == 0 and len(data) > 73 else None
     spans: list[tuple[str, int, int]] = []
@@ -246,9 +246,9 @@ def hwp5_apply(data: bytes, ch: dict) -> bytes:
     d = bytearray(data)
     adj = ch.get("adj", {})
     if "bright" in adj:
-        struct.pack_into("<b", d, 68, adj["bright"])
+        struct.pack_into("<b", d, 69, adj["bright"])
     if "contrast" in adj:
-        struct.pack_into("<b", d, 69, adj["contrast"])
+        struct.pack_into("<b", d, 68, adj["contrast"])
     if "effect" in adj:
         d[70] = EFFECTS.index(adj["effect"])
     if "alpha" in adj:

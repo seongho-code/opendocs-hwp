@@ -61,10 +61,11 @@ class BinaryItem:
     media_type: str
     data: bytes
     embedded: bool = True  # isEmbeded: 한글 writes 0 for OLE objects
+    link: str = ""  # a linked file outside the package (isEmbeded="0", href = this path, no data in the ZIP)
 
     @property
     def path(self) -> str:
-        return f"BinData/{self.item_id}.{self.extension}"
+        return self.link or f"BinData/{self.item_id}.{self.extension}"
 
 
 @dataclass(frozen=True)
@@ -288,6 +289,7 @@ def build_package(parts: PackageParts) -> bytes:
                 zipfile.ZIP_STORED if item.extension in _STORED_EXTENSIONS else zipfile.ZIP_DEFLATED,
             )
             for item in parts.binaries
+            if not item.link
         ),
     ]
 

@@ -171,6 +171,18 @@ def test_manuscript_dialog_layout_draws_squares_and_saves(server, chrome, tmp_pa
     assert [m["type"] for m in out["masterPages"]] == ["BOTH"]
     shapes = [it for p in out["masterPages"][0]["paragraphs"] for it in p["items"] if it.get("kind") == "shape"]
     assert len(shapes) == (cols + 1) + (rows + 1)
+    if not hwp:
+        # [관찰] 한글 does not draw a HWPX line whose width or height is 0: the grid lines (horizontal, vertical) have a box of 1
+        import re
+        import zipfile
+
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("Contents/masterPage0.xml").decode("utf-8")
+        lines = re.findall(r"<hp:line .*?</hp:line>", xml, re.S)
+        assert len(lines) == (cols + 1) + (rows + 1)
+        for line in lines:
+            sizes = re.findall(r'<hp:(?:sz|orgSz|curSz) width="(\d+)"[^>]*?height="(\d+)"', line)
+            assert len(sizes) == 3 and all(int(w) >= 1 and int(h) >= 1 for w, h in sizes), sizes
     # reopened: still 원고지, same layout
     Page(chrome, server, path)
     assert chrome.js("editor.manuscriptOn()") is True

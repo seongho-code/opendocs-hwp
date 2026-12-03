@@ -8,6 +8,7 @@ import copy
 import http.client
 import io
 import json
+import re
 import socket
 import struct
 import threading
@@ -387,6 +388,42 @@ def test_web_videos_convert_between_the_formats(server, tmp_path, hwp):
         assert HwpFile.open(data).header.flags & R.FLAG_VIDEO
     (dst,) = oles_of(load(data).export())
     assert dst["video"]["type"] == "web" and dst["video"]["tag"] == tag and dst["video"]["url"] == tag
+
+
+def test_a_linked_video_file_converts_as_a_link_record_and_back(server, tmp_path):
+    """한글 lists a linked video as a manifest item with isEmbeded="0" and a path outside the package (the hwpxlib
+    SimpleVideo sample). HWP 5.0 gets a LINK BIN_DATA record (type 0, the path twice, no stream) in its place in the
+    numbering, and converting back gives the same kind of manifest item."""
+    path, _, _ = saved_video(server, tmp_path, False)
+    outside = "C:\\videos\\clip.mp4"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        hpf = zin.read("Contents/content.hpf").decode()
+        (mp4,) = [n for n in zin.namelist() if n.endswith(".mp4")]
+        item = re.search(f'<opf:item [^>]*href="{re.escape(mp4)}"[^>]*>', hpf).group(0)
+        hpf = hpf.replace(item, re.sub(r'isEmbeded="1"', 'isEmbeded="0"', item.replace(mp4, outside)))
+        assert 'isEmbeded="0"' in hpf
+        for info in zin.infolist():
+            if info.filename != mp4:
+                zout.writestr(info, hpf if info.filename == "Contents/content.hpf" else zin.read(info))
+    linked = buf.getvalue()
+    assert validate_hwpx(linked) == []
+
+    data = hwpx_to_hwp(linked)
+    assert validate_hwp(data) == []
+    kinds = [struct.unpack_from("<H", r.data)[0] & 0xF for r in HwpFile.open(data).records("DocInfo")
+             if r.tag == R.TAG_BIN_DATA]
+    assert 0 in kinds
+    assert not any(n.endswith(".mp4") for n in stream_names(data))
+
+    back, warnings = convert_ex(data)
+    assert validate_hwpx(back) == [] and warnings == []
+    with zipfile.ZipFile(io.BytesIO(back)) as z:
+        hpf = z.read("Contents/content.hpf").decode()
+        assert f'href="{outside}"' in hpf
+        assert 'isEmbeded="0"' in hpf
+        assert not any(n.endswith(".mp4") for n in z.namelist())
+    assert hwpx_to_hwp(back)  # and once more
 
 
 def test_the_converted_video_can_be_edited_again(server, tmp_path):

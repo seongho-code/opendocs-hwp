@@ -51,7 +51,7 @@ COMMANDS = [
     ("bracket", "left | x right |", ["lr"], []), ("bracket", "left ldline x right rdline", ["lr"], []),
     ("bracket", "left lceil x right rceil", ["lr"], []), ("bracket", "left lfloor x right rfloor", ["lr"], []),
     ("bracket", "left langle x right rangle", ["lr"], []), ("bracket", "left ( x right none", ["lr"], []),
-    ("bracket", "bigg ( x", ["bigdelim"], []), ("bracket", "bigg / x", ["bigdelim"], []), ("bracket", "big [ x", ["bigdelim"], []),
+    ("bracket", "bigg ( x", ["bigdelim"], []), ("bracket", "bigg / x", ["bigdelim"], []),
     # matrices and piles
     ("matrix", "matrix {a & b # c & d}", ["table"], ["a", "d"]), ("matrix", "pmatrix {a & b # c & d}", ["table"], []),
     ("matrix", "bmatrix {a & b # c & d}", ["table"], []), ("matrix", "dmatrix {a & b # c & d}", ["table"], []),
@@ -97,7 +97,7 @@ def test_every_command_parses_and_lays_out():
 def test_box_metrics_follow_the_structure():
     scripts = ["x", "x^2", "x_2", "x_2^2", "a over b", "sqrt {x}", "sum _{k=1} ^{n} x", "int _0 ^1 x", "left ( x right )",
                "left ( a over b right )", "matrix {a & b # c & d}", "pmatrix {a & b # c & d}", "pile {a # b # c}", "hat x",
-               "under x", "lim _{x->0} x", "cases {a # b}", "bigg ( x", "big ( x", "overbrace {x} ^{y}", "underbrace {x} _{y}"]
+               "under x", "lim _{x->0} x", "cases {a # b}", "bigg ( x", "overbrace {x} ^{y}", "underbrace {x} _{y}"]
     r = {x["s"]: x for x in probe(scripts)["res"]}
     h = lambda s: r[s]["a"] + r[s]["d"]
     assert h("x^2") > h("x") and h("x_2") > h("x") and h("x_2^2") > h("x^2")  # scripts add height, both add more
@@ -112,7 +112,7 @@ def test_box_metrics_follow_the_structure():
     assert h("matrix {a & b # c & d}") > 1.9 * h("x") and r["pmatrix {a & b # c & d}"]["w"] > r["matrix {a & b # c & d}"]["w"]
     assert h("pile {a # b # c}") > 2.5 * h("x")
     assert h("hat x") > h("x") and h("under x") > h("x")
-    assert h("bigg ( x") > h("big ( x") > h("x")
+    assert h("bigg ( x") > h("x")
     assert h("overbrace {x} ^{y}") > h("x") and h("underbrace {x} _{y}") > h("x")
     # a stacked structure is centred on the fraction axis (the baseline sits near the middle)
     for s in ("matrix {a & b # c & d}", "cases {a # b}", "pile {a # b # c}"):
@@ -241,3 +241,11 @@ def test_boxes_match_the_equations_hancom_saved():
         assert abs(m["width"] / it["width"] - 1) < 0.06, (name, m["width"], it["width"])
         assert abs(m["height"] / it["height"] - 1) < 0.03, (name, m["height"], it["height"])
         assert abs(m["baseLine"] - it["eq"]["baseLine"]) <= 3, (name, m["baseLine"], it["eq"]["baseLine"])
+
+
+def test_big_is_not_a_command_only_bigg_is():
+    """[스펙] the grammar has BIGG only, and [관찰] the viewer draws `big` as plain text: so do we."""
+    res = probe(["bigg ( x", "big ( x"])["res"]
+    assert "bigdelim" in res[0]["types"]
+    assert "bigdelim" not in res[1]["types"] and res[1]["failed"] is None and res[1]["error"] is None
+    assert "b" in res[1]["texts"] or "big" in res[1]["texts"]
