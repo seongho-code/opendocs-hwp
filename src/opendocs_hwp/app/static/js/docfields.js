@@ -11,7 +11,7 @@
 //   USER_INFO   $user_name $user_company $user_dept ...   what is set in 사용자 정보 (this browser)        [추정]
 //   DATE        a date pattern, e.g. `yyyy년 M월 d일 dddd`  the current date and time                    [추정]
 //   DOC_DATE    `created:<pattern>` / `modified:<pattern>` 만든 / 마지막 저장 날짜                          [추정]
-//   PATH        $path (full path) $name (file) $dir        where the file is                            [추정]
+//   PATH        $P$F (full path) $F (file) $P (folder)      where the file is                            [관찰: 한글 뷰어, 전체 경로는 추정]
 //   FORMULA     `=SUM(A1:A3);#,##0.00`                     the result, recomputed when a cell changes   [추정]
 //   CROSSREF    `Crossref:set:…` (xref.js)                 page / number / text / 위·아래 of a bookmark    [추정]
 //
@@ -42,7 +42,10 @@ export const USER_KEYS = [
   ['$user_name', '이름', 'name'], ['$user_company', '회사', 'company'], ['$user_dept', '부서', 'dept'], ['$user_position', '직위', 'position'],
   ['$user_phone', '전화', 'phone'], ['$user_fax', '팩스', 'fax'], ['$user_email', '전자 메일', 'email'], ['$user_address', '주소', 'address'],
 ];
-export const PATH_KEYS = [['$path', '파일 경로(전체)'], ['$name', '파일 이름'], ['$dir', '폴더']];
+// [관찰: 한글 뷰어] the command of a file name / path field: `$F` shows the file name, `$P` the folder (with the closing slash); an empty
+// command, `$FileName` and `$FilePath` show the file name too, `$path $name $dir $filename $fullpath $docpath` show {?}. [추정] `$P$F` is the
+// full path (not tried in the viewer). The old keys `$path $name $dir` are still understood when a file with them is refreshed.
+export const PATH_KEYS = [['$P$F', '파일 경로(전체)'], ['$F', '파일 이름'], ['$P', '폴더']];
 export const DATE_PATTERNS = [
   'yyyy년 M월 d일 dddd', 'yyyy년 M월 d일', 'yyyy-MM-dd', 'yyyy. M. d.', 'yyyy. M. d. (ddd)', 'yyyy/MM/dd', 'yy. M. d.', 'M월 d일', 'dddd',
   'tt h:mm', 'tt h시 m분', 'HH:mm', 'HH:mm:ss', 'yyyy년 M월 d일 tt h:mm', 'yyyy-MM-dd HH:mm',
@@ -99,9 +102,11 @@ function simpleValue(editor, type, command, now) {
   }
   if (type === 'PATH') {
     const path = pathOf(editor);
-    if (command === '$path') return path || nameOf(editor);
-    if (command === '$name') return nameOf(editor);
-    if (command === '$dir') return path ? path.replace(/[\\/][^\\/]*$/, '') : '';
+    const dir = path ? path.replace(/[^\\/]*$/, '') : '';
+    if (command === '$P$F' || command === '$path') return path || nameOf(editor);
+    if (command === '$F' || command === '$name') return nameOf(editor);
+    if (command === '$P') return dir;
+    if (command === '$dir') return dir.replace(/[\\/]$/, '');
     return null;
   }
   return null;

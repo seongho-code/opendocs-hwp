@@ -98,3 +98,4 @@ def test_converted_change_tracking_does_not_set_header_bit_14():
     hwp = hwpx_to_hwp(Path(SAMPLES, "hwpxlib", "reader_writer_ChangeTrack.hwpx").read_bytes())
     f = HwpFile.open(hwp)
     assert struct.unpack_from("<I", f.cfb.read("FileHeader"), 36)[0] & 0x4000 == 0
+

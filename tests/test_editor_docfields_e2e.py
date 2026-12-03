@@ -191,7 +191,7 @@ def test_document_fields_dialog_live_summary_and_save(server, chrome, tmp_path, 
     pick(chrome, "fld-USER_INFO", 0)
     press(chrome, "field-dialog-ok")
     closed(chrome, "field-dialog")
-    insert_field(chrome, 3, "fld-PATH", 1)  # $name
+    insert_field(chrome, 3, "fld-PATH", 1)  # $F
     insert_field(chrome, 4, "fld-DOC_DATE", 2)  # created:yyyy-MM-dd
     # 날짜/시간 넣기 still writes plain text; the checkbox makes a 날짜 field
     end_of(chrome, 1)
@@ -218,7 +218,7 @@ def test_document_fields_dialog_live_summary_and_save(server, chrome, tmp_path, 
     back = read(path, hwp)
     fields = {f["fieldType"]: f for f in kinds(back, "fieldBegin")}
     assert {t: fields[t]["command"] for t in ("SUMMERY", "USER_INFO", "PATH", "DATE", "DOC_DATE")} == {
-        "SUMMERY": "$author", "USER_INFO": "$user_name", "PATH": "$name", "DATE": "yyyy-MM-dd", "DOC_DATE": "created:yyyy-MM-dd"}
+        "SUMMERY": "$author", "USER_INFO": "$user_name", "PATH": "$F", "DATE": "yyyy-MM-dd", "DOC_DATE": "created:yyyy-MM-dd"}
     text = para_text(back, 1)
     assert "김철수" in text and "이몽룡" in text and path.name in text
     assert len(kinds(back, "fieldEnd")) == 5

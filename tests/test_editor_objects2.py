@@ -461,3 +461,20 @@ def test_a_new_polygon(server, tmp_path, hwp):
         poly["shape"]["points"] = bad
         status = request(server, "POST", "/save", {"id": doc["id"], "model": host_with(doc, poly)})[0]
         assert status >= 400
+
+
+def test_a_captioned_new_shape_has_bit_29_in_the_hwp_common_attribute(server, tmp_path):
+    """[관찰] every captioned object 한글 saved has bit 29 set in its CTRL_HEADER attribute, none without a caption has (the
+    viewer refused rebuilt captioned tables that lacked it [추정])."""
+    from opendocs_hwp.hwp5.document import HwpFile
+
+    path = make_file(tmp_path, True)
+    doc = open_doc(server, path)
+    plain = new_shape("rect", "r1")
+    capt = with_caption(new_shape("rect", "r2"), "BOTTOM", 8504, 850, "그림", "c2")
+    save(server, doc, with_shapes(doc, plain, capt))
+    bits = []
+    for rec in HwpFile.open(path).records("BodyText/Section0"):
+        if rec.tag == R.TAG_CTRL_HEADER and rec.data[:4] == b" osg":
+            bits.append(bool(struct.unpack_from("<I", rec.data, 4)[0] >> 29 & 1))
+    assert sorted(bits) == [False, True]

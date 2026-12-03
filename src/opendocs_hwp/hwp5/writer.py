@@ -955,6 +955,11 @@ class SectionWriter:
         attr |= wraps.get(el.get("textWrap", "TOP_AND_BOTTOM"), 1) << 21
         attr |= {"BOTH_SIDES": 0, "LEFT_ONLY": 1, "RIGHT_ONLY": 2, "LARGEST_ONLY": 3}.get(el.get("textFlow", "BOTH_SIDES"), 0) << 24
         attr |= numbering << 26
+        if el.find(HP + "caption") is not None:
+            # [관찰] every captioned table, picture and shape 한글 saved (3 in the samples) has bit 29 set in the common attribute
+            # and none of the 54 without a caption has; its meaning is not in the spec. The viewer refused our rebuilt
+            # captioned tables (문서 끼워 넣기 from an HWP source) that lacked it. [추정] that this is the cause.
+            attr |= 1 << 29
         comment = el.find(HP + "shapeComment")
         text = (comment.text or "") if comment is not None else ""
         data = ctrl_id + struct.pack(
