@@ -27,6 +27,7 @@ import { setupOutlineUi, gotoPageIndex } from './outline.js';
 import { setupTocUi } from './toc.js';
 import { setupDocInfoUi } from './docinfo.js';
 import { openDistributionDialog } from './distribution.js';
+import { openInsertFileDialog } from './insertfile.js';
 
 installView(Editor);
 installAutosave(Editor);
@@ -85,6 +86,7 @@ registry.init({
   editor, finder, toast: m => toast(m),
   ruler: () => ruler, autosave: () => autosaveUi, numbering: () => numberingUi,
   ask: (...a) => ask(...a), saveFormat: () => state.info?.saveFormat,
+  insertFile: () => openDialog('insert'),
   distribution: () => openDistributionDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }),
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
@@ -530,6 +532,7 @@ function entry(e, full) {
   const activate = () => {
     if (e.dir) browse(full);
     else if (dialogMode === 'open') { dialog.close(); openPath(full); }
+    else if (dialogMode === 'insert') { dialog.close(); insertPath(full); }
     else $('#fd-name').value = e.name.replace(/\.(hwpx?|HWPX?)$/, '');
   };
   li.addEventListener('click', () => {
@@ -545,8 +548,8 @@ function entry(e, full) {
 function openDialog(mode) {
   dialogMode = mode;
   dialog.dataset.mode = mode;
-  $('#fd-title').textContent = mode === 'open' ? '문서 열기' : '다른 이름으로 저장';
-  $('#fd-ok').textContent = mode === 'open' ? '열기' : '저장';
+  $('#fd-title').textContent = mode === 'open' ? '문서 열기' : mode === 'insert' ? '끼워 넣을 문서' : '다른 이름으로 저장';
+  $('#fd-ok').textContent = mode === 'open' ? '열기' : mode === 'insert' ? '다음' : '저장';
   const fmt = $('#fd-format');
   if (mode === 'save') {
     const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
@@ -564,13 +567,18 @@ function saveAs() {
   openDialog('save');
 }
 
+// 입력 > 문서 끼워 넣기: after the file is chosen, the options dialog (js/insertfile.js).
+function insertPath(path) {
+  openInsertFileDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }, path);
+}
+
 $('#fd-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse($('#fd-path').value); } });
 $('#fd-cancel').addEventListener('click', () => dialog.close());
 $('#fd-ok').addEventListener('click', e => {
   e.preventDefault();
-  if (dialogMode === 'open') {
+  if (dialogMode === 'open' || dialogMode === 'insert') {
     const sel = $('#fd-list .selected');
-    if (sel) { dialog.close(); openPath(sel.dataset.full); }
+    if (sel) { dialog.close(); if (dialogMode === 'open') openPath(sel.dataset.full); else insertPath(sel.dataset.full); }
     return;
   }
   const name = $('#fd-name').value.trim();

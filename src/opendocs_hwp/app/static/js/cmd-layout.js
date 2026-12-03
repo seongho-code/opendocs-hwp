@@ -20,7 +20,7 @@ export const MENUS = [
     '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', '-',
     { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', '-', 'memo.prev', 'memo.next', 'view.memos'] },
     'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',
-    'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh'] },
+    'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', '-', 'insert.file'] },
   { label: '서식', items: [
     'format.char', 'format.para', 'format.tabs', 'format.style', '-',
     'format.bold', 'format.italic', 'format.underline', 'format.strike', 'format.sup', 'format.sub', '-',

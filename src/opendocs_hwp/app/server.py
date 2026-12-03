@@ -273,6 +273,57 @@ class Session:
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {})
 
 
+    def insert_document(self, doc: OpenDocument, req: dict) -> dict:
+        """문서 끼워 넣기: the body of another file in the editor's insert shape (see app/insertfile.py). Nothing in the
+        document changes except the images the file brings (uploads); the editor puts the result in, and the next
+        save writes it."""
+        from . import insertcheck
+
+        path = req.get("path")
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ApiError("path is required")
+        target = Path(path).expanduser()
+        if not target.is_file():
+            raise ApiError(f"no such file: {target}")
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise ApiError(f"cannot read {target.name}: {exc.strerror or exc}") from None
+        counter = [0]
+        stamp = secrets.token_hex(4)
+
+        def new_tmp() -> str:
+            counter[0] += 1
+            return f"i{stamp}x{counter[0]}"
+
+        with doc.lock:
+            if doc.distribution is not None:
+                raise ApiError("배포용 문서에는 끼워 넣을 수 없습니다.")
+            base = doc.base
+            if base is None:
+                raise ApiError("this document cannot be inserted into yet")
+            adapter = doc.adapter
+
+            def make_scratch():
+                scratch = load(base)
+                scratch.uploads = adapter.uploads  # the pictures the payload refers to
+                return scratch
+
+            def validate(scratch) -> list[str]:
+                data = scratch.to_bytes()
+                issues = validate_hwpx(data) if scratch.format == "hwpx" else validate_hwp(data)
+                return [str(i) for i in issues if i.severity == "error"]
+
+            try:
+                return insertcheck.build(raw, req, load=load, uploads=adapter.uploads, make_scratch=make_scratch,
+                                         validate=validate, new_tmp=new_tmp, name=target.name, fmt=adapter.format)
+            except ApiError:
+                raise
+            except (EditError, HwpError) as exc:
+                raise ApiError(f"cannot insert {target.name}: {exc}") from None
+            except Exception as exc:  # whatever a damaged file does to the parsers
+                raise ApiError(f"cannot read {target.name}: {type(exc).__name__}: {exc}") from None
+
     def save_distribution(self, doc: OpenDocument, model: dict, path: str | None, *, password: str | None = None,
                           no_print: bool = False, no_copy: bool = False) -> dict:
         """보안 > 배포용 문서로 저장: the edited document as a new HWP 5.0 배포용 문서. The open document stays an ordinary
@@ -571,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("model is required")
                 path = body.get("path")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None))
+            elif method == "POST" and rest == ["insert"]:
+                self._json(session.insert_document(doc, self._body()))
             elif method == "POST" and rest == ["distribution"]:
                 body = self._body()
                 if not isinstance(body.get("model"), dict):
