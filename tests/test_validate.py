@@ -17,6 +17,18 @@ def test_clean_package_has_no_issues():
     assert validate_hwpx(good()) == []
 
 
+def test_manifest_item_missing_from_the_package_is_an_error_unless_linked():
+    data = good()
+    hpf = read_part(data, "Contents/content.hpf")
+    extra = b'<opf:item id="image9" href="BinData/image9.png" media-type="image/png" isEmbeded="1"/>'
+    linked = b'<opf:item id="image8" href="C:\\Users\\x\\clip.avi" media-type="image/avi" isEmbeded="0"/>'
+    for item, expected in ((extra, ["Contents/content.hpf: manifest item image9 -> BinData/image9.png is not in the package"]),
+                           (linked, [])):
+        xml = hpf.replace(b"</opf:manifest>", item + b"</opf:manifest>")
+        assert b"image" in xml and xml != hpf
+        assert errors(rebuild_zip(data, replace={"Contents/content.hpf": xml})) == expected
+
+
 def test_not_a_zip():
     assert errors(b"not a zip") == ["(package): not a ZIP file: File is not a zip file"]
 
