@@ -62,11 +62,12 @@ class Bench:
         real = sess.save
 
         def timed(doc, model, p, **kw):  # server time of every save
-            t = time.perf_counter()
+            t, c0 = time.perf_counter(), time.process_time()
             try:
                 return real(doc, model, p, **kw)
             finally:
-                self.save_log.append({"ms": round((time.perf_counter() - t) * 1000)})
+                self.save_log.append({"ms": round((time.perf_counter() - t) * 1000),
+                                      "cpu": round((time.process_time() - c0) * 1000)})
         sess.save = timed
 
     def close(self) -> None:
@@ -75,6 +76,12 @@ class Bench:
         if self.own_chrome:
             self.chrome.close()
 
+    def task_ms(self) -> float:
+        """Main-thread task time of the page so far (CDP Performance metrics): CPU, not wall time, so that a machine
+        that is busy with other work does not change the numbers."""
+        m = {x["name"]: x["value"] for x in self.chrome.call("Performance.getMetrics")["metrics"]}
+        return m.get("ThreadTime", m["TaskDuration"]) * 1000
+
     def js(self, body: str):
         return self.chrome.js(f"(async () => {{ {body} }})()")
 
@@ -82,15 +89,17 @@ class Bench:
 
     def open(self) -> None:
         c = self.chrome
-        t = time.perf_counter()
+        t, c0 = time.perf_counter(), time.process_time()
         doc = self.server.session.open(str(self.path))
         self.out["server_open"] = round((time.perf_counter() - t) * 1000)
         t = time.perf_counter()
         body = json.dumps(self.server.session.payload(doc), ensure_ascii=False).encode()
         self.out["server_export"] = round((time.perf_counter() - t) * 1000)
+        self.out["server_cpu"] = round((time.process_time() - c0) * 1000)  # (wall times of a busy machine lie; CPU does not)
         self.out["payload_kb"] = len(body) // 1024
         self.out["file_kb"] = self.path.stat().st_size // 1024
         c.js("window.editor && editor.markSaved(editor.doc, {}); 1")
+        c.call("Performance.enable")
         c.navigate("about:blank")
         t = time.perf_counter()
         c.navigate(self.server.url + f"#doc={doc.id}")
@@ -143,6 +152,7 @@ class Bench:
           return true;"""))
 
     def _type(self, count: int = 12) -> dict:
+        t0 = self.task_ms()
         times = self.js(f"""
           const ts = [], ss = [];
           for (let i = 0; i < {count}; i++) {{
@@ -153,7 +163,7 @@ class Bench:
             ts.push(performance.now() - t0);
           }}
           return [ts, ss];""")
-        return {"paint": stats(times[0]), "sync": stats(times[1])}
+        return {"paint": stats(times[0]), "sync": stats(times[1]), "cpu": round((self.task_ms() - t0) / count, 1)}
 
     def typing(self, k: int, count: int = 12) -> dict:
         self.goto_page(k)
@@ -164,6 +174,7 @@ class Bench:
 
     def enter_backspace(self, k: int) -> dict:
         self.goto_page(k)
+        t0 = self.task_ms()
         r = self.js(f"""
           const a = [], b = [];
           for (let i = 0; i < 4; i++) {{
@@ -177,10 +188,11 @@ class Bench:
             b.push(performance.now() - t0);
           }}
           return [a, b];""")
-        return {"enter": stats(r[0]), "backspace": stats(r[1])}
+        return {"enter": stats(r[0]), "backspace": stats(r[1]), "cpu": round((self.task_ms() - t0) / 8, 1)}
 
     def paste(self, k: int, n: int = 500) -> dict:
         self.goto_page(k)
+        t0 = self.task_ms()
         t = self.js(f"""
           const text = Array.from({{length: {n}}}, (_, i) => '붙여넣은 문단 ' + i + ' 가나다라마바사 hello world 한글 편집기').join('\\n');
           const t0 = performance.now();
@@ -188,9 +200,10 @@ class Bench:
           const sync = performance.now() - t0;
           {FRAME}
           return [sync, performance.now() - t0];""")
-        return {f"paste{n}_sync": round(t[0], 1), f"paste{n}": round(t[1], 1)}
+        return {f"paste{n}_sync": round(t[0], 1), f"paste{n}": round(t[1], 1), f"paste{n}_cpu": round(self.task_ms() - t0)}
 
     def scroll(self) -> dict:
+        t0 = self.task_ms()
         r = self.js(f"""
           const sc = editor.scroller;
           sc.scrollTop = 0; {FRAME}
@@ -205,9 +218,10 @@ class Bench:
             ts.push(performance.now() - t0);
           }}
           return [ts, performance.now() - t00];""")
-        return {"scroll_step": stats(r[0]), "scroll_total": round(r[1])}
+        return {"scroll_step": stats(r[0]), "scroll_total": round(r[1]), "scroll_cpu": round(self.task_ms() - t0)}
 
     def find_all(self) -> dict:
+        t0 = self.task_ms()
         r = self.js(f"""
           const t0 = performance.now();
           finder.open(); finder.q.value = '한글'; finder.search();
@@ -217,9 +231,10 @@ class Bench:
           const count = finder.count.textContent;
           finder.close();
           return [sync, total, count];""")
-        return {"find_sync": round(r[0], 1), "find_paint": round(r[1], 1), "find_count": r[2]}
+        return {"find_sync": round(r[0], 1), "find_paint": round(r[1], 1), "find_count": r[2], "find_cpu": round(self.task_ms() - t0)}
 
     def bold_undo(self) -> dict:
+        t0 = self.task_ms()
         r = self.js(f"""
           editor.selectAll(); {FRAME}
           let t0 = performance.now();
@@ -235,7 +250,8 @@ class Bench:
           const pos = editor.firstPos('s0');
           editor.setSel(pos, pos);  // (typing next must not replace the whole selection)
           return [s1, p1, s2, done];""")
-        return {"bold_sync": round(r[0]), "bold_paint": round(r[1]), "undo_sync": round(r[2]), "undo_paint": round(r[3])}
+        return {"bold_sync": round(r[0]), "bold_paint": round(r[1]), "undo_sync": round(r[2]), "undo_paint": round(r[3]),
+                "bold_undo_cpu": round(self.task_ms() - t0)}
 
     def autosave(self) -> dict:
         r = self.js("""
@@ -247,6 +263,7 @@ class Bench:
 
     def save(self, edit: bool) -> dict:
         before = self.path.read_bytes()
+        t0 = self.task_ms()
         n = len(self.save_log)
         r = self.js(f"""
           if ({str(edit).lower()}) {{ editor.insertInline('저'); }}
@@ -265,8 +282,9 @@ class Bench:
         after = self.path.read_bytes()
         pa, pb = parts(before), parts(after)
         changed = [k for k in pb if pa.get(k) != pb[k]]
-        return {"serialize": round(r[0]), "stringify": round(r[1]), "total": round(r[2]), "request_kb": r[3] // 1024,
+        return {"serialize": round(r[0]), "stringify": round(r[1]), "total": round(r[2]), "request_kb": r[3] // 1024, "client_cpu": round(self.task_ms() - t0),
                 "server": self.save_log[-1]["ms"] if len(self.save_log) > n else None,
+                "server_cpu": self.save_log[-1]["cpu"] if len(self.save_log) > n else None,
                 "identical_bytes": before == after, "file_bytes": len(after), "parts_changed": len(changed),
                 "parts": len(pb)}
 
@@ -329,19 +347,19 @@ def _get(d, path):
     return d
 
 
-COLUMNS = [("open_total", "open"), ("server_export", "export"), ("page_ready", "ready"), ("pages", "pages"),
-           ("layout_all_pages", "layout"), ("typing_cell.sync.median", "cell"), ("paste500", "paste"), ("scroll.scroll_step.p90", "scr90"),
-           ("find.find_paint", "find"), ("bold.bold_paint", "bold"), ("bold.undo_paint", "undo"),
-           ("autosave.autosave_stringify", "auto"), ("save_unchanged.server", "sv_un"), ("save_unchanged.total", "sv_tot"),
-           ("save_edit.server", "sv_ed"), ("save_edit.total", "sv_tot2"), ("memory.js_heap_mb", "heapMB")]
+COLUMNS = [("server_cpu", "srvCPU"), ("page_ready", "ready"), ("pages", "pages"),
+           ("layout_all_pages", "layout"), ("typing_cell.cpu", "cellCPU"), ("paste500_cpu", "pasteCPU"), ("scroll.scroll_cpu", "scrCPU"),
+           ("find.find_cpu", "findCPU"), ("bold.bold_undo_cpu", "boldCPU"),
+           ("autosave.autosave_stringify", "auto"), ("save_unchanged.server_cpu", "svUnCPU"), ("save_edit.server_cpu", "svEdCPU"),
+           ("memory.js_heap_mb", "heapMB")]
 
 
 def summary(result: dict) -> str:
     """One line per document: the main numbers (ms); typing = sync median at the first / middle / last page."""
-    lines = ["%-16s" % "document" + "".join("%8s" % c[1] for c in COLUMNS) + "  typing(sync) first/mid/last  failed"]
+    lines = ["%-16s" % "document" + "".join("%8s" % c[1] for c in COLUMNS) + "  typing CPU first/mid/last  failed"]
     for key, v in result.items():
         typ = [v[x] for x in v if x.startswith("typing_p") and v[x]]
-        t = "/".join(str(x["sync"]["median"]) for x in typ)
+        t = "/".join(str(x.get("cpu")) for x in typ)
         lines.append("%-16s" % key + "".join("%8s" % _get(v, c[0]) for c in COLUMNS) + "  " + t + "  "
                      + str(list((v.get("failed") or {}).keys()) or v.get("error") or ""))
     return "\n".join(lines)

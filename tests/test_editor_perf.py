@@ -156,6 +156,22 @@ def test_table_page_slices_look_at_their_own_rows(server, chrome, tmp_path):
     assert r["reads"] <= 2 * r["expected"] + 200, r  # was slices x cells
 
 
+def test_typing_in_a_document_with_memos_does_not_rebuild_the_memo_cards(server, chrome, tmp_path):
+    path = tmp_path / "memos.hwpx"
+    path.write_bytes(build_case("tracked", "hwpx", 0.1))
+    page = Page(chrome, server, path)
+    n = chrome.js("document.querySelectorAll('.memo-card').length")
+    assert n >= 10, n
+    chrome.js("document.querySelectorAll('.memo-card').forEach(el => { el.__same = true; }); 1")
+    chrome.js("""(() => { const pg = editor.layout.pages[0];
+      const e = pg.items.find(x => x.k === 'line' && x.zone === 'body');
+      const pos = {list: e.list, para: e.pi, off: 1};
+      editor.setSel(pos, pos); editor.insertInline('x'); editor.insertInline('y'); })()""")
+    assert chrome.js("document.querySelectorAll('.memo-card').length") == n
+    assert chrome.js("[...document.querySelectorAll('.memo-card')].filter(el => !el.__same).length") == 0
+    assert page.errors() == []
+
+
 def test_unchanged_pages_are_kept(server, chrome, tmp_path):
     """Typing in a paragraph keeps the page objects (and their drawing) before and after it."""
     path = mixed_document(tmp_path / "keep.hwpx", 20)
