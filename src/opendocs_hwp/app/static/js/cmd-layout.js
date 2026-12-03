@@ -5,14 +5,15 @@
 
 export const MENUS = [
   { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
-    'file.save', 'file.saveas', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
+    'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
     'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
     { label: '확대 배율', items: ['view.zoom.50', 'view.zoom.75', 'view.zoom.100', 'view.zoom.125', 'view.zoom.150', 'view.zoom.200', '-',
       'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },
     '-', 'view.ruler', 'view.pageoutline', 'view.marks', 'view.parabreaks', 'view.transparent', '-',
-    'view.grid', 'view.gridsnap', 'view.gridsize', '-', 'view.pane', 'view.reading'] },
+    'view.grid', 'view.gridsnap', 'view.gridsize', '-', 'view.pane', 'view.reading', '-',
+    { label: '창 나누기', items: ['view.split.h', 'view.split.v', 'view.split.none'] }] },
   { label: '입력', items: [
     'insert.table', 'insert.picture', 'insert.equation', 'insert.chart', 'insert.video',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
@@ -60,6 +61,8 @@ export const MENUS = [
     'table.sum', 'table.avg', 'table.prod', 'table.formula', 'table.sort', '-',
     'table.style', 'table.fill', { label: '뒤집기', items: ['table.flipH', 'table.flipV', 'table.transpose'] },
     { label: '숫자 서식', items: ['table.comma', 'table.uncomma', 'table.numfmt'] }, 'table.chart', '-', 'table.toText'] },
+  // 창: the open documents (js/doctabs.js). The split view is in 보기.
+  { label: '창', items: ['window.list', 'window.next', 'window.prev', '-', 'file.close', 'window.closeothers'] },
 ];
 
 const FILL = `<label class="swatch" title="셀 배경색"><svg viewBox="0 0 20 20"><path d="M4 16h12 M6 12l4-8 4 8z" /></svg><span class="bar" id="tb-fill-bar"></span><input type="color" id="tb-fill" value="#ffff99"></label>`;

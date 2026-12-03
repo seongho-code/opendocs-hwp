@@ -6,7 +6,7 @@
 // refuses a bad value with a 400, and kept on the client when the server cannot be reached.
 //
 //   edit   기본 글꼴·크기 of new documents, 커서 이동 (글자/줄), 빈 글머리표에서 Enter, 삽입/수정, 되돌리기 단계
-//   file   자동 저장 (켜기, 간격), 백업 복사본, 최근 문서 수, 기본 저장 형식
+//   file   자동 저장 (켜기, 간격), 백업 복사본, 최근 문서 수, 기본 저장 형식, 새 문서·열기를 새 탭으로 (newTab, js/doctabs.js)
 //   view   기본 확대 배율, 눈금자, 단위, 선택 색 and the 보기 toggles (문단 부호, 투명 선, 격자, 격자 맞춤, 격자 간격)
 //   fonts  the faces listed first and the substitutes for faces that are not installed
 
@@ -32,7 +32,7 @@ export function defaults() {
   return {
     version: VERSION,
     edit: { face: '', size: 10, move: 'char', endList: true, overwrite: false, undoSteps: 500 },
-    file: { autosave: true, interval: 20, backup: false, recent: 8, format: 'hwpx' },
+    file: { autosave: true, interval: 20, backup: false, recent: 8, format: 'hwpx', newTab: true },
     view: { zoom: '100', ruler: false, unit: 'mm', selColor: '#2463eb', paraMarks: false, transparent: true, grid: false, snap: true,
       gridSize: 1417 },
     fonts: { first: [], subst: {} },
@@ -73,7 +73,7 @@ export function sanitize(raw) {
     file: {
       autosave: bool(f.autosave, d.file.autosave), interval: num(f.interval, 5, 3600, d.file.interval, true),
       backup: bool(f.backup, d.file.backup), recent: num(f.recent, 1, 20, d.file.recent, true),
-      format: FORMATS.includes(f.format) ? f.format : d.file.format,
+      format: FORMATS.includes(f.format) ? f.format : d.file.format, newTab: bool(f.newTab, d.file.newTab),
     },
     view: {
       zoom: ZOOMS.includes(v.zoom) ? v.zoom : d.view.zoom, ruler: bool(v.ruler, d.view.ruler),
@@ -279,6 +279,7 @@ export function openPrefsDialog({ editor, toast, faces = () => [] }) {
     row('백업 복사본', h('label', { class: 'inline' }, check('pf-backup', c.file.backup), ' 저장할 때 이전 파일을 .bak으로 보관')),
     row('최근 문서 수', number('pf-recent', c.file.recent, { min: 1, max: 20, step: 1 })),
     row('기본 저장 형식', select('pf-format', [['hwpx', 'HWPX'], ['hwp', 'HWP 5.0']], c.file.format)),
+    row('새 문서·열기', h('label', { class: 'inline' }, check('pf-newtab', c.file.newTab), ' 새 탭으로 열기 (끄면 지금 문서를 바꿉니다)')),
   ];
   const viewRows = [
     row('기본 확대 배율', select('pf-zoom', ZOOM_NAMES, c.view.zoom)),
@@ -329,7 +330,7 @@ export function openPrefsDialog({ editor, toast, faces = () => [] }) {
       saveConfig({ ...loadConfig(), on: q(d, 'pf-autocorrect').checked });
       setPrefs({
         edit: { face: faceName, size, move: value('pf-move'), endList: q(d, 'pf-endlist').checked, overwrite: value('pf-overwrite') === 'true', undoSteps: undo },
-        file: { autosave: q(d, 'pf-autosave').checked, interval, backup: q(d, 'pf-backup').checked, recent, format: value('pf-format') },
+        file: { autosave: q(d, 'pf-autosave').checked, interval, backup: q(d, 'pf-backup').checked, recent, format: value('pf-format'), newTab: q(d, 'pf-newtab').checked },
         view: { zoom: value('pf-zoom'), ruler: q(d, 'pf-ruler').checked, unit: value('pf-unit'), selColor: value('pf-sel') },
         fonts: { first: firsts, subst },
       });

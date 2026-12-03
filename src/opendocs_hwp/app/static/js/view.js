@@ -102,8 +102,9 @@ export function setupViewUi({ editor, $, toast }) {
   };
 
   const avail = () => {
-    const w = workspace.clientWidth - 2 * PAD;
-    const hgt = workspace.clientHeight - 2 * PAD;
+    const sc = editor.split?.view()?.scroller || workspace; // (the focused pane of 창 나누기)
+    const w = sc.clientWidth - 2 * PAD;
+    const hgt = sc.clientHeight - 2 * PAD;
     return { w: Math.max(w, 100), h: Math.max(hgt, 100) };
   };
 
@@ -114,31 +115,36 @@ export function setupViewUi({ editor, $, toast }) {
 
   function showZoom() {
     const known = ['50', '75', '100', '125', '150', '200'];
-    const pct = Math.round(editor.zoom * 100);
+    const pct = Math.round(editor.activeZoom() * 100);
     const custom = select.querySelector('option[value="custom"]');
-    if (['fit', 'page', 'two', 'multi'].includes(state.mode)) select.value = state.mode;
+    const second = !!editor.split?.view();
+    if (!second && ['fit', 'page', 'two', 'multi'].includes(state.mode)) select.value = state.mode;
+    else if (second && ['fit', 'page'].includes(editor.split.zoomMode)) select.value = editor.split.zoomMode;
     else if (known.includes(String(pct))) { select.value = String(pct); custom.hidden = true; }
     else { custom.textContent = `${pct}%`; custom.hidden = false; select.value = 'custom'; }
   }
 
   // Apply a mode: a percentage ("125"), 'fit' (폭 맞춤), 'page' (쪽 맞춤), 'two' (두 쪽) or 'multi' (여러 쪽).
-  function setMode(mode) {
+  // `primary`: the first pane even when the second one has the focus (a resize refits the first pane's own mode).
+  function setMode(mode, { primary = false } = {}) {
     if (!editor.layout) return;
-    state.mode = mode;
+    const second = !primary && !!editor.split?.view(); // the focused pane of 창 나누기 is the second one: only its zoom changes
+    if (!second) state.mode = mode;
     const size = pageSize();
-    const a = avail();
-    setSpread(mode === 'two' || mode === 'multi');
-    let zoom = editor.zoom;
+    const a = primary ? { w: Math.max(workspace.clientWidth - 2 * PAD, 100), h: Math.max(workspace.clientHeight - 2 * PAD, 100) } : avail();
+    if (!second) setSpread(mode === 'two' || mode === 'multi');
+    let zoom = primary ? editor.zoom : editor.activeZoom();
     if (mode === 'fit') zoom = a.w / size.w;
     else if (mode === 'page') zoom = Math.min(a.w / size.w, a.h / size.h);
     else if (mode === 'two') zoom = Math.min((a.w - GAP) / (2 * size.w), a.h / size.h);
     else if (mode === 'multi') zoom = 0.4;
     else zoom = Number(mode) / 100;
-    editor.setZoom(clamp(zoom));
+    if (primary) editor.setPrimaryZoom(clamp(zoom));
+    else editor.setZoom(clamp(zoom));
     showZoom();
   }
 
-  const refit = () => { if (['fit', 'page', 'two'].includes(state.mode)) setMode(state.mode); };
+  const refit = () => { if (['fit', 'page', 'two'].includes(state.mode)) setMode(state.mode, { primary: true }); };
 
   select.addEventListener('change', e => {
     const v = e.target.value;
@@ -164,7 +170,7 @@ export function setupViewUi({ editor, $, toast }) {
     const left = workspace.scrollLeft;
     const top = workspace.scrollTop;
     state.mode = String(Math.round(after * 100));
-    editor.setZoom(after);
+    editor.setPrimaryZoom(after);
     workspace.scrollLeft = (left + cx) * ratio - cx;
     workspace.scrollTop = (top + cy) * ratio - cy;
     showZoom();
@@ -218,7 +224,14 @@ export function setupViewUi({ editor, $, toast }) {
   readBtn?.addEventListener('click', () => setReading(!state.reading));
   exitBtn?.addEventListener('click', () => setReading(false));
 
-  const api = { setMode, setOutline, setReading, refit, state, toast };
+  // The zoom mode of one document tab (js/doctabs.js keeps it with the tab; the zoom itself is an editor field).
+  const save = () => ({ mode: state.mode, spread: state.spread });
+  const restore = saved => {
+    state.mode = saved?.mode || '100';
+    setSpread(!!saved?.spread);
+    showZoom();
+  };
+  const api = { setMode, setOutline, setReading, refit, state, toast, save, restore };
   editor.viewUi = api;
   return api;
 }

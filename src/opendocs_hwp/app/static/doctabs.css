@@ -1,0 +1,39 @@
+/* 문서 탭 (js/doctabs.js), 창 나누기 (js/split.js) */
+
+.doctabs {
+  display: flex; align-items: stretch; gap: 2px; padding: 3px 8px 0; overflow-x: auto; overflow-y: hidden; flex: 0 0 auto;
+  background: #e9edf4; border-bottom: 1px solid var(--line); min-height: 27px; scrollbar-width: thin;
+}
+.dtab {
+  display: flex; align-items: center; gap: 6px; max-width: 220px; min-width: 70px; padding: 3px 4px 3px 10px; cursor: pointer;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: #dde3ee; color: var(--muted);
+  font-size: 12.5px; white-space: nowrap; user-select: none; flex: 0 1 auto;
+}
+.dtab:hover { background: #f3f5fa; }
+.dtab.on { background: #fff; color: var(--text); border-color: var(--line); font-weight: 600; margin-bottom: -1px; padding-bottom: 4px; }
+.dtab .dt-name { overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
+.dtab .dt-dot { color: #d97706; font-size: 9px; flex: none; }
+.dtab .dt-dot[hidden] { display: none; }
+.dtab .dt-close { border: 0; background: none; border-radius: 4px; width: 18px; height: 18px; line-height: 16px; padding: 0; cursor: pointer; color: inherit; font-size: 15px; flex: none; }
+.dtab .dt-close:hover { background: rgba(15, 23, 42, 0.12); }
+
+#doclist-dialog .doclist { max-height: 320px; min-width: 420px; }
+#doclist .doc-item { display: flex; gap: 10px; align-items: baseline; padding: 5px 8px; cursor: pointer; border-radius: 5px; }
+#doclist .doc-item:hover, #doclist .doc-item:focus { background: #eef2fb; outline: none; }
+#doclist .doc-item.on { background: #dbe6fd; font-weight: 600; }
+#doclist .dl-no { color: var(--muted); width: 1.5em; }
+#doclist .dl-dot { color: #d97706; font-size: 9px; }
+#doclist .dl-path { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: normal; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+
+/* 창 나누기: #panes holds the editor's own scroller (#workspace) and the second pane */
+#mainrow > #panes { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#panes.split-v { flex-direction: row; }
+#panes > #workspace { flex: 1 1 0; min-height: 0; min-width: 0; }
+#pane2 { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; border-top: 3px solid var(--line); background: var(--bg, #f4f5f7); }
+#pane2[hidden] { display: none; }
+#panes.split-v #pane2 { border-top: 0; border-left: 3px solid var(--line); }
+#pane2.on { border-color: var(--accent); }
+#pane2 .p2-bar { display: flex; align-items: center; gap: 8px; padding: 2px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); background: #eef0f4; flex: 0 0 auto; }
+#pane2 .p2-bar select { font: inherit; padding: 1px 4px; border-radius: 5px; border: 1px solid var(--line); background: #fff; }
+#pane2 .p2-bar #p2-close { margin-left: auto; border: 0; background: none; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 6px; }
+#workspace2 { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; outline: none; }
