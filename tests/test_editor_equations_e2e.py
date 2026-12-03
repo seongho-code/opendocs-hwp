@@ -174,6 +174,7 @@ def test_toolbar_button_templates_and_delete(server, chrome, tmp_path):
     chrome.js("[...document.querySelectorAll('#equation-dialog .eq-tpl')].find(b => b.textContent === '분수').click()")
     assert chrome.js("document.querySelector('#eq-script').value") == "{} over {}"
     assert chrome.js("document.querySelector('#eq-script').selectionStart") == 1  # the caret sits inside the first braces
+    chrome.js("document.querySelector('#equation-dialog .eq-tab[data-group=greek]').click()")
     chrome.js("[...document.querySelectorAll('#equation-dialog .eq-tpl')].find(b => b.textContent === 'α').click()")
     assert chrome.js("document.querySelector('#eq-script').value").startswith("{alpha ")
     chrome.js("document.querySelector('#eq-size').value = '0'; document.querySelector('#eq-size').dispatchEvent(new Event('input'))")
@@ -212,3 +213,142 @@ def test_an_equation_in_a_table_cell_and_the_line_keeps_its_baseline(server, chr
     assert page.errors() == []
     (saved,) = read_back(path, hwp)
     assert saved["eq"]["script"] == "{a} over {b}"
+
+
+# -- the palette, the live preview, error marks, history, copying, the new fields ---------------------------
+
+
+def open_dialog(chrome, page):
+    page.click(*page.line_point("s0", 0, end=True))
+    chrome.js("document.querySelector('#tb-equation').click()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+
+
+def test_palette_groups_templates_caret_and_tab(server, chrome, tmp_path):
+    page = Page(chrome, server, sample(tmp_path / "p.hwpx"))
+    open_dialog(chrome, page)
+    groups = chrome.js("[...document.querySelectorAll('#equation-dialog .eq-tab')].map(t => t.dataset.group)")
+    assert groups == ["structures", "brackets", "operators", "relations", "arrows", "greek", "accents", "matrices"]
+    for g in groups:  # every group shows buttons and each template makes a drawable preview
+        chrome.js(f"document.querySelector('#equation-dialog .eq-tab[data-group={g}]').click()")
+        n = chrome.js("document.querySelectorAll('#equation-dialog .eq-palette .eq-tpl').length")
+        assert n >= 9, g
+        chrome.js("""(() => { const a = document.querySelector('#eq-script'); a.value = '';
+          document.querySelector('#equation-dialog .eq-palette .eq-tpl').click(); })()""")
+        assert chrome.js("document.querySelector('#eq-preview svg') !== null"), g
+        assert chrome.js("document.querySelector('#eq-error').textContent") == "", g
+    # a template with blanks: caret in the first {}, Tab to the next one
+    chrome.js("document.querySelector('#equation-dialog .eq-tab[data-group=structures]').click(); document.querySelector('#eq-script').value = ''")
+    chrome.js("[...document.querySelectorAll('#equation-dialog .eq-tpl')].find(b => b.textContent === '분수').click()")
+    assert chrome.js("document.querySelector('#eq-script').value") == "{} over {}"
+    chrome.js("(() => { const a = document.querySelector('#eq-script'); a.setRangeText('1', 1, 1, 'end'); a.setSelectionRange(2, 2); })()")
+    chrome.key("Tab")
+    assert chrome.js("document.querySelector('#eq-script').selectionStart") == 10  # inside the second {}
+    chrome.js("document.querySelector('#equation-dialog .eq-tab[data-group=matrices]').click()")
+    chrome.js("document.querySelector('#eq-script').value = ''")
+    chrome.js("[...document.querySelectorAll('#equation-dialog .eq-tpl')].find(b => b.textContent === '( ) 행렬').click()")
+    assert chrome.js("document.querySelector('#eq-script').value") == "pmatrix {a & b # c & d}"
+    assert chrome.js("document.querySelectorAll('#eq-preview svg path').length") >= 2
+    assert page.errors() == []
+
+
+def test_unbalanced_braces_are_marked_and_the_script_is_saved_unchanged(server, chrome, tmp_path):
+    path = sample(tmp_path / "b.hwpx")
+    page = Page(chrome, server, path)
+    open_dialog(chrome, page)
+    script = "{a over {b} left ( x "
+    type_script(page, script)
+    assert chrome.js("document.querySelectorAll('#equation-dialog .eq-backdrop mark.eq-bad').length") == 2
+    warn = chrome.js("document.querySelector('#eq-warn').textContent")
+    assert "{" in warn and "right" in warn and "1줄" in warn
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")  # still saved: the script is what the user wrote
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    (e,) = eqs(page)
+    assert e["eq"]["script"] == script
+    page.save()
+    (back,) = read_back(path, False)
+    assert back["eq"]["script"] == script
+    assert page.errors() == []
+
+
+def test_a_script_that_cannot_be_drawn_shows_an_error_box(server, chrome, tmp_path):
+    page = Page(chrome, server, sample(tmp_path / "x.hwpx"))
+    open_dialog(chrome, page)
+    deep = "{" * 3000
+    type_script(page, deep)
+    assert "수식을 그릴 수 없습니다" in chrome.js("document.querySelector('#eq-error').textContent")
+    assert chrome.js("document.querySelector('#eq-preview svg rect') !== null")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    (e,) = eqs(page)
+    assert e["eq"]["script"] == deep and e["width"] > 0
+    assert chrome.js("document.querySelectorAll('.page svg.content g.equation').length") >= 1
+    assert page.errors() == []
+
+
+def test_history_and_copy(server, chrome, tmp_path):
+    page = Page(chrome, server, sample(tmp_path / "h.hwpx"))
+    chrome.js("localStorage.removeItem('opendocs-hwp.equation-history')")
+    open_dialog(chrome, page)
+    type_script(page, "alpha + beta")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    assert chrome.js("JSON.parse(localStorage.getItem('opendocs-hwp.equation-history'))") == ["alpha + beta"]
+    chrome.js("editor.openEquationDialog()")  # the new equation is selected: edit it
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    type_script(page, "x^2")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    assert chrome.js("JSON.parse(localStorage.getItem('opendocs-hwp.equation-history'))") == ["x^2", "alpha + beta"]
+    chrome.js("editor.openEquationDialog()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    opts = chrome.js("[...document.querySelectorAll('#eq-history option')].map(o => o.value)")
+    assert opts == ["", "x^2", "alpha + beta"]
+    chrome.js("(() => { const s = document.querySelector('#eq-history'); s.value = 'alpha + beta'; s.dispatchEvent(new Event('change')); })()")
+    assert chrome.js("document.querySelector('#eq-script').value") == "alpha + beta"
+    chrome.js("document.querySelector('#eq-copy').click()")
+    chrome.wait("document.querySelector('#eq-copy').textContent !== '스크립트 복사'")
+    chrome.js("document.querySelector('#equation-dialog-cancel').click()")
+    # a broken history store is just an empty list
+    chrome.js("localStorage.setItem('opendocs-hwp.equation-history', '{not json')")
+    chrome.js("editor.openEquationDialog()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    assert chrome.js("document.querySelectorAll('#eq-history option').length") == 1
+    chrome.js("document.querySelector('#equation-dialog-cancel').click()")
+    assert page.errors() == []
+
+
+@FORMATS
+def test_size_colour_baseline_and_font_edits_are_saved(server, chrome, tmp_path, hwp):
+    path = sample(tmp_path / ("f.hwp" if hwp else "f.hwpx"), hwp=hwp)
+    page = Page(chrome, server, path)
+    open_dialog(chrome, page)
+    type_script(page, "{a} over {b}")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    page.save()
+    (first,) = read_back(path, hwp)
+    # edit only the font name, the colour and the baseline: the script and the box stay
+    chrome.js("editor.openEquationDialog()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    chrome.js("""(() => { const set = (id, v) => { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('input')); };
+      set('#eq-font', 'MyEqFont'); set('#eq-color', '#00aa00'); set('#eq-baseline', '40'); })()""")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    (e,) = eqs(page)
+    assert (e["eq"]["font"], e["eq"]["color"], e["eq"]["baseLine"]) == ("MyEqFont", "#00AA00", 40)
+    assert (e["width"], e["height"]) == (first["width"], first["height"])
+    page.save()
+    (back,) = read_back(path, hwp)
+    assert (back["eq"]["font"], back["eq"]["color"], back["eq"]["baseLine"]) == ("MyEqFont", "#00AA00", 40)
+    assert back["eq"]["script"] == "{a} over {b}" and (back["width"], back["height"]) == (first["width"], first["height"])
+    # a bigger size re-measures the box; an explicit baseline is kept
+    chrome.js("editor.openEquationDialog()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    chrome.js("(() => { const e = document.querySelector('#eq-size'); e.value = '20'; e.dispatchEvent(new Event('input')); })()")
+    chrome.js("document.querySelector('#equation-dialog-ok').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
+    page.save()
+    (big,) = read_back(path, hwp)
+    assert big["eq"]["size"] == 2000 and big["width"] > first["width"] * 1.5 and big["eq"]["font"] == "MyEqFont"
+    assert page.errors() == []

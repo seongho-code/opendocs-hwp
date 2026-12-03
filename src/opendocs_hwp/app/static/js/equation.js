@@ -11,7 +11,8 @@
 
 import * as M from './model.js';
 import { flatten } from './layout.js';
-import { layoutEquation, measureEquation } from './eqlayout.js';
+import { layoutEquation, measureEquation, checkScript } from './eqlayout.js';
+import { GROUPS } from './eqpalette.js';
 
 const DEFAULT_VERSION = 'Equation Version 60';
 const DEFAULT_FONT = 'HYhwpEQ';
@@ -19,17 +20,31 @@ const MIN_PT = 1;
 const MAX_PT = 200;
 const PX = 96 / 7200;
 
-// buttons of the dialog: [label, text inserted; "|" marks the caret]
-const TEMPLATES = [
-  ['분수', '{|} over {}'], ['제곱근', 'sqrt {|}'], ['n제곱근', 'root {|} of {}'], ['위 첨자', '^{|}'], ['아래 첨자', '_{|}'],
-  ['합', 'sum _{k=1} ^{|n}'], ['곱', 'prod _{k=1} ^{|n}'], ['적분', 'int _{|a} ^{b}'], ['극한', 'lim _{|x -> 0}'],
-  ['괄호', 'left ( {|} right )'], ['행렬', 'matrix {|a & b # c & d}'], ['경우', 'cases {|x # y}'], ['벡터', 'vec {|a}'],
-  ['위 줄', 'bar {|x}'],
-];
-const SYMBOLS = [['α', 'alpha'], ['β', 'beta'], ['γ', 'gamma'], ['δ', 'delta'], ['θ', 'theta'], ['λ', 'lambda'],
-  ['μ', 'mu'], ['π', 'pi'], ['σ', 'sigma'], ['φ', 'phi'], ['ω', 'omega'], ['Δ', 'Delta'], ['Σ', 'Sigma'], ['Ω', 'Omega'],
-  ['×', 'times'], ['÷', 'div'], ['±', 'pm'], ['≤', 'le'], ['≥', 'ge'], ['≠', 'ne'], ['≈', 'approx'], ['∞', 'inf'],
-  ['→', 'rarrow'], ['⇒', 'RARROW'], ['∂', 'partial'], ['∇', 'nabla']];
+const HISTORY_KEY = 'opendocs-hwp.equation-history';
+const HISTORY_MAX = 20;
+
+// Recent equations (localStorage; a missing or broken store just gives an empty list).
+export function loadHistory() {
+  try {
+    const v = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    return Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, HISTORY_MAX) : [];
+  } catch (err) { return []; }
+}
+export function rememberEquation(script) {
+  if (!script.trim()) return;
+  try {
+    const list = [script, ...loadHistory().filter(x => x !== script)].slice(0, HISTORY_MAX);
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+  } catch (err) { /* private window or full store: no history */ }
+}
+
+// Where the caret goes next: the next empty `{}` after `from` (the caret lands between the braces), else -1.
+export function nextBlank(text, from) {
+  const m = /\{\s*\}/g;
+  m.lastIndex = from;
+  const r = m.exec(text);
+  return r ? r.index + 1 : -1;
+}
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -107,7 +122,7 @@ const methods = {
   },
 
   // Insert a new equation at the caret (replacing the selection); the equation ends up selected.
-  insertEquation({ script, size, color }) {
+  insertEquation({ script, size, color, baseLine, font }) {
     const { doc, pos } = this.withoutSelection();
     const box = measureEquation(script, size);
     const tmp = M.newTmp();
@@ -116,7 +131,7 @@ const methods = {
       zOrder: 0, outMargin: [56, 56, 0, 0],
       pos: { vertRelTo: 'PARA', vertAlign: 'TOP', horzRelTo: 'PARA', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0,
         flowWithText: true, textWrap: 'TOP_AND_BOTTOM' },
-      eq: { script, size, color, lineMode: 'CHAR', baseLine: box.baseLine, version: DEFAULT_VERSION, font: DEFAULT_FONT },
+      eq: { script, size, color, lineMode: 'CHAR', baseLine: baseLine ?? box.baseLine, version: DEFAULT_VERSION, font: font || DEFAULT_FONT },
     };
     const r = M.insertChunks(doc, pos, [[item]]);
     const start = { list: pos.list, para: pos.para, off: pos.off };
@@ -146,13 +161,18 @@ export function openEquationDialog(editor, item) {
   document.getElementById('equation-dialog')?.remove();
   const eq = item?.eq || null;
   const size0 = eq ? eq.size : defaultSize(editor);
-  const area = h('textarea', { id: 'eq-script', rows: '5', spellcheck: 'false', autocomplete: 'off', class: 'eq-script' });
+  const area = h('textarea', { id: 'eq-script', rows: '5', spellcheck: 'false', autocomplete: 'off', class: 'eq-script', wrap: 'off' });
   area.value = eq ? eq.script : '';
+  const back = h('div', { class: 'eq-backdrop', 'aria-hidden': 'true' });
   const preview = h('div', { id: 'eq-preview', class: 'eq-preview' });
   const err = h('div', { id: 'eq-error', class: 'eq-error' });
+  const warn = h('div', { id: 'eq-warn', class: 'eq-warn' });
   const size = h('input', { id: 'eq-size', type: 'number', min: String(MIN_PT), max: String(MAX_PT), step: '0.5', class: 'num', value: String(size0 / 100) });
   const color = h('input', { id: 'eq-color', type: 'color', value: (eq?.color || '#000000').toLowerCase() });
-  const palette = h('div', { class: 'eq-palette' });
+  const baseIn = h('input', { id: 'eq-baseline', type: 'number', min: '0', max: '100', step: '1', class: 'num', value: String(eq ? eq.baseLine : 0) });
+  const fontIn = h('input', { id: 'eq-font', type: 'text', maxlength: '64', value: eq ? (eq.font ?? DEFAULT_FONT) : DEFAULT_FONT });
+  let baseTouched = false;
+
   const insertText = text => {
     const at = text.indexOf('|');
     const t = text.replace('|', '');
@@ -164,21 +184,63 @@ export function openEquationDialog(editor, item) {
     area.focus();
     update();
   };
-  for (const [label, text] of TEMPLATES) {
-    palette.append(h('button', { type: 'button', class: 'eq-tpl', title: text.replace('|', ''), text: label }));
-    palette.lastChild.addEventListener('click', () => insertText(text));
+  // palette: one tab per group, the buttons of the chosen group below
+  const tabs = h('div', { class: 'eq-tabs', role: 'tablist' });
+  const panel = h('div', { class: 'eq-palette', id: 'eq-palette' });
+  const showGroup = id => {
+    for (const t of tabs.children) t.classList.toggle('active', t.dataset.group === id);
+    panel.textContent = '';
+    const g = GROUPS.find(x => x[0] === id) || GROUPS[0];
+    for (const [label, text, title] of g[2]) {
+      const b = h('button', { type: 'button', class: 'eq-tpl', title: title || text.replace('|', '').trim(), 'data-tpl': text, text: label });
+      b.addEventListener('mousedown', e => e.preventDefault());
+      b.addEventListener('click', () => insertText(text));
+      panel.append(b);
+    }
+  };
+  for (const [id, name] of GROUPS) {
+    const t = h('button', { type: 'button', class: 'eq-tab', 'data-group': id, text: name, role: 'tab' });
+    t.addEventListener('click', () => showGroup(id));
+    tabs.append(t);
   }
-  const symbols = h('div', { class: 'eq-palette eq-symbols' });
-  for (const [glyph, word] of SYMBOLS) {
-    symbols.append(h('button', { type: 'button', class: 'eq-tpl', title: word, text: glyph }));
-    symbols.lastChild.addEventListener('click', () => insertText(`${word} `));
-  }
+  showGroup(GROUPS[0][0]);
+
+  // recent equations and copying the script
+  const histSel = h('select', { id: 'eq-history', class: 'eq-history', title: '최근 수식' });
+  const fillHistory = () => {
+    histSel.textContent = '';
+    histSel.append(h('option', { value: '', text: '최근 수식…' }));
+    for (const x of loadHistory()) histSel.append(h('option', { value: x, text: x.length > 48 ? `${x.slice(0, 48)}…` : x }));
+  };
+  fillHistory();
+  histSel.addEventListener('change', () => {
+    if (histSel.value) { area.value = histSel.value; update(); area.focus(); }
+    histSel.value = '';
+  });
+  const copyBtn = h('button', { type: 'button', id: 'eq-copy', text: '스크립트 복사' });
+  copyBtn.addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(area.value); ok = true; } catch (e) { /* fall back below */ }
+    if (!ok) {
+      const keep = [area.selectionStart, area.selectionEnd];
+      area.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      area.setSelectionRange(keep[0], keep[1]);
+    }
+    copyBtn.textContent = ok ? '복사했습니다' : '복사할 수 없습니다';
+    setTimeout(() => { copyBtn.textContent = '스크립트 복사'; }, 1500);
+  });
+
   const dlg = h('dialog', { id: 'equation-dialog', class: 'fmt-dialog eq-dialog' });
   const form = h('form', { method: 'dialog' }, h('h2', { text: '수식 편집' }),
-    palette, symbols, area, h('div', { class: 'eq-label', text: '미리 보기' }), preview, err,
+    tabs, panel, h('div', { class: 'eq-wrap' }, back, area), warn,
+    h('div', { class: 'eq-tools' }, histSel, copyBtn),
+    h('div', { class: 'eq-label', text: '미리 보기' }), preview, err,
     h('div', { class: 'grid' },
       h('label', { class: 'row' }, h('span', { class: 'lbl', text: '글자 크기 (pt)' }), size),
-      h('label', { class: 'row' }, h('span', { class: 'lbl', text: '글자 색' }), color)),
+      h('label', { class: 'row' }, h('span', { class: 'lbl', text: '글자 색' }), color),
+      h('label', { class: 'row' }, h('span', { class: 'lbl', text: '기준선 (%)' }), baseIn),
+      h('label', { class: 'row' }, h('span', { class: 'lbl', text: '글꼴 이름' }), fontIn)),
     h('div', { class: 'buttons' }, h('button', { type: 'button', id: 'equation-dialog-cancel', text: '취소' }),
       h('button', { type: 'submit', id: 'equation-dialog-ok', class: 'primary', text: item ? '설정' : '넣기' })));
   dlg.append(form);
@@ -188,19 +250,59 @@ export function openEquationDialog(editor, item) {
     const v = Number(size.value);
     return Number.isFinite(v) && v >= MIN_PT && v <= MAX_PT ? Math.round(v * 100) : null;
   };
+  const baseline = () => {
+    const v = Number(baseIn.value);
+    return baseIn.value !== '' && Number.isInteger(v) && v >= 0 && v <= 100 ? v : null;
+  };
+  const escHtml = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  // the backdrop repeats the script with the offending braces marked (the textarea above it is transparent)
+  function mark() {
+    const text = area.value;
+    const bad = checkScript(text);
+    let html = '';
+    let at = 0;
+    for (const p of bad) {
+      if (p.at < at) continue;
+      html += escHtml(text.slice(at, p.at)) + `<mark class="eq-bad">${escHtml(text.slice(p.at, p.at + Math.max(1, p.len)))}</mark>`;
+      at = p.at + Math.max(1, p.len);
+    }
+    back.innerHTML = html + escHtml(text.slice(at)) + '\n';
+    back.scrollTop = area.scrollTop;
+    back.scrollLeft = area.scrollLeft;
+    warn.textContent = bad.length ? bad.map(p => {
+      const before = text.slice(0, p.at).split('\n');
+      return `${before.length}줄 ${before[before.length - 1].length + 1}칸: ${p.msg}`;
+    }).join(' / ') : '';
+    return bad;
+  }
   function update() {
     const units = points();
     err.textContent = units === null ? `글자 크기는 ${MIN_PT}~${MAX_PT} pt 사이여야 합니다.` : '';
+    if (baseline() === null) err.textContent = '기준선은 0~100 사이의 정수여야 합니다.';
+    mark();
     try {
+      const b = layoutEquation(area.value, { size: units ?? size0, color: color.value.toUpperCase() });
       preview.innerHTML = previewSvg(area.value, units ?? size0, color.value.toUpperCase());
+      preview.classList.toggle('bad', !!b.error);
+      if (b.error && !err.textContent) err.textContent = `수식을 그릴 수 없습니다: ${b.error} (저장하면 스크립트는 그대로 들어갑니다.)`;
+      if (!baseTouched && !eq) baseIn.value = String(measureEquation(area.value, units ?? size0).baseLine);
     } catch (e) {
       preview.textContent = '';
       err.textContent = `수식을 그릴 수 없습니다: ${e.message}`;
     }
   }
   area.addEventListener('input', update);
+  area.addEventListener('scroll', () => { back.scrollTop = area.scrollTop; back.scrollLeft = area.scrollLeft; });
+  // Tab jumps to the next empty {} blank after the caret; Shift+Tab and Tab without a blank behave as usual
+  area.addEventListener('keydown', e => {
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const at = nextBlank(area.value, area.selectionEnd);
+      if (at >= 0) { e.preventDefault(); area.setSelectionRange(at, at); }
+    }
+  });
   size.addEventListener('input', update);
   color.addEventListener('input', update);
+  baseIn.addEventListener('input', () => { baseTouched = true; update(); });
   update();
 
   form.addEventListener('submit', ev => {
@@ -208,19 +310,25 @@ export function openEquationDialog(editor, item) {
     const units = points();
     const script = area.value;
     if (!script.trim()) { err.textContent = '수식을 입력하세요.'; return; }
-    if (units === null) { update(); return; }
+    if (units === null || baseline() === null) { update(); return; }
+    const font = fontIn.value.trim() || DEFAULT_FONT;
     const col = color.value.toUpperCase();
+    rememberEquation(script);
     if (item) {
-      const patch = { eq: { script, size: units, color: col } };
-      if (script !== eq.script || units !== eq.size) {
+      const patch = { eq: { script, size: units, color: col, font } };
+      const changed = script !== eq.script || units !== eq.size;
+      if (changed) {
         const box = measureEquation(script, units);
-        patch.eq.baseLine = box.baseLine;
+        patch.eq.baseLine = baseTouched ? baseline() : box.baseLine;
         patch.width = box.width;
         patch.height = box.height;
+      } else {
+        patch.eq.baseLine = baseline();
       }
-      if (script !== eq.script || units !== eq.size || col !== eq.color) editor.setEquation(item.c, patch);
+      const same = !changed && col === eq.color && font === (eq.font ?? DEFAULT_FONT) && patch.eq.baseLine === eq.baseLine;
+      if (!same) editor.setEquation(item.c, patch);
     } else {
-      editor.insertEquation({ script, size: units, color: col });
+      editor.insertEquation({ script, size: units, color: col, baseLine: baseTouched ? baseline() : undefined, font });
     }
     dlg.close();
   });
