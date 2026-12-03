@@ -281,6 +281,19 @@ data = HwpFile.open("양식.hwp").to_hwpx()   # HWPX 바이트
   옮기지 못하는 것(연결된 외부 그림, 종류를 모르는 도형 그림자)은 `HwpError`로 알리고, 그림 채우기의 외부 그림은 경고와 함께 뺍니다.
   자세한 대응은 [docs/hwp5-to-hwpx.md](docs/hwp5-to-hwpx.md).
 
+### 다른 형식으로 내보내기·가져오기 (DOCX, ODT, TXT, HTML, Markdown)
+
+```sh
+.venv/bin/opendocs-hwp convert 문서.hwpx 문서.docx        # .odt, .txt, .html, .md도 같음 (입력은 .hwpx·.hwp·HWP 3.0)
+.venv/bin/opendocs-hwp convert 문서.hwp 문서.txt --option encoding=cp949 --option newline=crlf
+.venv/bin/opendocs-hwp convert 보고서.docx 보고서.hwpx    # .odt, .txt, .html, .md를 한글 문서(.hwpx·.hwp)로
+```
+
+- 내보내기는 사본을 씁니다. 표·그림·각주·글머리표·머리말 같은 서식은 그 형식이 담을 수 있는 만큼 옮기고, DOCX·ODT에서 뺀 것(도형, OLE, 차트 등)은 경고로 알립니다.
+  TXT·HTML·Markdown의 `--option`: `encoding`(utf-8, utf-8-bom, utf-16, cp949), `newline`(lf, crlf), `headers`(true면 머리말·꼬리말 포함),
+  `numbers`(개요 번호), HTML·Markdown의 그림 방식 등은 잘못된 키를 주면 오류 메시지에 나옵니다. 명령줄에서는 그림을 파일 안에 담습니다.
+- 가져오기는 HTML·Markdown의 그림을 `data:` 주소나 그 파일이 있는 폴더 안의 파일에서만 읽고, 네트워크에서는 받지 않습니다.
+
 ### HWP 3.0(한글 3.x/97) 문서 바꾸기
 
 ```sh

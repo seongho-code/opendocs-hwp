@@ -8,6 +8,10 @@
     opendocs-hwp convert IN.hwp OUT.hwpx         write an HWP 5.0 document as HWPX
     opendocs-hwp convert IN OUT.hwp --distribution [--password PW] [--no-print] [--no-copy]   write a 배포용 문서
     opendocs-hwp convert OLD.hwp OUT.hwpx|.hwp   an HWP 3.0 file (found by its signature) as HWPX or HWP 5.0
+    opendocs-hwp convert IN OUT.docx|.odt|.txt|.html|.md [--option KEY=VALUE ...]
+                                                 export a copy in another format (--option: see the error for keys)
+    opendocs-hwp convert IN.docx|.odt|.txt|.html|.md OUT.hwpx|.hwp
+                                                 import another format as a new 한글 document
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
 """
@@ -155,9 +159,96 @@ def _convert_distribution(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+#: Extensions read by the importers (``opendocs_hwp.importers``): extension -> module name.
+_IMPORTS = {".docx": "docx", ".odt": "odt", ".txt": "text", ".html": "html", ".htm": "html", ".md": "markdown",
+            ".markdown": "markdown"}
+
+
+def _options(pairs: list[str]) -> dict:
+    """--option KEY=VALUE pairs as exporter options (true/false become booleans)."""
+    out: dict = {}
+    for key, value in _pairs(pairs, "--option"):
+        out[key] = {"true": True, "false": False}.get(value.lower(), value)
+    return out
+
+
+def _native_bytes(path: str) -> bytes:
+    """The bytes of an HWPX or HWP 5.0 document (an HWP 3.0 file is converted to HWPX first)."""
+    if _is_hwp3(path):
+        return hwp3_convert_ex(path)[0]
+    return Path(path).read_bytes()
+
+
+def _export(args: argparse.Namespace, key: str) -> int:
+    from .export import FORMATS
+
+    options = _options(args.option)
+    try:
+        data = _native_bytes(args.input)
+        if key in ("docx", "odt"):
+            if options:
+                print(f"{key} takes no --option", file=sys.stderr)
+                return 1
+            out, warnings = FORMATS[key][4](data)
+        else:
+            out, warnings = FORMATS[key][3](data, name=Path(args.output).stem, **options), []
+    except ValueError as exc:  # HwpError, Hwp3Error, a bad option
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    for line in warnings:
+        print(f"warning: {line}", file=sys.stderr)
+    Path(args.output).write_bytes(out)
+    print(f"wrote {args.output} ({FORMATS[key][0]})")
+    return 0
+
+
+def _import(args: argparse.Namespace, module: str, suffix: str) -> int:
+    import importlib
+
+    if suffix not in (".hwpx", ".hwp"):
+        print("the output name must end in .hwpx or .hwp", file=sys.stderr)
+        return 1
+    if args.option:
+        print("--option is for exporting", file=sys.stderr)
+        return 1
+    reader = importlib.import_module(f".importers.{module}", __package__)
+    source = Path(args.input)
+    try:
+        raw = source.read_bytes()
+        if hasattr(reader, "import_ex"):
+            data, warnings = reader.import_ex(raw)
+        else:
+            data, warnings = reader.import_(raw, base_dir=source.parent, name=source.name), []
+        if suffix == ".hwp":
+            data = hwpx_to_hwp(data)
+    except (ValueError, OSError) as exc:  # a damaged or hostile file (OfficeError is a ValueError)
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    for line in warnings:
+        print(f"warning: {line}", file=sys.stderr)
+    Path(args.output).write_bytes(data)
+    errors = [i for i in (validate_hwp(data) if suffix == ".hwp" else validate_hwpx(data)) if i.severity == "error"]
+    print(f"wrote {args.output}" + (f" ({len(errors)} validation error(s))" if errors else ""))
+    return 1 if errors else 0
+
+
 def _convert(args: argparse.Namespace) -> int:
+    from .export import format_for_path
+
+    foreign_out = format_for_path(args.output)
+    foreign_in = _IMPORTS.get(Path(args.input).suffix.lower())
+    if args.distribution and (foreign_out or foreign_in):
+        print("--distribution writes .hwp from a 한글 document", file=sys.stderr)
+        return 1
     if args.distribution:
         return _convert_distribution(args)
+    if foreign_in:
+        return _import(args, foreign_in, Path(args.output).suffix.lower())
+    if foreign_out:
+        return _export(args, foreign_out)
+    if args.option:
+        print("--option is for exporting to .docx, .odt, .txt, .html or .md", file=sys.stderr)
+        return 1
     for flag in ("password", "no_print", "no_copy"):
         if getattr(args, flag):
             print("--password, --no-print and --no-copy need --distribution", file=sys.stderr)
@@ -235,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
     convert.add_argument("--password", help="with --distribution: password needed to lift the distribution")
     convert.add_argument("--no-print", action="store_true", help="with --distribution: 인쇄 제한")
     convert.add_argument("--no-copy", action="store_true", help="with --distribution: 복사 제한")
+    convert.add_argument("--option", action="append", default=[], metavar="KEY=VALUE",
+                         help="exporter option for .txt/.html/.md (e.g. encoding=cp949, newline=crlf, headers=true)")
     convert.set_defaults(run=_convert)
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")
