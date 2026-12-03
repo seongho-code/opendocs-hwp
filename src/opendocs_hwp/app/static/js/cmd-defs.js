@@ -24,6 +24,7 @@ import { defineCompareCommands } from './compare.js';
 import { defineStyleIoCommands } from './styleio.js';
 import { defineFieldCommands } from './cmd-fields.js';
 import { defineConvCommands } from './cmd-conv.js';
+import { defineTableStyleCommands } from './table-style.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -38,6 +39,7 @@ export function defineBuiltins(registry, app) {
   defineMergeCommands(registry, app);
   defineCompareCommands(registry, app);
   defineStyleIoCommands(registry, app);
+  defineTableStyleCommands(registry, app);
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;

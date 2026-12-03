@@ -80,6 +80,13 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     addCmd('calc-avg', 'table.avg', { key: `${MOD}Shift+A` });
     addCmd('calc-prod', 'table.prod', { key: `${MOD}Shift+P` });
     addCmd('table-sort', 'table.sort', { label: '정렬…' });
+    addCmd('table-style', 'table.style');
+    addCmd('table-fill', 'table.fill');
+    addCmd('table-flip-h', 'table.flipH');
+    addCmd('table-flip-v', 'table.flipV');
+    addCmd('table-transpose', 'table.transpose');
+    addCmd('table-numfmt', 'table.numfmt');
+    addCmd('table-chart', 'table.chart');
     addCmd('table-to-text', 'table.toText');
   }
   if (!ts.inTable && sel) {

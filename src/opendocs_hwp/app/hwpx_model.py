@@ -1651,6 +1651,8 @@ class HwpxAdapter:
             for cell, tc in sorted((x for x in cells if x[0]["row"] == r), key=lambda x: x[0]["col"]):
                 tr.append(tc)
             tbl.insert(at + r, tr)
+        for zones in tbl.findall(HP + "cellzoneList"):  # the border fills of zones are for the old cells (HWP 5.0 drops them too)
+            tbl.remove(zones)
         tbl.set("rowCnt", str(rows))
         tbl.set("colCnt", str(it["cols"]))
         tbl.set("repeatHeader", "1" if it.get("repeatHeader") else "0")

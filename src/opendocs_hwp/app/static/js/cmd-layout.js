@@ -54,7 +54,9 @@ export const MENUS = [
     'table.noFill', 'table.borderOn', 'table.borderOff', '-',
     'table.props', 'table.grid', 'table.equalW', 'table.equalH', '-',
     'table.splitTable', 'table.joinTable', '-',
-    'table.sum', 'table.avg', 'table.prod', 'table.formula', 'table.sort', '-', 'table.toText'] },
+    'table.sum', 'table.avg', 'table.prod', 'table.formula', 'table.sort', '-',
+    'table.style', 'table.fill', { label: '뒤집기', items: ['table.flipH', 'table.flipV', 'table.transpose'] },
+    { label: '숫자 서식', items: ['table.comma', 'table.uncomma', 'table.numfmt'] }, 'table.chart', '-', 'table.toText'] },
 ];
 
 const FILL = `<label class="swatch" title="셀 배경색"><svg viewBox="0 0 20 20"><path d="M4 16h12 M6 12l4-8 4 8z" /></svg><span class="bar" id="tb-fill-bar"></span><input type="color" id="tb-fill" value="#ffff99"></label>`;

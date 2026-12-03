@@ -7,6 +7,7 @@ import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installTables2 } from './table-ops.js';
 import { installTableProps } from './tableprops.js';
+import { installTableStyle } from './table-style.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
@@ -1370,6 +1371,7 @@ installEditConv(Editor);
 installDropCap(Editor);
 installAutoCorrect(Editor);
 installTableProps(Editor);
+installTableStyle(Editor); // uses charts (installCharts) and the table methods
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
 installMerge(Editor);

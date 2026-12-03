@@ -281,6 +281,18 @@ export function defaultChart(type = 'col') {
   };
 }
 
+// A new chart item (new-control protocol) with character shape `cs`, inline at the default size.
+export function newChartItem(cs, chart) {
+  const tmp = M.newTmp();
+  return {
+    tmp, c: `~${tmp}`, cs, kind: 'ole', inline: true, width: DEFAULT_W, height: DEFAULT_H,
+    zOrder: 0, outMargin: [0, 0, 0, 0], className: '한글 차트',
+    pos: { vertRelTo: 'PARA', vertAlign: 'TOP', horzRelTo: 'COLUMN', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0,
+      flowWithText: true, textWrap: 'TOP_AND_BOTTOM' },
+    chart: cloneChart(chart),
+  };
+}
+
 const methods = {
   // {item, list, para, off, index} when the selection is exactly one chart.
   selectedChart() {
@@ -302,14 +314,7 @@ const methods = {
   // Insert a new chart at the caret (replacing the selection); the chart ends up selected.
   insertChart(chart) {
     const { doc, pos } = this.withoutSelection();
-    const tmp = M.newTmp();
-    const item = {
-      tmp, c: `~${tmp}`, cs: this.typingShape(doc, pos), kind: 'ole', inline: true, width: DEFAULT_W, height: DEFAULT_H,
-      zOrder: 0, outMargin: [0, 0, 0, 0], className: '한글 차트',
-      pos: { vertRelTo: 'PARA', vertAlign: 'TOP', horzRelTo: 'COLUMN', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0,
-        flowWithText: true, textWrap: 'TOP_AND_BOTTOM' },
-      chart: cloneChart(chart),
-    };
+    const item = newChartItem(this.typingShape(doc, pos), chart);
     const r = M.insertChunks(doc, pos, [[item]]);
     const start = { list: pos.list, para: pos.para, off: pos.off };
     this.commit(r.doc, { anchor: start, focus: { ...start, off: start.off + 1 } });
