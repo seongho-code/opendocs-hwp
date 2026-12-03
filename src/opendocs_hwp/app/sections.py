@@ -302,11 +302,11 @@ def hwpx_grid(sec_pr: ET.Element | None) -> dict:
 def hwpx_write_grid(root: ET.Element, grid: dict) -> bool:
     """Write ``grid`` into ``hp:secPr/hp:grid`` when it differs; True when something changed."""
     sec_pr = hwpx_sec_pr(root)
-    if sec_pr is None:
-        raise EditError("the section has no section definition")
     if isinstance(grid, dict) and same_grid(hwpx_grid(sec_pr), grid):
         return False
     new = check_grid(grid)
+    if sec_pr is None:
+        raise EditError("the section has no section definition")
     el = sec_pr.find(HP + "grid")
     if el is None:
         el = ET.Element(HP + "grid")
@@ -462,11 +462,12 @@ def hwp5_write_page(roots, page: dict) -> bool:
 
 def hwp5_write_grid(roots, grid: dict) -> bool:
     secd = hwp5_secd(roots)
-    if secd is None or len(secd.rec.data) < 14:
-        raise EditError("the section has no section definition")
-    if isinstance(grid, dict) and same_grid(hwp5_grid(secd.rec.data), grid):
+    have = hwp5_grid(secd.rec.data) if secd is not None else dict(NO_GRID)
+    if isinstance(grid, dict) and same_grid(have, grid):
         return False
     new = check_grid(grid)
+    if secd is None or len(secd.rec.data) < 14:
+        raise EditError("the section has no section definition")
     d = bytearray(secd.rec.data)
     (attr,) = struct.unpack_from("<I", d, 4)
     attr = (attr & ~(1 << 22)) | (1 << 22 if new["wonggoji"] else 0)

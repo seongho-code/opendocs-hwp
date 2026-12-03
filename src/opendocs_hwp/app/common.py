@@ -336,7 +336,17 @@ def check_unique_keys(model: dict) -> None:
 
     for sec in model["sections"]:
         visit_list(sec["paragraphs"])
-        for mp in sec.get("masterPages") or ():
+        mps = sec.get("masterPages") or ()
+        if not isinstance(mps, (list, tuple)):
+            raise EditError("bad master pages")
+        for mp in mps:
+            if not isinstance(mp, dict):
+                raise EditError("bad master page")
+            paras = mp.get("paragraphs") or []
+            if not isinstance(paras, list) or not all(
+                    isinstance(p, dict) and isinstance(p.get("items"), list) and all(isinstance(i, dict) for i in p["items"])
+                    for p in paras):
+                raise EditError("bad master page paragraphs")
             if mp.get("key"):
                 if mp["key"] in seen:
                     raise EditError(f"master page {mp['key']} appears twice")
