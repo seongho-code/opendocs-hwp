@@ -163,7 +163,7 @@ def test_menu_bar_keyboard_navigation(server, chrome, tmp_path):
     assert active(chrome) == "edit.selectall"
     chrome.key("ArrowUp")
     chrome.key("ArrowUp")  # wraps to the last item
-    assert active(chrome) == "edit.goto"
+    assert active(chrome) == "edit.clearctrl"  # the last item of 편집
     # Right moves to the next menu (보기) with its popup open; its first item is a submenu
     chrome.key("ArrowRight")
     assert chrome.js("document.querySelector('#mb-popup').getAttribute('aria-labelledby')") == "menu-2"

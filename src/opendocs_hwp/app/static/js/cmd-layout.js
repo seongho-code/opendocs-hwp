@@ -6,7 +6,7 @@
 export const MENUS = [
   { label: '파일', items: ['file.new', 'file.open', '-', 'file.save', 'file.saveas', '-', 'file.docinfo', 'page.setup', '-', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
-    'edit.find', 'edit.replace', 'edit.goto'] },
+    'edit.find', 'edit.replace', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
     { label: '확대 배율', items: ['view.zoom.50', 'view.zoom.75', 'view.zoom.100', 'view.zoom.125', 'view.zoom.150', 'view.zoom.200', '-',
       'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },
@@ -23,6 +23,7 @@ export const MENUS = [
     'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', 'insert.index', 'insert.indexrefresh', '-', 'field.refresh', '-', 'insert.file'] },
   { label: '서식', items: [
     'format.char', 'format.para', 'format.tabs', 'format.style', '-',
+    'format.copyshape', 'format.changecase', 'format.dropcap', '-',
     'format.bold', 'format.italic', 'format.underline', 'format.strike', 'format.sup', 'format.sub', '-',
     'format.bigger', 'format.smaller', '-',
     { label: '정렬', items: ['format.justify', 'format.left', 'format.center', 'format.right', 'format.distribute'] },
@@ -44,7 +45,7 @@ export const MENUS = [
     'review.author', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
-    'view.marks', 'file.docinfo', '-', 'tools.shortcuts'] },
+    'view.marks', 'file.docinfo', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
     'table.rowAbove', 'table.rowBelow', 'table.colLeft', 'table.colRight', 'table.delRow', 'table.delCol', 'table.delTable', '-',

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import struct
 
+from .. import dropcap as DC
 from ..hwpx.xmlwriter import Element
 from . import records as R
 from . import formobj as FO
@@ -59,7 +60,7 @@ class Common:
         a = self.attr
         return {"id": self.inst, "zOrder": self.z, "numberingType": self.numbering, "textWrap": self.wrap,
                 "textFlow": ["BOTH_SIDES", "LEFT_ONLY", "RIGHT_ONLY", "LARGEST_ONLY"][a >> 24 & 3],
-                "lock": 0, "dropcapstyle": "None", **extra}
+                "lock": 0, "dropcapstyle": DC.style_of(None, self.comment) or "None", **extra}
 
     def tail(self, el: Element, caption: Element | None, comment: bool = True) -> None:
         """hp:sz, hp:pos, hp:outMargin, the caption and hp:shapeComment, which end every object."""
