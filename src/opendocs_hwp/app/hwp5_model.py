@@ -141,6 +141,21 @@ def _parent_of(node: "Node", target: "Node") -> "Node | None":
     return None
 
 
+_NOT_PLAIN = re.compile("[\x00-\x1f\ud800-\udfff\U00010000-\U0010ffff]")  # (a pair is two WCHARs: positions differ)
+
+
+def _parent_map(root: "Node") -> "dict[int, Node]":
+    """id(node) -> its parent, for every node below ``root`` (what _parent_of finds, for all nodes at once)."""
+    out: dict[int, Node] = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        for c in n.children:
+            out[id(c)] = n
+            stack.append(c)
+    return out
+
+
 def _wstr(data: bytes, pos: int) -> tuple[str, int]:
     (n,) = struct.unpack_from("<H", data, pos)
     pos += 2
@@ -757,11 +772,53 @@ class Hwp5Adapter:
         d = rec.rec.data
         return [struct.unpack_from("<II", d, 8 * k) for k in range(len(d) // 8)] or [(0, 0)]
 
+    @staticmethod
+    def _plain_text(node: Node) -> str | None:
+        """The text of a paragraph that holds nothing but characters and its end mark (most of them), else None."""
+        rec = node.child(R.TAG_PARA_TEXT)
+        if rec is None:
+            return ""
+        data = rec.rec.data
+        text = data[: len(data) // 2 * 2].decode("utf-16-le", "surrogatepass")
+        if not text.endswith("\r") or _NOT_PLAIN.search(text, 0, len(text) - 1):
+            return None
+        return text[:-1]
+
+    def _plain_paragraph(self, text: str, shapes: list[tuple[int, int]]) -> tuple[list[dict], dict[int, int], int]:
+        """What the loop of _paragraph makes for plain text, a run at a time: (items, offsets, end shape)."""
+        if any(b[0] <= a[0] for a, b in zip(shapes, shapes[1:])):
+            return None  # (shape positions that do not increase: the general loop decides)
+        n = len(text)
+        bounds = [(0, shapes[0][1])] + shapes[1:] if shapes[0][0] > 0 else list(shapes)
+        items: list[dict] = []
+        for k, (at, cs) in enumerate(bounds):
+            if at >= n:
+                break
+            end = bounds[k + 1][0] if k + 1 < len(bounds) else n
+            chunk = text[at: min(end, n)]
+            if not chunk:
+                continue
+            if items and items[-1]["cs"] == cs:
+                items[-1] = {"t": items[-1]["t"] + chunk, "cs": cs}
+            else:
+                items.append({"t": chunk, "cs": cs})
+        ecs = bounds[0][1]
+        for at, cs in bounds:
+            if at > n:
+                break
+            ecs = cs
+        return items, dict(zip(range(n + 1), range(n + 1))), ecs
+
     def _paragraph(self, node: Node) -> dict:
         key = self.reg.key(node)
         _nchars, _mask, ps, st, brk = struct.unpack_from("<IIHBB", node.rec.data)
-        toks = self._tokens(node)
         shapes = self._shapes(node)
+        plain = self._plain_text(node)
+        fast = self._plain_paragraph(plain, shapes) if plain is not None else None
+        if fast is not None:
+            items, offsets, ecs = fast
+            return self._finish_paragraph(node, key, ps, st, brk, items, ecs, offsets)
+        toks = self._tokens(node)
         ctrls = [c for c in node.children if c.rec.tag == R.TAG_CTRL_HEADER]
 
         def shape_at(pos: int) -> int:
@@ -803,8 +860,12 @@ class Hwp5Adapter:
                     item |= TRK.mark_fields(mark["name"], mark["tc"], mark["id"], mark["paraend"])
                 items.append(item)
             pos += tok.width
+        return self._finish_paragraph(node, key, ps, st, brk, [_whole_chars(it) for it in merged_items(items)], ecs, offsets)
+
+    def _finish_paragraph(self, node: Node, key: str, ps: int, st: int, brk: int, items: list[dict], ecs: int,
+                          offsets: dict[int, int]) -> dict:
         paragraph = {"key": key, "ps": ps, "st": st, "pageBreak": bool(brk & 4), "columnBreak": bool(brk & 8),
-                     "ecs": ecs, "items": [_whole_chars(it) for it in merged_items(items)]}
+                     "ecs": ecs, "items": items}
         self.baseline[key] = shallow(paragraph)
         seg = node.child(R.TAG_PARA_LINE_SEG)
         if seg is not None and len(seg.rec.data) >= 36:
@@ -1878,21 +1939,32 @@ class Hwp5Adapter:
                     T2.hwp5_apply_props(ctrl, ch)
                     self.tprop_base[it["c"]] = T2.props_snapshot(it)
                     self._changed = True
+            parents = None  # (built on the first list) node -> its parent below this control: a table has thousands of lists
+            owners: dict[int, tuple[dict, dict]] = {}  # owner -> (its list groups by header, child positions)
             for lst in it.get("lists", ()):
                 if lst.pop("_built", False):
                     continue  # a caption made just now, its paragraphs are done
                 lh = self.reg.get(lst["key"])
-                owner = _parent_of(ctrl, lh)  # the control, or a drawing object inside it
-                group = next((g for g in self._list_groups(owner) if g[0] is lh), None) if owner else None
+                if parents is None:
+                    parents = _parent_map(ctrl)
+                owner = parents.get(id(lh))  # the control, or a drawing object inside it
+                info = None
+                if owner is not None:
+                    info = owners.get(id(owner))
+                    if info is None:
+                        info = owners[id(owner)] = ({id(g[0]): g for g in self._list_groups(owner)},
+                                                    {id(c): i for i, c in enumerate(owner.children)})
+                group = info[0].get(id(lh)) if info else None
                 if group is None:
                     raise EditError(f"list {lst['key']} is not in control {it['c']}")
                 _, old = group
-                start = next(i for i, c in enumerate(owner.children) if c is lh) + 1
+                start = info[1][id(lh)] + 1
                 new = self._apply_list(lst["paragraphs"], lh.rec.level, old[0] if old else lh)
                 if [id(n) for n in new] != [id(n) for n in old]:
                     owner.children[start: start + len(old)] = new
                     lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
                     self._changed = True
+                    owners.pop(id(owner), None)  # its children moved: look again
 
     def _apply_caption(self, ctrl: Node, it: dict) -> bool:
         """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""

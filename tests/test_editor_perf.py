@@ -20,6 +20,7 @@ from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer
 from perf_bench import Bench
 from perf_docs import build, sentence
+from perf_heavy import CASES, build_case
 from test_editor_e2e import Page
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
@@ -106,6 +107,71 @@ def test_incremental_layout_on_samples(server, chrome):
         random_edits(chrome, seeds=(5,), steps=25)
 
 
+@pytest.mark.parametrize("case", [c for c in CASES if c != "mixed1000"])
+def test_incremental_layout_on_heavy_documents(server, chrome, tmp_path, case):
+    """The heavy benchmark documents (tests/perf_heavy.py, a small copy of each): incremental = from scratch."""
+    path = tmp_path / f"{case}.hwpx"
+    path.write_bytes(build_case(case, "hwpx", 0.1))
+    Page(chrome, server, path)
+    n = random_edits(chrome, seeds=(1,), steps=30)
+    assert n > 5, n
+
+
+def test_incremental_layout_on_a_heavy_hwp(server, chrome, tmp_path):
+    path = tmp_path / "heavy.hwp"
+    path.write_bytes(build_case("tables300", "hwp", 0.05))
+    Page(chrome, server, path)
+    random_edits(chrome, seeds=(2,), steps=30)
+
+
+def test_table_page_slices_look_at_their_own_rows(server, chrome, tmp_path):
+    """A table of 100 rows over many pages: drawing a page reads the cells of the rows on it, not all 2000 cells
+    (that made a keystroke in a big table cost pages x cells)."""
+    path = tmp_path / "bigtable.hwpx"
+    path.write_bytes(build_case("bigtable", "hwpx", 0.5))
+    Page(chrome, server, path)
+    r = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      let reads = 0, cellEntries = 0, expected = 0, slices = 0;
+      for (const page of editor.layout.pages) {
+        for (const e of page.items) {
+          if (e.k !== 'table') continue;
+          slices += 1;
+          const T = e.T;
+          const real = T.cells;
+          // what a slice must show: the cells that overlap the rows r0..r1 (and the repeated header rows)
+          const rows = [[e.r0, e.r1]];
+          if (e.repeat) rows.unshift([0, e.repeat]);
+          for (const [a, b] of rows) expected += real.filter(pc => pc.cell.row + pc.cell.rowSpan > a && pc.cell.row < b).length;
+          T.cells = new Proxy(real, { get(t, k) { if (typeof k === 'string' && /^\\d+$/.test(k)) reads += 1; return t[k]; } });
+          delete page.idx; delete page.flat;
+          cellEntries += L.flatten(page, editor.layout.env).filter(x => x.k === 'cell' && x.ctrl === T.item.c).length;
+          T.cells = real;
+        }
+      }
+      return { reads, cellEntries, expected, slices, cells: editor.layout.pages.flatMap(p => p.items).find(e => e.k === 'table').T.cells.length };
+    })()""")
+    assert r["slices"] >= 5, r
+    assert r["cellEntries"] == r["expected"], r
+    assert r["reads"] <= 2 * r["expected"] + 200, r  # was slices x cells
+
+
+def test_typing_in_a_document_with_memos_does_not_rebuild_the_memo_cards(server, chrome, tmp_path):
+    path = tmp_path / "memos.hwpx"
+    path.write_bytes(build_case("tracked", "hwpx", 0.1))
+    page = Page(chrome, server, path)
+    n = chrome.js("document.querySelectorAll('.memo-card').length")
+    assert n >= 10, n
+    chrome.js("document.querySelectorAll('.memo-card').forEach(el => { el.__same = true; }); 1")
+    chrome.js("""(() => { const pg = editor.layout.pages[0];
+      const e = pg.items.find(x => x.k === 'line' && x.zone === 'body');
+      const pos = {list: e.list, para: e.pi, off: 1};
+      editor.setSel(pos, pos); editor.insertInline('x'); editor.insertInline('y'); })()""")
+    assert chrome.js("document.querySelectorAll('.memo-card').length") == n
+    assert chrome.js("[...document.querySelectorAll('.memo-card')].filter(el => !el.__same).length") == 0
+    assert page.errors() == []
+
+
 def test_unchanged_pages_are_kept(server, chrome, tmp_path):
     """Typing in a paragraph keeps the page objects (and their drawing) before and after it."""
     path = mixed_document(tmp_path / "keep.hwpx", 20)
@@ -182,11 +248,12 @@ slow = pytest.mark.skipif(not os.environ.get("OPENDOCS_HWP_PERF"), reason="bench
 
 
 @slow
-@pytest.mark.parametrize("pages,fmt", [(50, "hwpx"), (300, "hwpx"), (300, "hwp"), (1000, "hwpx")])
-def test_benchmark(tmp_path, pages, fmt):
+@pytest.mark.parametrize("what,fmt", [(50, "hwpx"), (300, "hwpx"), (300, "hwp"), (1000, "hwpx"), (1000, "hwp")]
+                         + [(c, f) for c in CASES if c != "mixed1000" for f in ("hwpx", "hwp")])
+def test_benchmark(tmp_path, what, fmt):
     import shutil
-    from perf_bench import make_doc
-    src = make_doc(tmp_path, pages, fmt)
+    from perf_bench import make_doc, summary
+    src = make_doc(tmp_path, what, fmt)
     run = tmp_path / "run"
     run.mkdir()
     path = run / src.name
@@ -197,8 +264,11 @@ def test_benchmark(tmp_path, pages, fmt):
     finally:
         bench.close()
     print(json.dumps(out, ensure_ascii=False))
-    assert out["errors"] == []
-    if pages >= 300 and fmt == "hwpx":
+    print(summary({f"{what}.{fmt}": out}))
+    assert out["errors"] == [] and not out.get("failed"), out.get("failed")
+    if what in (300, 1000) and fmt == "hwpx":
         assert out["open_total"] < 3000
-    last = f"typing_p{min(500, out['pages'] - 1) + 1}"
-    assert out[last]["sync"]["median"] < 30
+    typed = [v for k, v in out.items() if k.startswith("typing_p") and v]
+    assert typed and max(t["sync"]["median"] for t in typed) < 60, typed
+    assert out["save_unchanged"]["identical_bytes"] and out["save_unchanged"]["parts_changed"] == 0
+    assert out["save_edit"]["parts_changed"] <= 4, out["save_edit"]

@@ -1027,7 +1027,19 @@ export function layoutTable(it, env) {
       else break;
     }
   }
-  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows };
+  // cells in row order (the usual file): where the cells of each row start, so that a page slice of a table that is
+  // hundreds of rows long looks at its own rows and not at every cell (emitTable)
+  let rowFirst = null;
+  let maxSpan = 1;
+  if (placed.every((pc, i) => pc.cell.row >= 0 && pc.cell.row < rows && (i === 0 || pc.cell.row >= placed[i - 1].cell.row))) {
+    rowFirst = new Array(rows + 1).fill(placed.length);
+    for (let i = placed.length - 1; i >= 0; i--) {
+      rowFirst[placed[i].cell.row] = i;
+      maxSpan = Math.max(maxSpan, placed[i].cell.rowSpan || 1);
+    }
+    for (let r = rows - 1; r >= 0; r--) if (rowFirst[r] > rowFirst[r + 1]) rowFirst[r] = rowFirst[r + 1];
+  }
+  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows, rowFirst, maxSpan };
   tableCache.set(it, { T, env: env.shapesKey, labels: env.labelsKey });
   return T;
 }
@@ -2232,7 +2244,11 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page) {
   for (const [a, b, dy0] of pieces) {
     const top = T.yb[a];
     const clipBottom = T.yb[b];
-    for (const pc of T.cells) {
+    // (the cells that can touch rows a..b-1: starting at most maxSpan-1 rows above a, before row b)
+    const from = T.rowFirst ? T.rowFirst[Math.max(a - T.maxSpan + 1, 0)] : 0;
+    const to = T.rowFirst ? T.rowFirst[Math.min(b, T.rows)] : T.cells.length;
+    for (let ci = from; ci < to; ci++) {
+      const pc = T.cells[ci];
       const c = pc.cell;
       const cr1 = c.row + c.rowSpan;
       if (cr1 <= a || c.row >= b) continue;
@@ -2296,14 +2312,39 @@ function groupLines(lines) {
 // first used (they are only needed for the occasional selection or search).
 export function indexLines(layout) {
   if (layout.lineIndex) return layout.lineIndex;
-  const byPara = new Map();
   const recs = layout.pages.map((page, pageIndex) => pageRecords(page, pageIndex, layout.env));
-  for (const { byPara: m } of recs) {
-    for (const [key, list] of m) {
-      const hit = byPara.get(key);
-      if (hit) hit.push(...list); else byPara.set(key, list.length === 1 ? [list[0]] : list.slice());
+  // The lines of one paragraph: asked for one at a time (the caret, a few paragraphs of a selection) they are looked up
+  // in the pages' own indexes (a keystroke in a document of 17 000 paragraphs must not merge all of them);
+  // a caller that asks for many (select all, find) gets the merged index at once.
+  const merged = new Map();
+  let full = false;
+  const mergeAll = () => {
+    full = true;
+    merged.clear();
+    for (const { byPara: m } of recs) {
+      for (const [key, list] of m) {
+        const hit = merged.get(key);
+        if (hit) hit.push(...list); else merged.set(key, list.length === 1 ? [list[0]] : list.slice());
+      }
     }
-  }
+  };
+  const byPara = {
+    get(key) {
+      if (full) return merged.get(key);
+      let hit = merged.get(key);
+      if (hit === undefined) {
+        hit = null;
+        for (const r of recs) {
+          const list = r.byPara.get(key);
+          if (list) hit = hit ? hit.concat(list) : list.length === 1 ? [list[0]] : list.slice();
+        }
+        merged.set(key, hit);
+        if (merged.size > 64) mergeAll();
+      }
+      return hit || undefined;
+    },
+    has(key) { return this.get(key) !== undefined; },
+  };
   let cells = null;
   let all = null;
   layout.lineIndex = {

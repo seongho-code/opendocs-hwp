@@ -336,17 +336,25 @@ export function setupMemoUi({ editor, toast, $ }) {
     let bottom = 0;
     let paths = '';
     const s = editor.scale();
+    // every measurement first, then every write: a read after a write makes the browser lay the page out again for
+    // each memo (200 memos made a keystroke cost 60 ms)
+    const rects = new Map();
+    const heights = list.map(m => {
+      const card = cards.get(m.c);
+      const el = Number.isFinite(m.pageIndex) ? editor.pageEls[m.pageIndex] : null;
+      if (el && !rects.has(m.pageIndex)) rects.set(m.pageIndex, el.getBoundingClientRect().top);
+      return card ? card.offsetHeight : 0;
+    });
+    let at = -1;
     for (const m of list) {
+      at += 1;
       const card = cards.get(m.c);
       if (!card) continue;
       let ay = 0;
-      if (Number.isFinite(m.pageIndex) && editor.pageEls[m.pageIndex]) {
-        const pr = editor.pageEls[m.pageIndex].getBoundingClientRect();
-        ay = pr.top - sr.top + sc.scrollTop + (m.y + m.h * 0.5) * s;
-      }
+      if (rects.has(m.pageIndex)) ay = rects.get(m.pageIndex) - sr.top + sc.scrollTop + (m.y + m.h * 0.5) * s;
       const top = Math.max(ay - 14, bottom);
       card.style.top = `${Math.round(top)}px`;
-      bottom = top + card.offsetHeight + 8;
+      bottom = top + heights[at] + 8;
       const color = `hsl(${hue(m.item.author)} 70% 45%)`;
       paths += `<path d="M0 ${Math.round(ay)} C 14 ${Math.round(ay)} 8 ${Math.round(top + 14)} 22 ${Math.round(top + 14)}" style="stroke:${color}"/>`;
     }
@@ -378,9 +386,20 @@ export function setupMemoUi({ editor, toast, $ }) {
     const list = orderedMemos(editor);
     const focused = document.activeElement?.closest?.('.memo-card');
     const keep = focused ? { c: focused.dataset.c, at: focused.querySelector('textarea').selectionStart } : null;
+    // a card whose memo did not change stays as it is (every keystroke builds a new document: 200 cards with a
+    // textarea each cost 60 ms to make again)
+    const old = cards;
     cards = new Map();
-    inner.querySelectorAll('.memo-card').forEach(el => el.remove());
+    const kept = new Set();
     for (const m of list) {
+      const sig = `${m.no}|${m.item.author}|${m.item.date}|${m.anchor}|${memoText(m.item)}`;
+      const prev = old.get(m.c);
+      if (prev && prev.__sig === sig) {
+        prev.classList.toggle('on', editor.activeMemo === m.c);
+        cards.set(m.c, prev);
+        kept.add(prev);
+        continue;
+      }
       const color = `hsl(${hue(m.item.author)} 70% 45%)`;
       const ta = h('textarea', { class: 'mc-text', rows: '2', spellcheck: 'false', 'aria-label': `메모 ${m.no} 내용` });
       ta.value = memoText(m.item);
@@ -402,9 +421,12 @@ export function setupMemoUi({ editor, toast, $ }) {
         if (e.key === 'Escape') { e.preventDefault(); ta.blur(); editor.gotoMemo(m.c); editor.focus(); }
         else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText(m.c, ta); editor.focus(); }
       });
+      card.__sig = sig;
       cards.set(m.c, card);
+      kept.add(card);
       inner.append(card);
     }
+    inner.querySelectorAll('.memo-card').forEach(el => { if (!kept.has(el)) el.remove(); });
     const want = editor.memoFocus || keep?.c;
     return { list, want, caret: keep && keep.c === want ? keep.at : null };
   };
