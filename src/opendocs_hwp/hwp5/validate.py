@@ -89,10 +89,16 @@ def validate_hwp(source: str | PathLike | bytes) -> list[Issue]:
                       key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
     if not sections:
         error("BodyText", "no sections")
+    storage_ids = {struct.unpack_from("<H", r.data, 2)[0] for r in docinfo
+                   if r.tag == R.TAG_BIN_DATA and len(r.data) >= 4 and struct.unpack_from("<H", r.data)[0] & 0xF != 0}
+    videos = 0
     for stream in sections:
         recs = records(stream)
         if recs is not None:
             _check_section(stream, recs, counts, error)
+            videos += _check_videos(stream, recs, storage_ids, error, warning)
+    if videos and not header.flags & R.FLAG_VIDEO:
+        warning("FileHeader", "the document has video objects but bit 16 (video control included) is not set")
     return issues
 
 
@@ -167,6 +173,31 @@ def _check_section(stream: str, recs: list[R.Record], counts: dict[str, int], er
     for i, r in enumerate(recs):
         if r.tag == R.TAG_LIST_HEADER:
             _check_list(stream, recs, i, r.level, error)
+
+
+def _check_videos(stream: str, recs: list[R.Record], storage_ids: set[int], error, warning) -> int:
+    """HWPTAG_VIDEO_DATA records (spec 4.3.9.8): after a SHAPE_COMPONENT, BinData ids that exist. A record of a kind that
+    is not read (unknown type) is only a warning: such records are kept byte for byte. Returns their count."""
+    from ..app import video as VID
+
+    count = 0
+    for i, r in enumerate(recs):
+        if r.tag != R.TAG_VIDEO_DATA:
+            continue
+        count += 1
+        where = f"{stream} record {i}"
+        data = VID.parse_record(r.data)
+        if data is None:
+            warning(where, "VIDEO_DATA is of a kind this code does not read; it is kept as it is")
+            continue
+        parent = next((recs[j] for j in range(i - 1, -1, -1) if recs[j].level < r.level), None)
+        if parent is None or parent.tag != R.TAG_SHAPE_COMPONENT:
+            error(where, "VIDEO_DATA does not belong to a SHAPE_COMPONENT")
+        if data["type"] == "local" and data["file"] not in storage_ids:
+            error(where, f"the video refers to BinData {data['file']}, which DocInfo does not list")
+        if data["poster"] and data["poster"] not in storage_ids:
+            error(where, f"the video thumbnail refers to BinData {data['poster']}, which DocInfo does not list")
+    return count
 
 
 def _children(recs: list[R.Record], i: int) -> list[R.Record]:

@@ -135,6 +135,12 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('chart', editor.selectedChart?.() ? '차트 데이터 편집…' : '차트 넣기…', () => editor.openChartDialog());
   }
 
+  if (typeof editor.playVideo === 'function') {
+    sep();
+    if (editor.selectedVideo?.()) add('video-play', '동영상 재생', () => editor.playVideo());
+    add('video-insert', '동영상 넣기…', () => editor.openVideoDialog());
+  }
+
   const around = editor.furnitureAround?.();
   if (around) {
     sep();

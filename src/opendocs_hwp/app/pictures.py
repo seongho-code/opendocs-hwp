@@ -46,6 +46,7 @@ class Upload:
 class UploadStore:
     def __init__(self) -> None:
         self.items: dict[str, Upload] = {}
+        self.videos: dict[str, "VideoUpload"] = {}
         self.total = 0
 
     def add(self, data: bytes) -> Upload:
@@ -68,6 +69,27 @@ class UploadStore:
 
     def get(self, key: str) -> Upload | None:
         return self.items.get(key)
+
+    def add_video(self, data: bytes) -> "VideoUpload":
+        """A video file (mp4, webm, mov, avi, wmv by its bytes), under the same size limits as images (app/video.py)."""
+        from .video import VideoUpload, detect
+
+        if len(data) > MAX_IMAGE_BYTES:
+            raise EditError("the video is larger than 20 MB")
+        fmt = detect(data)
+        if self.total + len(data) > MAX_UPLOADS_BYTES:
+            raise EditError("too many files uploaded in this session")
+        up = VideoUpload(f"v{len(self.videos) + 1}", bytes(data), fmt)
+        self.videos[up.id] = up
+        self.total += len(data)
+        return up
+
+    def get_video(self, key: str) -> "VideoUpload | None":
+        return self.videos.get(key)
+
+    def any(self, key: str):
+        """An uploaded image or video by id (what the bin route serves before the document is saved)."""
+        return self.items.get(key) or self.videos.get(key)
 
 
 def _size_ok(v: object) -> bool:

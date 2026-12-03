@@ -26,6 +26,7 @@ FLAG_CERT_ENCRYPTED = 1 << 8
 FLAG_CERT_DRM = 1 << 10
 FLAG_PRIVATE_INFO = 1 << 13  # 개인 정보 보안 문서 [스펙 표 3]
 FLAG_TRACK_CHANGES = 1 << 14
+FLAG_VIDEO = 1 << 16  # 비디오 컨트롤 포함 여부 [스펙 표 3]
 
 HWPTAG_BEGIN = 0x10
 
@@ -76,6 +77,7 @@ TAG_SHAPE_COMPONENT_CONTAINER = HWPTAG_BEGIN + 70
 TAG_CTRL_DATA = HWPTAG_BEGIN + 71
 TAG_EQEDIT = HWPTAG_BEGIN + 72
 TAG_SHAPE_COMPONENT_TEXTART = HWPTAG_BEGIN + 74
+TAG_VIDEO_DATA = HWPTAG_BEGIN + 82  # 비디오 데이터 [스펙 표 57]
 
 TAG_NAMES = {v: k[4:] for k, v in globals().items() if k.startswith("TAG_")}
 

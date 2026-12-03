@@ -269,12 +269,29 @@ def _check_refs(name: str, root: ET.Element, index: _HeaderIndex, report: _Repor
                 report.error(name, f"{tag} borderFillIDRef={el.get('borderFillIDRef')} does not exist")
         if tag == "img" and el.get("binaryItemIDRef") not in manifest_ids:
             report.error(name, f"hc:img binaryItemIDRef={el.get('binaryItemIDRef')} is not in the manifest")
+        if tag == "video":
+            _check_video(name, el, report, manifest_ids)
         if tag == "tbl":
             _check_table(name, el, report)
         if tag == "secPr":
             ref = _int(el.get("outlineShapeIDRef"))
             if ref and ref not in index.numbering:
                 report.error(name, f"secPr outlineShapeIDRef={ref} does not exist")
+
+
+def _check_video(name: str, el: ET.Element, report: _Report, manifest_ids: set[str]) -> None:
+    """hp:video: a local video names a manifest item (fileIDRef), a web video has a tag; the poster (imageIDRef) must
+    be in the manifest when given [OWPML attribute names: 추정]."""
+    kind = (el.get("videotype") or el.get("videoType") or "").lower()
+    if kind not in ("local", "web"):
+        report.error(name, f"hp:video videotype={el.get('videotype')!r} is neither Local nor Web")
+    elif kind == "local" and el.get("fileIDRef") not in manifest_ids:
+        report.error(name, f"hp:video fileIDRef={el.get('fileIDRef')} is not in the manifest")
+    elif kind == "web" and not (el.get("tag") or "").strip():
+        report.error(name, "hp:video of type Web has no tag")
+    image = el.get("imageIDRef")
+    if image and image not in manifest_ids:
+        report.error(name, f"hp:video imageIDRef={image} is not in the manifest")
 
 
 def _check_table(name: str, tbl: ET.Element, report: _Report) -> None:

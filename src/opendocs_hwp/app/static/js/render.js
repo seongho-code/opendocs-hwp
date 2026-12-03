@@ -7,6 +7,7 @@ import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
 import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
+import { renderVideoEntry } from './video.js';
 import { renderTextObj } from './textobj-draw.js';
 import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
@@ -415,7 +416,7 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
       case 'shape': s += renderShape(e, ctx); break;
       case 'pbox': s += renderParaBox(e, ctx); break;
       case 'line': s += renderLine(e, env, page, ctx); break;
-      case 'picture': s += (e.item?.kind === 'ole' && renderOleEntry(e, ctx)) || renderPicture(e, binUrl, ctx); break;
+      case 'picture': s += (e.item?.kind === 'ole' && (renderVideoEntry(e, ctx) || renderOleEntry(e, ctx))) || renderPicture(e, binUrl, ctx); break;
       case 'object': {
         if (e.item?.kind === 'form' && e.item.form) {
           s += renderForm(e, env);

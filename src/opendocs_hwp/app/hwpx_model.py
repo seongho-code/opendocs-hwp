@@ -35,6 +35,7 @@ from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furnitu
 from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
+from . import video as VID
 from .. import chart as CH
 from .. import dropcap as DC
 from . import textwm as TW
@@ -137,7 +138,7 @@ def mat_mul(a: list[float], b: list[float]) -> list[float]:
 
 
 SHAPE_TAGS = {"rect", "ellipse", "line", "polygon", "curve", "arc", "container", "pic", "textart", "connectLine",
-              "ole", "equation", "chart"}
+              "ole", "equation", "chart", "video"}
 
 
 def _branch(parent: ET.Element, tag: str) -> tuple[ET.Element | None, int]:
@@ -951,7 +952,7 @@ class HwpxAdapter:
     # -- binaries --
 
     def binary(self, key: str) -> tuple[bytes, str]:
-        up = self.uploads.get(key)
+        up = self.uploads.any(key)
         if up is not None:
             return up.data, up.media_type
         if key.startswith("ole~"):  # the picture of an OLE object (app/ole.py)
@@ -961,7 +962,10 @@ class HwpxAdapter:
             return OLE.view(data)
         for item in self.file.package.manifest():
             if item.id == key and item.href in self.file.package:
-                return self.file.package.read(item.href), item.media_type or "application/octet-stream"
+                media = item.media_type or "application/octet-stream"
+                if VID.is_video_name(item.href):  # a video is served with a video type whatever the manifest says
+                    media = VID.mime_of(item.href, item.media_type)
+                return self.file.package.read(item.href), media
         raise KeyError(key)
 
     # -- apply --
@@ -1718,7 +1722,7 @@ class HwpxAdapter:
         if it.get("kind") == "form":
             return self._build_form(it)
         if it.get("kind") == "ole":
-            return self._build_chart(it)
+            return self._build_video(it) if it.get("video") is not None else self._build_chart(it)
         if it.get("kind") in ("dutmal", "compose"):
             return self._build_textobj(it)
         if it.get("kind") in FURNITURE_KINDS:
@@ -1955,6 +1959,8 @@ class HwpxAdapter:
     def _ole_item(self, el: ET.Element) -> dict:
         """class name, picture and chart data of an hp:ole or hp:chart; the transform fields of pictures."""
         out = dict(self._transform(el))
+        if _local(el.tag) == "video":
+            return self._video_item(el, out)
         if _local(el.tag) == "chart":
             ref = el.get("chartIDRef", "")
             chart = CH.parse_chart(self.file.package.read(ref)) if ref in self.file.package else None
@@ -1966,6 +1972,63 @@ class HwpxAdapter:
         out.update(OLEA.view_fields(self._ole_bytes(ref)))
         out["src"] = f"ole~{ref}"
         return out
+
+    def _manifest_item(self, ref: str):
+        return next((m for m in self.file.package.manifest() if m.id == ref and m.href in self.file.package), None)
+
+    def _video_item(self, el: ET.Element, out: dict) -> dict:
+        """``video`` of an hp:video (see app/video.py): the type, the file and poster as manifest ids, the web tag."""
+        web = (el.get("videotype") or el.get("videoType") or "").lower() == "web"
+        file_ref, poster = el.get("fileIDRef", ""), el.get("imageIDRef", "")
+        item = self._manifest_item(file_ref) if not web else None
+        fmt = item.href.rsplit(".", 1)[-1].lower() if item is not None and "." in item.href else ""
+        video = {"type": "web" if web else "local", "file": file_ref if item is not None else None,
+                 "poster": poster if self._manifest_item(poster) is not None else None, "tag": el.get("tag", "") if web else "",
+                 "format": fmt, "mime": VID.mime_of(item.href, item.media_type) if item is not None else ""}
+        out["video"] = VID.info(video)
+        out["className"] = "동영상"
+        out["src"] = video["poster"]
+        return out
+
+    def _build_video(self, it: dict) -> ET.Element:
+        """A new video: the file (and a poster) as BinData parts and an ``hp:video`` [OWPML names: 추정]."""
+        spec, up, poster, width, height = VID.check_new(it, self.uploads)
+        if poster is None:
+            poster = self.uploads.add(VID.default_poster())
+        pkg_id = lambda u, prefix: self.upload_items.get(u.id) or self.upload_items.setdefault(
+            u.id, self.file._add_binary(u.data, u.format, u.media_type, prefix))
+        image_ref = pkg_id(poster, "image")
+        attrs = {"videotype": "Local" if spec["type"] == "local" else "Web", "fileIDRef": "", "imageIDRef": image_ref,
+                 "tag": spec["tag"]}
+        if up is not None:
+            attrs["fileIDRef"] = pkg_id(up, "video")
+        oid = str(self.file._context().new_id())
+        el = ET.Element(HP + "video", {
+            "id": oid, "zOrder": str(OBJ.new_z(it) or 0), "numberingType": "PICTURE", "textWrap": "TOP_AND_BOTTOM",
+            "textFlow": "BOTH_SIDES", "lock": "0", "dropcapstyle": "None", "href": "", "groupLevel": "0", "instid": oid, **attrs})
+        ET.SubElement(el, HP + "offset", {"x": "0", "y": "0"})
+        for tag in ("orgSz", "curSz"):
+            ET.SubElement(el, HP + tag, {"width": str(width), "height": str(height)})
+        ET.SubElement(el, HP + "flip", {"horizontal": "0", "vertical": "0"})
+        ET.SubElement(el, HP + "rotationInfo", {"angle": "0", "centerX": str(width // 2), "centerY": str(height // 2),
+                                                "rotateimage": "1"})
+        render = ET.SubElement(el, HP + "renderingInfo")
+        for tag in ("transMatrix", "scaMatrix", "rotMatrix"):
+            ET.SubElement(render, HC + tag, {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"})
+        ET.SubElement(el, HP + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                      "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HP + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                       "holdAnchorAndSO": "0", "vertRelTo": "PARA", "horzRelTo": "COLUMN",
+                                       "vertAlign": "TOP", "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HP + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        if not it["inline"]:
+            self._apply_object({**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        return el
 
     def _chart_els(self, key: str) -> tuple[ET.Element | None, ET.Element | None]:
         """(hp:chart, hp:ole) of a chart control: the chart part's holder and the OLE storage that may carry the data."""

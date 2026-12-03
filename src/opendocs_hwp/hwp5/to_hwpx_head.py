@@ -21,7 +21,9 @@ HEADER_VERSION = "1.4"
 UNSET_ID = 4294967295
 MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
                "bmp": "image/bmp", "wmf": "image/x-wmf", "emf": "image/x-emf", "tif": "image/tiff",
-               "tiff": "image/tiff", "svg": "image/svg+xml", "ole": "application/ole"}
+               "tiff": "image/tiff", "svg": "image/svg+xml", "ole": "application/ole",
+               "mp4": "video/mp4", "webm": "video/webm", "mov": "video/quicktime", "avi": "video/x-msvideo",
+               "wmv": "video/x-ms-wmv"}
 
 
 class Rd:
@@ -213,7 +215,7 @@ class Head:
             ext = rd.wstr().lower().lstrip(".") if kind == 1 and rd.left() >= 2 else ("ole" if kind == 2 else "")
             ext = ext or ("ole" if kind == 2 else "bin")
             n = len(out) + 1
-            name = f"ole{n}" if kind == 2 else f"image{n}"
+            name = f"ole{n}" if kind == 2 else f"video{n}" if ext in ("mp4", "webm", "mov", "avi", "wmv") else f"image{n}"
             out[bin_id] = {"kind": "embed" if kind == 1 else "storage", "id": name, "ext": ext, "compress": attr >> 4 & 3,
                            "stream": f"BinData/BIN{bin_id:04X}.", "href": f"BinData/{name}.{ext}"}
         return out

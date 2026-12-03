@@ -29,6 +29,7 @@ from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furnitu
 from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
+from . import video as VID
 from .. import chart as CH
 from .. import dropcap as DC
 from . import textwm as TW
@@ -878,6 +879,12 @@ class Hwp5Adapter:
                 self.obj_base[key] = OBJ.snapshot(item)
                 if item.get("chart"):
                     self.chart_base[key] = copy.deepcopy(item["chart"])
+            elif comp is not None and self._video_record(node, comp) is not None:
+                item["kind"] = "ole"
+                item.update(self._transform(comp))
+                item.update(self._video_item(self._video_record(node, comp)))
+                self.pic_base[key] = (item["width"], item["height"])
+                self.obj_base[key] = OBJ.snapshot(item)
             else:
                 item["kind"] = "shape"
                 lists: list[dict] = []
@@ -1171,6 +1178,26 @@ class Hwp5Adapter:
                 pass
         return name, data
 
+    @staticmethod
+    def _video_record(node: Node, comp: Node) -> dict | None:
+        """The parsed HWPTAG_VIDEO_DATA of a ``$vid`` object (under its SHAPE_COMPONENT, or the control), else None."""
+        if comp.rec.data[:4] != b"div$":
+            return None
+        rec = comp.child(R.TAG_VIDEO_DATA) or node.child(R.TAG_VIDEO_DATA)
+        return VID.parse_record(rec.rec.data) if rec is not None else None
+
+    def _video_item(self, rec: dict) -> dict:
+        """``video`` of a video object (see app/video.py): BinData ids as keys; ids the file does not list are dropped."""
+        info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        listed = {b.get("id"): b for b in info.bin_items if b.get("kind") != "link"}
+        file_item = listed.get(rec["file"]) if rec["type"] == "local" else None
+        poster = rec["poster"] if rec["poster"] in listed else None
+        video = {"type": rec["type"], "file": str(rec["file"]) if file_item is not None else None,
+                 "poster": str(poster) if poster is not None else None, "tag": rec["tag"],
+                 "format": file_item.get("ext", "") if file_item else "",
+                 "mime": VID.mime_of(file_item.get("ext", ""), None) if file_item else ""}
+        return {"video": VID.info(video), "className": "동영상", "src": video["poster"]}
+
     def _ole_item(self, bin_id: int) -> dict:
         found = self._ole_storage(bin_id)
         out = OLEA.view_fields(found[1]) if found else {}
@@ -1266,7 +1293,7 @@ class Hwp5Adapter:
         return raw, ctrl
 
     def binary(self, key: str) -> tuple[bytes, str]:
-        up = self.uploads.get(key)
+        up = self.uploads.any(key)
         if up is not None:
             return up.data, up.media_type
         if key.startswith("ole~"):  # the picture of an OLE object
@@ -1295,7 +1322,7 @@ class Hwp5Adapter:
                 data = R.decompress(data)
             except Exception:  # some writers store it uncompressed anyway
                 pass
-        return data, MIME.get(item["ext"], "application/octet-stream")
+        return data, MIME.get(item["ext"]) or VID.mime_of(item["ext"], None)
 
     # -- apply --
 
@@ -2040,7 +2067,7 @@ class Hwp5Adapter:
         if it.get("kind") == "form":
             return self._build_form(it, level)
         if it.get("kind") == "ole":
-            return self._build_chart(it, level)
+            return self._build_video(it, level) if it.get("video") is not None else self._build_chart(it, level)
         if it.get("kind") in ("dutmal", "compose"):
             return self._build_textobj(it, level)
         if it.get("kind") in FURNITURE_KINDS:
@@ -2091,6 +2118,71 @@ class Hwp5Adapter:
         self.file.mark_dirty("DocInfo")
         self.upload_bins[up.id] = storage
         return storage
+
+    def _add_video_file(self, up) -> int:
+        """Store an uploaded video as a BinData item (EMBEDDING, not compressed: bits 4-5 = 2); its storage id."""
+        if up.id in self.upload_bins:
+            return self.upload_bins[up.id]
+        recs = self.file.docinfo
+        where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BIN_DATA]
+        used = {struct.unpack_from("<H", recs[i].data, 2)[0] for i in where
+                if len(recs[i].data) >= 4 and struct.unpack_from("<H", recs[i].data)[0] & 0xF != 0}
+        storage = len(where) + 1
+        names = [n.lower() for n in self.file.cfb.streams()]
+        while storage in used or any(n.startswith(f"bindata/bin{storage:04x}.") for n in names):
+            storage += 1
+        if storage > 0xFFFF:
+            raise EditError("too many embedded files")
+        mapping = next((i for i, r in enumerate(recs) if r.tag == R.TAG_ID_MAPPINGS), None)
+        if mapping is None:
+            raise EditError("this document has no ID_MAPPINGS record")
+        rec = R.Record(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0021, storage) + _wstr_out(up.format))
+        recs.insert(where[-1] + 1 if where else mapping + 1, rec)
+        self._bump_mapping(0)
+        self.file.cfb.write(f"BinData/BIN{storage:04X}.{up.format}", up.data)
+        self.file.mark_dirty("DocInfo")
+        self.upload_bins[up.id] = storage
+        return storage
+
+    def _build_video(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new video: BinData items for the file and the poster, and the gso records of a video object (spec 4.3.9.8).
+        FileHeader bit 16 (video control included) is set."""
+        spec, up, poster, width, height = VID.check_new(it, self.uploads)
+        if poster is None:
+            poster = self.uploads.add(VID.default_poster())
+        file_id = self._add_video_file(up) if up is not None else 0
+        poster_id = self._add_binary(poster)
+        HPN = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
+        el = ET.Element(HPN + "video", {"id": str(1_000_000_001 + secrets.randbelow(1_000_000_000)),
+                                        "zOrder": str(1000 + len(self.created)), "numberingType": "PICTURE",
+                                        "textWrap": "TOP_AND_BOTTOM", "textFlow": "BOTH_SIDES", "lock": "0",
+                                        "videotype": "Local" if spec["type"] == "local" else "Web", "tag": spec["tag"]})
+        for tag in ("orgSz", "curSz"):
+            ET.SubElement(el, HPN + tag, {"width": str(width), "height": str(height)})
+        ET.SubElement(el, HPN + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                       "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HPN + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                        "vertRelTo": "PARA", "horzRelTo": "COLUMN", "vertAlign": "TOP",
+                                        "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HPN + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        sw = SectionWriter(None, {})
+        records = [R.Record(R.TAG_CTRL_HEADER, 0, sw.object_common(el, _cid("gso "), 1))]
+        records += [R.Record(r.tag, r.level + 1, r.data) for r in sw.video_component(el, True, file_id, poster_id)]
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        header = self.file.header
+        if not header.flags & R.FLAG_VIDEO:
+            header.flags |= R.FLAG_VIDEO
+            self.file.cfb.write("FileHeader", header.to_bytes())
+        if not it["inline"]:
+            self._apply_object(ctrl, {**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        return raw, ctrl
 
     def _build_picture(self, it: dict, level: int) -> tuple[bytes, Node]:
         up, width, height = check_new_picture(it, self.uploads)
