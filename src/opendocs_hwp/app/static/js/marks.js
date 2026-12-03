@@ -419,9 +419,10 @@ const methods = {
   // Marks drawn over the page while "조판 부호" is on: small labels where bookmarks, comments, hyperlinks and
   // click-here fields begin and end. They take no room in the text.
   markOverlay(i) {
-    if (!this.showMarks || !this.layout) return '';
+    if (!this.layout) return '';
     let out = '';
     for (const m of markerList(this.doc)) {
+      if (!this.showMarks && m.cls !== 'revision') continue; // proofreading marks (교정 부호) are always marked
       const r = caretRect(this.layout, m);
       if (!r || r.pageIndex !== i) continue;
       const em = 520;
@@ -500,21 +501,35 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
 
 const markerCache = new WeakMap();
 
+// 교정 부호 (proofreading marks): the spec names the field ids (%%*d ... = REVISION_DELETE ...) but not what the field
+// holds, so they are only shown and kept. The name is the spec's constant (`DELETE`, `SIMPLECHANGE` ...); an HWP 5.0 file
+// that 한글 wrote has them as `%unk` fields whose command is `$Revision<Name>;` (basic_etc.hwp).
+export function revisionName(it) {
+  if (!it || it.kind !== 'fieldBegin') return null;
+  if (typeof it.fieldType === 'string' && it.fieldType.startsWith('REVISION_')) return it.fieldType.slice(9);
+  const m = /^\$Revision(\w+)/.exec(it.command || '');
+  return m ? m[1].toUpperCase() : null;
+}
+
 // {list, para, off, label, cls} of every mark worth drawing in the document.
 function markerList(doc) {
   let out = markerCache.get(doc);
   if (out) return out;
   out = [];
-  const TYPES = { HYPERLINK: ['하이퍼링크', 'link'], CLICK_HERE: ['누름틀', 'click'] };
+  const TYPES = { HYPERLINK: ['하이퍼링크', 'link'], CLICK_HERE: ['누름틀', 'click'], MAILMERGE: ['메일 머지', 'merge'] };
   for (const [list, info] of M.indexOf(doc).lists) {
     info.paragraphs.forEach((p, para) => {
-      const ends = new Map(M.fieldSpans(p).map(s => [s.ei, s.begin.fieldType]));
+      const spans = M.fieldSpans(p);
+      const ends = new Map(spans.map(s => [s.ei, s.begin.fieldType]));
+      const revEnds = new Map(spans.filter(s => revisionName(s.begin)).map(s => [s.ei, revisionName(s.begin)]));
       let off = 0;
       p.items.forEach((it, i) => {
         if (!('t' in it)) {
           const at = { list, para, off };
           if (it.kind === 'bookmark') out.push({ ...at, label: `책갈피 ${it.name || ''}`, cls: 'bookmark' });
           else if (it.kind === 'comment') out.push({ ...at, label: '숨은 설명', cls: 'comment' });
+          else if (it.kind === 'fieldBegin' && revisionName(it)) out.push({ ...at, label: `교정 부호 ${revisionName(it)}`, cls: 'revision' });
+          else if (it.kind === 'fieldEnd' && revEnds.has(i)) out.push({ ...at, label: `교정 부호 끝`, cls: 'revision' });
           else if (it.kind === 'fieldBegin' && TYPES[it.fieldType]) out.push({ ...at, label: `${TYPES[it.fieldType][0]} 시작`, cls: TYPES[it.fieldType][1] });
           else if (it.kind === 'fieldEnd' && TYPES[ends.get(i)]) out.push({ ...at, label: `${TYPES[ends.get(i)][0]} 끝`, cls: TYPES[ends.get(i)][1] });
         }

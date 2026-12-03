@@ -41,16 +41,19 @@ HP = "{%s}" % ns.HP
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 MARK_KINDS = {"fieldBegin", "fieldEnd", "bookmark", "comment"}
-NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE", "MEMO")
+NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE", "MEMO", "MAILMERGE")
 FIELD_DIRTY = 1 << 15
 ID_BASE = 1_000_000_000
 LINK_SCHEMES = {"http", "https", "ftp", "mailto"}
 #: ``fieldid`` attribute 한글 writes for a field type (observed in HWPX files).
-FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811", "MEMO": ""}  # a memo uses its own id
+FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811", "MEMO": "", "MAILMERGE": ""}  # a memo uses its own id
 DEFAULT_LINK_FLAGS = ";1;0;0;"
 NAME_MAX = 255
 TARGET_MAX = 2000
 TEXT_MAX = 1000
+MERGE_NAME_MAX = 100
+#: Proofreading-mark fields (교정 부호): only read, shown and kept (see docs/editor-notes.md).
+REVISION_TYPES = tuple(k for k in FIELD_IDS if k.startswith("REVISION_"))
 
 
 # -- command strings ----------------------------------------------------------------------------
@@ -160,6 +163,14 @@ def check_target(target: object) -> str:
     return target
 
 
+def check_merge_name(name: object) -> str:
+    """The name of a 메일 머지 field: the heading of a column of the data, 1-100 characters, no braces."""
+    name = _clean(name, "merge field name", 1, MERGE_NAME_MAX)
+    if any(c in name for c in "{}"):
+        raise EditError("bad merge field name: it may not contain { or }")
+    return name
+
+
 def check_field_name(name: object) -> str:
     return _clean(name or "", "field name", 0, NAME_MAX)
 
@@ -175,6 +186,8 @@ def check_item(it: dict) -> None:
             check_target(it.get("target"))
         elif ftype == "MEMO":
             MEMO.check_item(it)
+        elif ftype == "MAILMERGE":
+            check_merge_name(it.get("name"))
         else:
             _clean(it.get("guide", ""), "guide text", 0, TEXT_MAX, strip=False)
             _clean(it.get("memo", ""), "memo", 0, TEXT_MAX, strip=False)
@@ -247,7 +260,7 @@ def check_model(model: dict, names: dict[str, str]) -> None:
 def _edit_fields(it: dict, ftype: str | None) -> tuple[str, ...]:
     """The editor fields an existing control may carry besides the ones the file has."""
     return {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name",),
-            "MEMO": MEMO.FIELDS}.get(
+            "MEMO": MEMO.FIELDS, "MAILMERGE": ("name",)}.get(
         ftype or "", ())
 
 
@@ -338,6 +351,7 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     ftype = it["fieldType"]
     click = ftype == "CLICK_HERE"
     memo = ftype == "MEMO"
+    merge = ftype == "MAILMERGE"
     attrs = {"id": str(fid), "type": ftype, "name": it.get("name") or "", "editable": "1" if click or memo else "0",
              "dirty": "1" if it.get("dirty") else "0", "zorder": "-1", "fieldid": FIELD_IDS_HWPX[ftype] or str(fid)}
     if click:
@@ -350,7 +364,10 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
         p.text = text
         return p
 
-    if memo:
+    if merge:  # [추정] the command of a merge field is its name (no sample of 한글 has one)
+        add("Prop", "0", False)
+        add("Command", it["name"])
+    elif memo:
         add("Prop", "0", False)
         add("Command", "")
         add("Author", it.get("author", ""))
@@ -446,6 +463,12 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
         new_name = _wanted(it, "name", field.get("name", ""), check_field_name)
         if new_name is not None:
             field.set("name", new_name)
+            changed = True
+    elif ftype == "MAILMERGE":
+        new = _wanted(it, "name", field.get("name", ""), check_merge_name)
+        if new is not None:
+            field.set("name", new)
+            _set_param(field, "Command", new)
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_hwpx(field)
@@ -569,6 +592,8 @@ def build_hwp5(ad, it: dict, level: int):
         if memo:
             attr, prop = 1, 0
             command = MEMO.command(it.get("author", ""), it.get("date", ""))
+        elif ftype == "MAILMERGE":
+            command = it["name"]  # [추정] see the docstring of app/merge.py
         else:
             command = click_command(it.get("guide", ""), it.get("memo", "")) if click else link_command(it["target"])
         state["id"] += 1
@@ -612,7 +637,7 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
     if not cid.startswith("%") or len(data) < 11:
         _refuse_extras(it, ())
         return False
-    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO"}.get(cid)
+    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", "%mmg": "MAILMERGE"}.get(cid)
     _refuse_extras(it, _edit_fields(it, ftype))
     command = hwp5_command(data)
     (attr,) = struct.unpack_from("<I", data, 4)
@@ -631,6 +656,12 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         new_name = _wanted(it, "name", hwp5_name(node) or "", check_field_name)
         if new_name is not None:
             _set_hwp5_name(node, new_name)
+            changed = True
+    elif ftype == "MAILMERGE":
+        new = _wanted(it, "name", hwp5_name(node) or command, check_merge_name)
+        if new is not None:
+            data = _with_command(data, new)
+            _set_hwp5_name(node, new)
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_command(command)

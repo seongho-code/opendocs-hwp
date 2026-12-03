@@ -43,6 +43,7 @@ import { setupMemoUi } from './memo.js';
 import { setupBoilerplateUi } from './boilerplate.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
+import { setupMergeUi } from './merge.js';
 import { setupTableResize } from './table-resize.js';
 import { setupTrackUi } from './track.js';
 
@@ -469,6 +470,7 @@ async function openPath(path) {
 let saving = false;
 async function save(path = null) {
   if (!state.info) return;
+  if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return; }
   if (!path && (!state.info.path || editor.readOnly)) return saveAs();  // a 배포용 문서 is never saved over
   if (saving) return;
   saving = true;
@@ -497,10 +499,12 @@ async function save(path = null) {
 const dialog = $('#file-dialog');
 let dialogMode = 'open';
 let dialogPath = null;
+let dialogOpts = { exts: null, dirsOnly: false }; // 'pick' and 'folder' modes (a data file, a folder to write to)
+let pickResolve = null;
 
 async function browse(path) {
   try {
-    const res = await call('POST', '/api/fs', { path });
+    const res = await call('POST', '/api/fs', { path, exts: dialogOpts.exts || undefined, dirsOnly: dialogOpts.dirsOnly || undefined });
     dialogPath = res.path;
     $('#fd-path').value = res.path;
     const list = $('#fd-list');
@@ -510,7 +514,7 @@ async function browse(path) {
     if (!res.entries.length) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = '한글 문서가 없습니다.';
+      li.textContent = dialogOpts.dirsOnly ? '하위 폴더가 없습니다.' : dialogOpts.exts ? '고를 수 있는 파일이 없습니다.' : '한글 문서가 없습니다.';
       list.appendChild(li);
     }
   } catch (err) {
@@ -533,6 +537,7 @@ function entry(e, full) {
     if (e.dir) browse(full);
     else if (dialogMode === 'open') { dialog.close(); openPath(full); }
     else if (dialogMode === 'insert') { dialog.close(); insertPath(full); }
+    else if (dialogMode === 'pick') finishPick(full);
     else $('#fd-name').value = e.name.replace(/\.(hwpx?|HWPX?)$/, '');
   };
   li.addEventListener('click', () => {
@@ -546,6 +551,7 @@ function entry(e, full) {
 }
 
 function openDialog(mode) {
+  dialogOpts = { exts: null, dirsOnly: false };
   dialogMode = mode;
   dialog.dataset.mode = mode;
   $('#fd-title').textContent = mode === 'open' ? '문서 열기' : mode === 'insert' ? '끼워 넣을 문서' : '다른 이름으로 저장';
@@ -572,6 +578,29 @@ function insertPath(path) {
   openInsertFileDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }, path);
 }
 
+// The file dialog as a chooser: a file with one of `exts` ('pick') or a folder ('folder'). Resolves to the path or null.
+function finishPick(value) {
+  const resolve = pickResolve;
+  pickResolve = null;
+  dialog.close();
+  resolve?.(value);
+}
+
+function pickPath(mode, { title, exts = null }) {
+  pickResolve?.(null);
+  return new Promise(resolve => {
+    pickResolve = resolve;
+    dialogMode = mode;
+    dialog.dataset.mode = mode;
+    dialogOpts = mode === 'folder' ? { exts: null, dirsOnly: true } : { exts, dirsOnly: false };
+    $('#fd-title').textContent = title;
+    $('#fd-ok').textContent = mode === 'folder' ? '이 폴더 고르기' : '고르기';
+    $('#fd-recent').hidden = true;
+    browse(dialogPath || (state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : null));
+    dialog.showModal();
+  });
+}
+
 $('#fd-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse($('#fd-path').value); } });
 $('#fd-cancel').addEventListener('click', () => dialog.close());
 $('#fd-ok').addEventListener('click', e => {
@@ -581,6 +610,12 @@ $('#fd-ok').addEventListener('click', e => {
     if (sel) { dialog.close(); if (dialogMode === 'open') openPath(sel.dataset.full); else insertPath(sel.dataset.full); }
     return;
   }
+  if (dialogMode === 'pick') {
+    const sel = $('#fd-list .selected');
+    if (sel) finishPick(sel.dataset.full);
+    return;
+  }
+  if (dialogMode === 'folder') { finishPick(dialogPath); return; }
   const name = $('#fd-name').value.trim();
   if (!name) return;
   const ext = $('#fd-format').value;
@@ -588,7 +623,10 @@ $('#fd-ok').addEventListener('click', e => {
   dialog.close();
   save(`${dialogPath}/${file}`);
 });
-dialog.addEventListener('close', () => editor.focus());
+dialog.addEventListener('close', () => {
+  if (pickResolve) { const resolve = pickResolve; pickResolve = null; resolve(null); }
+  editor.focus();
+});
 
 // ---------------------------------------------------------------- toolbar --
 
@@ -665,6 +703,11 @@ setupDraw3Ui(editor, { toast });
 setupEquationUi(editor);
 setupChartUi(editor);
 setupMarksUi({ editor, toast, $ });
+setupMergeUi({
+  editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
+  pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
+  confirmOpen: () => !editor.dirty || confirm('메일 머지 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+});
 const memoUi = setupMemoUi({ editor, toast, $ });
 setupBoilerplateUi({ editor, toast });
 setupTableResize(editor);

@@ -681,6 +681,8 @@ class HwpxAdapter:
                 elif inner.get("type") == "MEMO":
                     item.update(MEMO.export_hwpx(inner))
                     item["lists"] = self._lists(inner)
+                elif inner.get("type") != "MAILMERGE":
+                    item["command"] = command  # shown, never written back (교정 부호, see app/marks.py)
             elif kind == "bookmark":
                 item["name"] = inner.get("name", "")
                 self.mark_names[key] = item["name"]

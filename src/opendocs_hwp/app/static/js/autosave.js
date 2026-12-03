@@ -42,7 +42,7 @@ export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = IN
 
   async function flush() {
     const info = getInfo();
-    if (!info || busy || !editor.dirty || editor.doc === last) return false;
+    if (!info || busy || editor.previewing || !editor.dirty || editor.doc === last) return false;
     busy = true;
     const doc = editor.doc;
     try {
