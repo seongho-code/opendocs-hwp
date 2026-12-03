@@ -72,3 +72,25 @@ dialog.fmt-dialog .row input[type="checkbox"] { justify-self: start; }
 #master-banner { display: flex; align-items: center; gap: 12px; padding: 4px 12px; background: #fff4d6; border-bottom: 1px solid #e6cf8a; font-size: 13px; }
 #master-banner[hidden] { display: none; }
 #master-banner button { margin-left: auto; padding: 2px 10px; }
+
+/* 문서 비교, 변경 내용 목록 (js/compare.js) */
+#sidepane #changes-list li { display: flex; gap: 6px; align-items: baseline; padding: 4px 8px; border-radius: 5px; cursor: pointer; line-height: 1.35; font-size: 12px; }
+#sidepane #changes-list li:hover, #sidepane #changes-list li:focus { background: #eef2fb; outline: none; }
+#sidepane #changes-list li.chg-sum { font-weight: 600; cursor: default; flex-wrap: wrap; }
+#sidepane #changes-list li.chg-head { margin-top: 6px; font-weight: 600; cursor: default; border-top: 1px solid var(--line); padding-top: 8px; }
+#sidepane #changes-list li.chg-warn { color: var(--muted); cursor: default; white-space: normal; }
+#sidepane #changes-list li.empty { color: var(--muted); cursor: default; white-space: normal; }
+#sidepane #changes-list .ck { flex: none; font-size: 11px; color: var(--muted); min-width: 4em; }
+#sidepane #changes-list .ot { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sidepane #changes-list .op { flex: none; color: var(--muted); font-size: 11px; }
+#sidepane #changes-list li.chg.del .ot { text-decoration: line-through; }
+#sidepane #changes-list li.chg.nopos { opacity: 0.6; }
+
+/* 스타일 가져오기/내보내기 (js/styleio.js) */
+.sio-list { list-style: none; margin: 0; padding: 4px; max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.sio-list li label { display: flex; gap: 8px; align-items: baseline; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.sio-list li label:hover { background: #eef2fb; }
+.sio-list .sn { font-weight: 600; }
+.sio-list .sk, .sio-list .si { color: var(--muted); font-size: 11px; }
+.sio-list .sf { color: #b45309; font-size: 11px; }
+.sio-holder { min-height: 20px; }

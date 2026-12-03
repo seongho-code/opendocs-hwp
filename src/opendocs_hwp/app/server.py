@@ -16,6 +16,13 @@ API (JSON):
     POST /api/doc/<id>/merge/source {"path"} | {"text"}  → {"fields", "records", "warnings", ...} (메일 머지 data)
     POST /api/doc/<id>/merge {"model", "source", "mode": "document" | "files", ...}
                                                       → a new unsaved document, or the files written (app/merge.py)
+    POST /api/doc/<id>/compare {"model", "path", "author", "newer": "other" | "current"}
+                                                      → a new unsaved document with the differences as tracked changes
+                                                        (app/compare.py); ``compare`` in the answer lists the formatting changes
+    POST /api/doc/<id>/styles/other {"path"}          → the styles of another file (app/styleio.py)
+    POST /api/doc/<id>/styles/import {"path", "ids", "mode", "defs"} → the document's definitions with those styles brought in
+    POST /api/doc/<id>/styles/export {"model", "ids", "mode", "path"?, "confirm"?}
+                                                      → the styles written into another file, or a new document that holds them
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -28,6 +35,7 @@ A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import mimetypes
@@ -39,6 +47,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..hwp5.document import HwpFile
@@ -51,7 +60,9 @@ from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
+from . import compare as CMP
 from . import merge as MG
+from . import styleio as SIO
 from .common import EditError
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
@@ -93,6 +104,7 @@ class OpenDocument:
         self.base: bytes | None = None  # the bytes the adapter holds right now (as opened, or as last saved)
         self.digest: str | None = None  # fingerprint of the model last exported (what the editor holds)
         self.restore_failures = 0  # refused saves whose rollback could not give the editor its keys back
+        self.compare: dict | None = None  # a 문서 비교 result: the formatting changes and the summary (see Session.compare)
 
     def rebaseline(self) -> dict:
         """Read the adapter's model again: the baseline the next save compares with."""
@@ -110,6 +122,8 @@ class OpenDocument:
                                    "saveAllowed": d.convert_allowed, "notice": distribution_notice(d)}
         if self.notice:
             out["notice"] = self.notice
+        if self.compare is not None:
+            out["compare"] = self.compare
         return out
 
 
@@ -497,6 +511,153 @@ class Session:
         return {"count": len(files), "files": files, "folder": str(target.resolve()),
                 "warnings": self._merge_warnings(warnings, missing, data.fields, names)}
 
+    # -- 문서 비교 (app/compare.py) and 스타일 가져오기/내보내기 (app/styleio.py) --
+
+    @staticmethod
+    def read_other(path: Any) -> tuple[Path, bytes]:
+        """The file another document feature works with: (path, bytes)."""
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ApiError("choose the file")
+        target = Path(path).expanduser()
+        if not target.is_file():
+            raise ApiError(f"no such file: {target}")
+        try:
+            return target, target.read_bytes()
+        except OSError as exc:
+            raise ApiError(f"cannot read {target.name}: {exc.strerror or exc}") from None
+
+    def compare(self, doc: OpenDocument, body: dict) -> dict:
+        """검토 > 문서 비교: a new unsaved document (the newer of the two) with the differences as tracked changes."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        newer = body.get("newer", "other")
+        if newer not in ("other", "current"):
+            raise ApiError("newer must be other or current")
+        target, raw = self.read_other(body.get("path"))
+        current = self.scratch_bytes(doc, model)
+        old, new = (current, raw) if newer == "other" else (raw, current)
+        old_name, new_name = (doc.name, target.name) if newer == "other" else (target.name, doc.name)
+        try:
+            res = CMP.compare_documents(old, new, load=load, author=body.get("author"))
+        except ApiError:
+            raise
+        except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
+            raise ApiError(f"cannot compare: {exc}") from None
+        except Exception as exc:  # noqa: BLE001 - whatever a damaged file does to the parsers
+            raise ApiError(f"cannot compare: {type(exc).__name__}: {exc}") from None
+        data = res["data"]
+        errors = [str(i) for i in (validate_hwpx(data) if res["format"] == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        if errors:
+            raise ApiError("the comparison would be invalid: " + "; ".join(errors[:5]))
+        adapter = load(data)
+        label = f"문서 비교 ({old_name} ↔ {new_name})".replace("/", "_")
+        out = self._add(adapter, None, f"{label}.{res['format']}", res["format"], data)
+        s = res["summary"]
+        out.notice = (f"문서 비교 결과입니다. 이전: {old_name}, 새 문서: {new_name}. 변경 내용 {s['changes']}건을 '{s['author']}'의 변경 추적으로 "
+                      f"표시했습니다(적용하면 새 문서, 모두 취소하면 이전 문서의 글이 됩니다). 서식 변경 {s['formats']}건은 변경 내용 창의 목록에 있습니다. "
+                      "저장하지 않은 새 문서이며 두 원본은 바뀌지 않습니다.")
+        out.compare = {"old": old_name, "new": new_name, "summary": s, "formats": res["formats"], "warnings": res["warnings"]}
+        return self.payload(out)
+
+    @staticmethod
+    def _styles_choice(body: dict) -> tuple[list[int], str]:
+        try:
+            return SIO.check_choice(body.get("ids"), body.get("mode", "replace"))
+        except EditError as exc:
+            raise ApiError(str(exc)) from None
+
+    @staticmethod
+    def styles_for(path: str, raw: bytes) -> dict:
+        try:
+            other = load(raw)
+            model = other.export()
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(f"cannot read {Path(path).name}: {exc}") from None
+        return {"name": Path(path).name, "format": other.format, "styles": SIO.describe(model)}
+
+    def styles_other(self, doc: OpenDocument, body: dict) -> dict:
+        target, raw = self.read_other(body.get("path"))
+        return self.styles_for(str(target), raw)
+
+    def styles_import(self, doc: OpenDocument, body: dict) -> dict:
+        """The editor's definitions with the chosen styles of another file brought in (the editor puts them into the document
+        in one undo step; the next save writes the new shapes)."""
+        target, raw = self.read_other(body.get("path"))
+        ids, mode = self._styles_choice(body)
+        defs = body.get("defs")
+        with doc.lock:
+            if doc.distribution is not None:
+                raise ApiError("배포용 문서에는 스타일을 가져올 수 없습니다.")
+            base = doc.base
+            if base is None:
+                raise ApiError("this document cannot take styles yet")
+            try:
+                other = load(raw)
+                result = SIO.import_styles(other.export(), SIO.check_defs(defs), ids, mode)
+                scratch = load(base)
+                scratch.uploads = doc.adapter.uploads
+                m = scratch.export()
+                m.update(copy.deepcopy(result["defs"]))
+                m["styles"] = copy.deepcopy(result["styles"])
+                scratch.apply(m)
+                issues = validate_hwpx(scratch.to_bytes()) if scratch.format == "hwpx" else validate_hwp(scratch.to_bytes())
+            except ApiError:
+                raise
+            except (EditError, HwpError, KeyError, TypeError, ValueError, IndexError) as exc:
+                raise ApiError(f"cannot import the styles: {exc}") from None
+            except Exception as exc:  # noqa: BLE001
+                raise ApiError(f"cannot read {target.name}: {type(exc).__name__}: {exc}") from None
+            errors = [str(i) for i in issues if i.severity == "error"]
+            if errors:
+                raise ApiError("the styles would make the document invalid: " + "; ".join(errors[:3]))
+        return result | {"name": target.name}
+
+    def styles_export(self, doc: OpenDocument, body: dict) -> dict:
+        """서식 > 스타일 > 내보내기: the chosen styles of this document written into another existing file (saved in place,
+        only after ``confirm``), or, without a path, a new empty document that holds them."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        ids, mode = self._styles_choice(body)
+        current = self.scratch_bytes(doc, model)
+        path = body.get("path")
+        try:
+            source = load(current).export()
+            if path in (None, ""):
+                result = SIO.export_styles(source, HwpxDocument().to_bytes(), ids, mode, load=load)
+                errors = [str(i) for i in validate_hwpx(result["data"]) if i.severity == "error"]
+                if errors:
+                    raise ApiError("the styles document would be invalid: " + "; ".join(errors[:3]))
+                label = f"스타일 ({doc.name})".replace("/", "_")
+                new = self._add(load(result["data"]), None, f"{label}.hwpx", "hwpx", result["data"])
+                new.notice = (f"'{doc.name}'의 스타일 {len(result['actions'])}개를 담은 새 문서입니다. 저장하지 않은 새 문서이며 "
+                              "원본은 바뀌지 않습니다. 다른 문서의 스타일 가져오기로 불러 쓰세요.")
+                return self.payload(new) | {"actions": result["actions"]}
+            target, raw = self.read_other(path)
+            if doc.path is not None and target.resolve() == doc.path:
+                raise ApiError("이 문서 자신에게는 내보낼 수 없습니다.")
+            for other_doc in self.docs.values():
+                if other_doc.path is not None and other_doc.path == target.resolve():
+                    raise ApiError("그 파일은 편집기에 열려 있습니다. 닫은 뒤 내보내세요.")
+            result = SIO.export_styles(source, raw, ids, mode, load=load)
+            data = result["data"]
+            errors = [str(i) for i in (validate_hwpx(data) if data[:4] == b"PK\x03\x04" else validate_hwp(data)) if i.severity == "error"]
+            if errors:
+                raise ApiError("not written, the result would be invalid: " + "; ".join(errors[:3]))
+            if body.get("confirm") is not True:
+                return {"written": False, "name": target.name, "path": str(target.resolve()), "actions": result["actions"]}
+            _write_atomically(target, data)
+            return {"written": True, "name": target.name, "path": str(target.resolve()), "actions": result["actions"]}
+        except ApiError:
+            raise
+        except (EditError, HwpError, KeyError, TypeError, ValueError, IndexError) as exc:
+            raise ApiError(f"cannot export the styles: {exc}") from None
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(f"cannot export the styles: {type(exc).__name__}: {exc}") from None
+
     @staticmethod
     def _roll_back(doc: OpenDocument, state: dict) -> None:
         """Replace the adapter by one rebuilt from the bytes it held before the failed save, giving its objects the
@@ -773,6 +934,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(session.merge_source(self._body()).json())
             elif method == "POST" and rest == ["merge"]:
                 self._json(session.merge(doc, self._body()))
+            elif method == "POST" and rest == ["compare"]:
+                self._json(session.compare(doc, self._body()))
+            elif method == "POST" and rest == ["styles", "other"]:
+                self._json(session.styles_other(doc, self._body()))
+            elif method == "POST" and rest == ["styles", "import"]:
+                self._json(session.styles_import(doc, self._body()))
+            elif method == "POST" and rest == ["styles", "export"]:
+                self._json(session.styles_export(doc, self._body()))
             elif len(rest) >= 1 and rest[0] == "autosave":
                 self._autosave(session, doc, method, rest[1:])
             elif method == "POST" and rest == ["bin"]:

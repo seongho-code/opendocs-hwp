@@ -45,6 +45,8 @@ import { setupConvUi } from './editconv.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
+import { setupCompareUi } from './compare.js';
+import { setupStyleIoUi } from './styleio.js';
 import { setupDocFieldsUi } from './docfields.js';
 import { setupXrefUi } from './xref.js';
 import { setupIndexUi } from './indexing.js';
@@ -443,6 +445,7 @@ function show(payload) {
   editor.fileFormat = payload.saveFormat;
   editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
   editor.fileName = payload.name || '';
+  editor.compareInfo = payload.compare || null;  // a 문서 비교 result: its formatting changes (js/compare.js)
   editor.load(payload.model);
   setupFormatBar();
   history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
@@ -726,6 +729,11 @@ editor.onNotice = message => toast(message, 'error');
 
 setupTrackUi({ editor, toast, $ });
 const outlineUi = setupOutlineUi({ editor, $ });
+setupCompareUi({
+  editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o), outline: outlineUi,
+  confirmOpen: () => !editor.dirty || confirm('비교 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+});
+setupStyleIoUi({ editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o) });
 setupTocUi({ editor, toast, $ });
 setupDocFieldsUi({ editor, toast });
 setupXrefUi({ editor, toast });

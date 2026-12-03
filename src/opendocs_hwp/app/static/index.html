@@ -24,14 +24,16 @@
 <nav id="formatbar" class="toolbar formatbar" aria-label="서식 도구 모음"></nav>
 <div id="ruler" class="ruler" hidden aria-label="눈금자"></div>
 <div id="mainrow">
-<aside id="sidepane" hidden aria-label="개요와 쪽 목록">
+<aside id="sidepane" hidden aria-label="개요, 쪽, 변경 내용 목록">
   <div class="sp-head">
     <button type="button" data-tab="outline" aria-selected="true">개요</button>
     <button type="button" data-tab="pages" aria-selected="false">쪽</button>
+    <button type="button" data-tab="changes" aria-selected="false">변경</button>
     <button type="button" id="sidepane-close" title="닫기" aria-label="닫기">×</button>
   </div>
   <ul id="outline-list" class="sp-list"></ul>
   <ul id="page-list" class="sp-list thumbs" hidden></ul>
+  <ul id="changes-list" class="sp-list" hidden></ul>
 </aside>
 <main id="workspace" tabindex="-1"></main>
 </div>

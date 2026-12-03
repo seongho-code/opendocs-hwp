@@ -7,7 +7,7 @@
 import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
-import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './trackmodel.js';
+import { hasMarks, itemStates, displayFor, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
 
 // Text left out of the view of the tracked changes (변경 내용 표시: 최종본 / 원본) is laid out as zero-width
 // hidden atoms (`trk`), see atomsOf.
@@ -335,8 +335,13 @@ function atomsOf(p, env, width) {
     }
     const shape = env.cs(it.cs);
     const a = { type: 'hidden', off, len: 1, cs: it.cs, item: it, w: 0, size: shape.size };
-    if (OBJECT_KINDS.has(it.kind)) {
+    // an object in a tracked range the view leaves out (a deleted table in the final view ...) takes no room
+    const tdisp = tracked && TRACKED_CONTROLS.has(it.kind) ? displayFor(env.doc, tracked[itemNo], env.trackView) : null;
+    if (tdisp?.hide) {
+      // nothing to lay out
+    } else if (OBJECT_KINDS.has(it.kind)) {
       const obj = objectLayout(it, env, width);
+      obj.trk = tdisp ? { kind: tdisp.kind, color: tdisp.color } : null; // drawn with a coloured frame (render.js 'trk')
       if (it.inline) {
         a.type = 'obj';
         a.obj = obj;
@@ -2078,6 +2083,7 @@ function emit(e, out, env, depth, page) {
     emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page, e.ptop);
   } else if (e.k === 'table') {
     emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page);
+    if (e.T.trk) out.push({ k: 'trk', x: e.x, y: e.y, w: e.T.w, h: (e.repeat ? e.T.yb[e.repeat] : 0) + e.T.yb[e.r1] - e.T.yb[e.r0], ...e.T.trk });
   } else if (e.k === 'object') {
     if (e.float) floating(out, e.O.item, () => emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home));
     else emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home);
@@ -2089,6 +2095,7 @@ function emit(e, out, env, depth, page) {
 }
 
 function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
+  if (O.trk) out.push({ k: 'trk', x, y, w: O.w, h: O.h, ...O.trk });
   if (O.kind === 'captioned') {
     emitObject(O.body, x + O.ox, y + O.oy, out, env, depth, zone, page, home && [home[0] + O.ox, home[1] + O.oy]);
     emitList(O.cap.R, x + O.cx, y + O.cy, out, env, depth + 1, zone, x + O.cx, x + O.cx + O.cap.R.width, page);

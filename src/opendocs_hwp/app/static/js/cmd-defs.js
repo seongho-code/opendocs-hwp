@@ -18,6 +18,8 @@ import { defineMasterCommands } from './masterpage.js';
 import { defineNoteCommands } from './noteshape.js';
 import { defineMemoCommands } from './cmd-memo.js';
 import { defineMergeCommands } from './merge.js';
+import { defineCompareCommands } from './compare.js';
+import { defineStyleIoCommands } from './styleio.js';
 import { defineFieldCommands } from './cmd-fields.js';
 import { defineConvCommands } from './cmd-conv.js';
 
@@ -31,6 +33,8 @@ export function defineBuiltins(registry, app) {
   defineMasterCommands(registry, app);
   defineNoteCommands(registry, app);
   defineMergeCommands(registry, app);
+  defineCompareCommands(registry, app);
+  defineStyleIoCommands(registry, app);
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;

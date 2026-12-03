@@ -412,6 +412,9 @@ export function renderPage(page, env, { binUrl }) {
           `<text x="${r1(e.x + e.w / 2)}" y="${r1(e.y + e.h / 2 + 300)}" text-anchor="middle" style="font-family:${esc(fontStack(''))};font-size:900px" fill="#888">${label}</text></g>`;
         break;
       }
+      case 'trk': // an object inside a tracked change (문서 비교): a frame in the colour of the change, dashed for a deletion
+        s += `<rect class="trk" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="${e.color}" stroke-width="22"${e.kind === 'd' ? ' stroke-dasharray="120 70"' : ''} pointer-events="none"/>`;
+        break;
       case 'text': {
         const shape = env.cs(e.cs);
         s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${esc(e.text)}</text>`;
