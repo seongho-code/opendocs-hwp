@@ -115,7 +115,8 @@ def fill_brush(rd: Rd, bin_ref) -> Element | None:
     win = grad = img = None
     if kind & 1:
         face, hatch_color, hatch = rd.u32(), rd.u32(), rd.i32()
-        hatches = {1: "HORIZONTAL", 2: "VERTICAL", 3: "BACK_SLASH", 4: "SLASH", 5: "CROSS", 6: "CROSS_DIAGONAL"}
+        # 무늬 종류 0~5 (-1 = none) [관찰: basic_etc.hwp has 4 and 한글 draws a + grid]
+        hatches = {0: "HORIZONTAL", 1: "VERTICAL", 2: "BACK_SLASH", 3: "SLASH", 4: "CROSS", 5: "CROSS_DIAGONAL"}
         win = {"faceColor": colorhex(face), "hatchColor": colorhex(hatch_color, "#000000")}
         if hatch in hatches:
             win["hatchStyle"] = hatches[hatch]

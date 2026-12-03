@@ -148,7 +148,7 @@ def fill_bytes(brush: ET.Element | None, bin_ids: dict[str, int] | None = None) 
     kind, body, alphas, extra = 0, b"", b"", b""
     if win is not None:
         hatch = win.get("hatchStyle")
-        hatch_types = {"HORIZONTAL": 1, "VERTICAL": 2, "BACK_SLASH": 3, "SLASH": 4, "CROSS": 5, "CROSS_DIAGONAL": 6}
+        hatch_types = {"HORIZONTAL": 0, "VERTICAL": 1, "BACK_SLASH": 2, "SLASH": 3, "CROSS": 4, "CROSS_DIAGONAL": 5}  # -1 = none
         kind |= 1
         body += struct.pack("<IIi", color(win.get("faceColor")), color(win.get("hatchColor", "#000000")),
                             hatch_types.get(hatch, -1) if hatch else -1)

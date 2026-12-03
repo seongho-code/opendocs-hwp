@@ -561,3 +561,25 @@ def test_converted_hancom_samples_with_these_features_read_back():
         data = hwpx_to_hwp(path)
         assert validate_hwp(data) == [], name
         assert HwpFile.open(data).text == HwpxFile.open(path).text, name
+
+
+def test_hatch_style_numbers_are_zero_based_both_ways():
+    # 무늬 종류 0~5, -1 = none [관찰: 한글's basic_etc.hwp stores 4 and draws a + grid, i.e. CROSS]
+    import xml.etree.ElementTree as ET
+    from opendocs_hwp.hwp5.to_hwpx_head import Rd, fill_brush
+    from opendocs_hwp.hwp5.writer import fill_bytes
+    from opendocs_hwp.hwpx.xmlwriter import to_xml_bytes
+
+    styles = ["HORIZONTAL", "VERTICAL", "BACK_SLASH", "SLASH", "CROSS", "CROSS_DIAGONAL"]
+    for number, style in enumerate(styles):
+        brush = ET.fromstring(
+            '<hc:fillBrush xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">'
+            f'<hc:winBrush faceColor="#C75252" hatchColor="#315F97" hatchStyle="{style}" alpha="0"/></hc:fillBrush>')
+        data = fill_bytes(brush)
+        assert struct.unpack_from("<i", data, 12)[0] == number
+        back = to_xml_bytes(fill_brush(Rd(data), lambda _id: None)).decode()
+        assert f'hatchStyle="{style}"' in back
+    plain = ET.fromstring('<hc:fillBrush xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">'
+                          '<hc:winBrush faceColor="#C75252" hatchColor="#000000" alpha="0"/></hc:fillBrush>')
+    assert struct.unpack_from("<i", fill_bytes(plain), 12)[0] == -1
+    assert "hatchStyle" not in to_xml_bytes(fill_brush(Rd(fill_bytes(plain)), lambda _id: None)).decode()
