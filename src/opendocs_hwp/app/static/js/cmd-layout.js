@@ -22,7 +22,8 @@ export const MENUS = [
     'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',
     'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', 'insert.index', 'insert.indexrefresh', '-', 'field.refresh', '-', 'insert.file'] },
   { label: '서식', items: [
-    'format.char', 'format.para', 'format.tabs', 'format.style', '-',
+    'format.char', 'format.para', 'format.tabs',
+    { label: '스타일', items: ['format.style', 'format.style.import', 'format.style.export'] }, '-',
     'format.copyshape', 'format.changecase', 'format.dropcap', '-',
     'format.bold', 'format.italic', 'format.underline', 'format.strike', 'format.sup', 'format.sub', '-',
     'format.bigger', 'format.smaller', '-',
@@ -42,7 +43,7 @@ export const MENUS = [
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
     { label: '변경 내용 표시', items: ['review.view.all', 'review.view.final', 'review.view.original'] },
-    'review.author', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
+    'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
     'view.marks', 'file.docinfo', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.shortcuts'] },

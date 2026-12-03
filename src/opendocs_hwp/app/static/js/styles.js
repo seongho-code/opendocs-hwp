@@ -61,7 +61,7 @@ export function countUses(doc, id) {
 }
 
 // The paragraph moved from style `from` to style `to` (shapes follow unless overridden).
-function restyle(p, from, to, toId) {
+export function restyle(p, from, to, toId) {
   let np = p;
   if (to.paraShape !== from.paraShape && np.ps === from.paraShape) np = { ...np, ps: to.paraShape };
   if (toId !== undefined) np = { ...np, st: toId };
@@ -274,6 +274,7 @@ export function openStyleDialog(editor) {
   };
   const buttons = h('div', { class: 'buttons' },
     btn('sd-add', '추가…'), btn('sd-edit', '편집…'), btn('sd-delete', '지우기…'),
+    btn('sd-import', '가져오기…', { title: '다른 문서의 스타일을 가져옵니다' }), btn('sd-export', '내보내기…', { title: '이 문서의 스타일을 다른 문서로 내보냅니다' }),
     h('span', { class: 'grow' }), btn('sd-close', '닫기'), btn('sd-apply', '적용', { class: 'primary' }));
   dlg.append(h('form', { method: 'dialog' }, h('h2', { text: '스타일' }), list, info, buttons));
   document.body.append(dlg);
@@ -287,6 +288,8 @@ export function openStyleDialog(editor) {
   dlg.querySelector('#sd-close').addEventListener('click', () => dlg.close());
   dlg.querySelector('#sd-add').addEventListener('click', () => openStyleEdit(editor, null, id => fill(id)));
   dlg.querySelector('#sd-edit').addEventListener('click', () => { const st = current(); if (st) openStyleEdit(editor, st.id, id => fill(id)); });
+  dlg.querySelector('#sd-import').addEventListener('click', () => editor.styleIoUi?.openImport(() => fill()));
+  dlg.querySelector('#sd-export').addEventListener('click', () => editor.styleIoUi?.openExport());
   dlg.querySelector('#sd-delete').addEventListener('click', () => { const st = current(); if (st) openStyleDelete(editor, st.id, id => fill(id)); });
   dlg.addEventListener('close', () => { dlg.remove(); editor.focus(); });
   dlg.querySelector('form').addEventListener('submit', e => e.preventDefault());

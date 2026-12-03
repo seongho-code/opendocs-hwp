@@ -6,6 +6,7 @@ import { indexLines } from './layout.js';
 import { renderPage } from './render.js';
 import { bookmarksOf } from './marks.js';
 import { h, row, open as openDialog } from './dlgkit.js';
+import { buildChanges } from './compare.js';
 
 const STYLE_LEVEL = /^(?:개요|Outline)\s*(\d+)$/i;
 
@@ -138,6 +139,7 @@ export function setupOutlineUi({ editor, $ }) {
   const pane = $('#sidepane');
   const list = $('#outline-list');
   const pageList = $('#page-list');
+  const changeList = $('#changes-list');
   const toggle = $('#vw-pane');
   const tabs = [...pane.querySelectorAll('[data-tab]')];
   let tab = 'outline';
@@ -152,6 +154,7 @@ export function setupOutlineUi({ editor, $ }) {
     for (const t of tabs) t.setAttribute('aria-selected', t.dataset.tab === name ? 'true' : 'false');
     list.hidden = name !== 'outline';
     pageList.hidden = name !== 'pages';
+    changeList.hidden = name !== 'changes';
     build();
   };
   for (const t of tabs) t.addEventListener('click', () => setTab(t.dataset.tab));
@@ -233,7 +236,9 @@ export function setupOutlineUi({ editor, $ }) {
   function build() {
     if (!visible() || !editor.layout) return;
     shown = { doc: editor.doc, layout: editor.layout };
-    if (tab === 'outline') buildOutline(); else buildPages();
+    if (tab === 'outline') buildOutline();
+    else if (tab === 'changes') buildChanges(editor, changeList);
+    else buildPages();
   }
 
   function refresh() {
@@ -264,7 +269,9 @@ export function setupOutlineUi({ editor, $ }) {
     }
   });
 
-  const api = { refresh, setVisible, setTab, headings: () => headingsOf(editor), goto: () => openGoto(editor) };
+  // the pane open on one of its tabs (outline, pages, changes)
+  const showTab = name => { setVisible(true); setTab(name); };
+  const api = { refresh, setVisible, setTab, showTab, headings: () => headingsOf(editor), goto: () => openGoto(editor) };
   editor.outlineUi = api;
   return api;
 }

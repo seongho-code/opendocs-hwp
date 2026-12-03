@@ -11,6 +11,10 @@ import * as M from './model.js';
 export const MARK_NAMES = ['insertBegin', 'insertEnd', 'deleteBegin', 'deleteEnd'];
 export const PALETTE = ['#c0392b', '#1f6fb2', '#2e8b57', '#8e44ad', '#d35400', '#16807a'];
 export const VIEWS = ['all', 'final', 'original'];
+// Objects that a tracked range takes with it (문서 비교 marks a deleted or inserted table, picture ... this way): they are
+// removed with the range when it is accepted (deletion) or rejected (insertion), and hidden with it in the views.
+// Fields, bookmarks and the like inside a range stay.
+export const TRACKED_CONTROLS = new Set(['table', 'picture', 'shape', 'equation', 'ole', 'form', 'dutmal', 'compose', 'footnote', 'endnote']);
 
 export const isMark = it => !('t' in it) && it.kind === 'marker' && MARK_NAMES.includes(it.name);
 const isBegin = it => it.name.endsWith('Begin');
@@ -192,15 +196,31 @@ export function resolve(doc, pick, mode) {
   const lists = [...M.indexOf(doc).lists.values()];
   for (const info of lists) {
     let changed = false;
-    const paras = info.paragraphs.map(p => {
-      if (!hasMarks(p)) return p;
+    const paras = [];
+    let last = null;
+    for (const p of info.paragraphs) {
+      if (!hasMarks(p)) { paras.push(p); continue; }
       const q = resolveParagraph(p, pick, mode);
-      if (q !== p) { changed = true; count += 1; }
-      return q;
-    });
-    if (changed) next = M.withList(next, info.id, paras);
+      if (q === p) { paras.push(p); continue; }
+      changed = true;
+      count += 1;
+      // a range that took the paragraph mark with it (paraend) takes the paragraph, when nothing else is left in it
+      if (!q.items.length && endsParagraph(p, pick, mode)) { last = q; continue; }
+      paras.push(q);
+    }
+    if (changed) {
+      if (!paras.length) paras.push(last);
+      next = M.withList(next, info.id, paras);
+    }
   }
   return { doc: next, paragraphs: count };
+}
+
+// Did a range of the kind `mode` removes (deleted text when accepting, inserted text when rejecting) end with the
+// paragraph mark (`paraend`) in this paragraph?
+function endsParagraph(p, pick, mode) {
+  const word = mode === 'accept' ? 'delete' : 'insert';
+  return p.items.some(it => isMark(it) && it.name === `${word}End` && it.paraend && pick(it.tc));
 }
 
 export function resolveParagraph(p, pick, mode) {
@@ -210,7 +230,7 @@ export function resolveParagraph(p, pick, mode) {
   p.items.forEach((it, i) => {
     if (isMark(it)) {
       if (pick(it.tc)) { changed = true; return; }
-    } else if ('t' in it) {
+    } else if ('t' in it || TRACKED_CONTROLS.has(it.kind)) {
       const gone = mode === 'accept' ? st[i].del.some(pick) : st[i].ins.some(pick);
       if (gone) { changed = true; return; }
     }
