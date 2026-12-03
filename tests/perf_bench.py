@@ -113,8 +113,15 @@ class Bench:
     def goto_page(self, k: int) -> dict:
         """Put the caret in the middle of a line of page k (0-based) and show it."""
         return self.js(f"""
-          const page = editor.layout.pages[{k}];
-          const e = page.items.filter(x => x.k === 'line' && x.zone === 'body')[3] || page.items.find(x => x.k === 'line');
+          const pages = editor.layout.pages;
+          let k = {k}, e = null;
+          // a page that is all table has no body line: take the nearest page that has one
+          for (let d = 0; d < pages.length && !e; d++) for (const j of [k - d, k + d]) {{
+            const pg = pages[j];
+            if (!pg) continue;
+            e = pg.items.filter(x => x.k === 'line' && x.zone === 'body')[3] || pg.items.find(x => x.k === 'line');
+            if (e) break;
+          }}
           const line = e.L.lines[e.li];
           const pos = {{list: e.list, para: e.pi, off: Math.floor((line.start + line.end) / 2)}};
           editor.setSel(pos, pos);
@@ -223,7 +230,10 @@ class Bench:
           editor.undo();
           const s2 = performance.now() - t0;
           {FRAME}
-          return [s1, p1, s2, performance.now() - t0];""")
+          const done = performance.now() - t0;
+          const pos = editor.firstPos('s0');
+          editor.setSel(pos, pos);  // (typing next must not replace the whole selection)
+          return [s1, p1, s2, done];""")
         return {"bold_sync": round(r[0]), "bold_paint": round(r[1]), "undo_sync": round(r[2]), "undo_paint": round(r[3])}
 
     def autosave(self) -> dict:

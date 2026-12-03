@@ -95,12 +95,20 @@ def _declarations(namespaces: list[tuple[str, str]]) -> str:
     )
 
 
+_TEXT_SPECIAL = re.compile("[&<>\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_ATTR_SPECIAL = re.compile("[&<>\"\n\r\t\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def _escape_text(value: str) -> str:
+    if not _TEXT_SPECIAL.search(value):  # (most of a document: nothing to escape)
+        return value
     value = _ILLEGAL_XML_CHARS.sub("", value)
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _escape_attr(value: str) -> str:
+    if not _ATTR_SPECIAL.search(value):
+        return value
     value = _ILLEGAL_XML_CHARS.sub("", value)
     value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     return value.replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
@@ -110,8 +118,15 @@ class _Writer:
     def __init__(self, part: XmlPart) -> None:
         self.part = part
         self.out: list[str] = []
+        self._q: dict[str, str] = {}
 
     def qname(self, name: str) -> str:
+        hit = self._q.get(name)
+        if hit is None:
+            hit = self._q[name] = self._qname(name)
+        return hit
+
+    def _qname(self, name: str) -> str:
         if name.startswith("{"):
             uri, local = name[1:].split("}", 1)
             if uri == "http://www.w3.org/XML/1998/namespace":

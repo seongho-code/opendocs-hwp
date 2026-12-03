@@ -141,6 +141,18 @@ def _parent_of(node: "Node", target: "Node") -> "Node | None":
     return None
 
 
+def _parent_map(root: "Node") -> "dict[int, Node]":
+    """id(node) -> its parent, for every node below ``root`` (what _parent_of finds, for all nodes at once)."""
+    out: dict[int, Node] = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        for c in n.children:
+            out[id(c)] = n
+            stack.append(c)
+    return out
+
+
 def _wstr(data: bytes, pos: int) -> tuple[str, int]:
     (n,) = struct.unpack_from("<H", data, pos)
     pos += 2
@@ -1878,21 +1890,32 @@ class Hwp5Adapter:
                     T2.hwp5_apply_props(ctrl, ch)
                     self.tprop_base[it["c"]] = T2.props_snapshot(it)
                     self._changed = True
+            parents = None  # (built on the first list) node -> its parent below this control: a table has thousands of lists
+            owners: dict[int, tuple[dict, dict]] = {}  # owner -> (its list groups by header, child positions)
             for lst in it.get("lists", ()):
                 if lst.pop("_built", False):
                     continue  # a caption made just now, its paragraphs are done
                 lh = self.reg.get(lst["key"])
-                owner = _parent_of(ctrl, lh)  # the control, or a drawing object inside it
-                group = next((g for g in self._list_groups(owner) if g[0] is lh), None) if owner else None
+                if parents is None:
+                    parents = _parent_map(ctrl)
+                owner = parents.get(id(lh))  # the control, or a drawing object inside it
+                info = None
+                if owner is not None:
+                    info = owners.get(id(owner))
+                    if info is None:
+                        info = owners[id(owner)] = ({id(g[0]): g for g in self._list_groups(owner)},
+                                                    {id(c): i for i, c in enumerate(owner.children)})
+                group = info[0].get(id(lh)) if info else None
                 if group is None:
                     raise EditError(f"list {lst['key']} is not in control {it['c']}")
                 _, old = group
-                start = next(i for i, c in enumerate(owner.children) if c is lh) + 1
+                start = info[1][id(lh)] + 1
                 new = self._apply_list(lst["paragraphs"], lh.rec.level, old[0] if old else lh)
                 if [id(n) for n in new] != [id(n) for n in old]:
                     owner.children[start: start + len(old)] = new
                     lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
                     self._changed = True
+                    owners.pop(id(owner), None)  # its children moved: look again
 
     def _apply_caption(self, ctrl: Node, it: dict) -> bool:
         """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
