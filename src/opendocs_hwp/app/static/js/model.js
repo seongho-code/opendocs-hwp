@@ -138,9 +138,17 @@ export function shapeAt(p, off) {
 // closed at the end of the first paragraph and a copy of it opens the second. The split moves out of a link when it
 // is at the very start or end of one (nothing of the link is cut then). `open` lists the links that are cut,
 // innermost first. A click-here field is not touched: it may continue in the next paragraph (see app/marks.py).
+export const COMPUTED_FIELDS = new Set(['SUMMERY', 'USER_INFO', 'DATE', 'DOC_DATE', 'PATH', 'FORMULA', 'CROSSREF']);
+
 export function linkSplit(p, off) {
-  const links = fieldSpans(p).filter(s => s.begin.fieldType === 'HYPERLINK');
+  const spans = fieldSpans(p);
+  const links = spans.filter(s => s.begin.fieldType === 'HYPERLINK');
   let o = off;
+  // A computed field (js/docfields.js) is not cut either: the break goes after it.
+  for (const s of spans) {
+    if (!COMPUTED_FIELDS.has(s.begin.fieldType) || o < s.from || o > s.to) continue;
+    o = o === s.from ? s.from - 1 : s.to + 1;
+  }
   for (let pass = 0; pass <= links.length; pass++) {
     const hit = links.find(s => o === s.to || o === s.from);
     if (!hit) break;

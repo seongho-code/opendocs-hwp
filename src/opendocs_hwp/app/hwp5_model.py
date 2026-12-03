@@ -811,7 +811,7 @@ class Hwp5Adapter:
             item["kind"] = "fieldBegin"
             cdata = node.child(R.TAG_CTRL_DATA)
             item["name"] = _field_name(cdata.rec.data) if cdata is not None else None
-            item["fieldType"] = FIELD_TYPE_OF_ID.get(cid, cid)
+            item["fieldType"] = {**FIELD_TYPE_OF_ID, **marks.HWP5_GENERIC}.get(cid, cid)
             if item["fieldType"] not in ("CLICK_HERE", "HYPERLINK", "MEMO", "MAILMERGE") and len(data) >= 11:
                 item["command"] = _field_command(data)  # shown, never written back (교정 부호, see app/marks.py)
             if cid == "%%me":
@@ -823,6 +823,8 @@ class Hwp5Adapter:
                              "memo": marks.command_param(_field_command(data), "HelpState")})
             elif cid == "%hlk" and len(data) >= 11:
                 item["target"] = marks.link_target(_field_command(data))
+        elif kind == "indexMark":
+            item["first"], item["second"] = marks.hwp5_index_keys(data)
         elif kind == "bookmark":
             item["name"] = marks.hwp5_name(node) or ""
             self.mark_names[key] = item["name"]
@@ -1766,7 +1768,7 @@ class Hwp5Adapter:
     def _apply_fields(self, pj: dict) -> None:
         """Write back what the editor changed in the fields and bookmarks of a paragraph (app/marks.py)."""
         for it in pj["items"]:
-            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark"):
+            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark", "indexMark"):
                 continue
             if marks.hwp5_edit(self, it, self.reg.get(it["c"])):
                 self._changed = True

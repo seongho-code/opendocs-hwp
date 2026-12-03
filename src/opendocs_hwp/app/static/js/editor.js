@@ -18,6 +18,9 @@ import { installEquations } from './equation.js';
 import { installForms } from './forms.js';
 import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
+import { installDocFields } from './docfields.js';
+import { installXref } from './xref.js';
+import { installIndexing } from './indexing.js';
 import { installMemo } from './memo.js';
 import { installTextObj } from './textobj.js';
 import { installBoilerplate } from './boilerplate.js';
@@ -1377,5 +1380,8 @@ installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
 installMerge(Editor);
+installDocFields(Editor); // computed fields (js/docfields.js): wraps update() and load(), so after the others
+installXref(Editor);
+installIndexing(Editor);
 installNoteShapes(Editor);
 installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

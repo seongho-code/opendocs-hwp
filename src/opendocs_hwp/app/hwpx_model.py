@@ -683,6 +683,10 @@ class HwpxAdapter:
                     item["lists"] = self._lists(inner)
                 elif inner.get("type") != "MAILMERGE":
                     item["command"] = command  # shown, never written back (교정 부호, see app/marks.py)
+            elif kind == "indexMark":
+                keys = [inner.find(HP + k) for k in ("firstKey", "secondKey")]
+                item.update({"first": (keys[0].text or "") if keys[0] is not None else "",
+                             "second": (keys[1].text or "") if keys[1] is not None else ""})
             elif kind == "bookmark":
                 item["name"] = inner.get("name", "")
                 self.mark_names[key] = item["name"]
@@ -785,7 +789,7 @@ class HwpxAdapter:
         """Write back what the editor changed in the fields and bookmarks of a paragraph (app/marks.py)."""
         changed = False
         for it in pj["items"]:
-            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark"):
+            if "c" not in it or it.get("kind") not in ("fieldBegin", "bookmark", "indexMark"):
                 continue
             changed |= marks.hwpx_edit(self, it, self.reg.get(it["c"]))
         return changed

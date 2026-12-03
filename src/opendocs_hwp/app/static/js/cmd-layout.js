@@ -17,10 +17,10 @@ export const MENUS = [
       'insert.curve', 'insert.textart', 'insert.connect'] },
     { label: '양식 개체', items: ['insert.form.check', 'insert.form.radio', 'insert.form.button', 'insert.form.edit',
       'insert.form.combo', 'insert.form.list', 'insert.form.scroll'] },
-    '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', '-',
+    '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', 'insert.field', 'insert.xref', 'insert.indexmark', '-',
     { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', '-', 'memo.prev', 'memo.next', 'view.memos'] },
     'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',
-    'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', '-', 'insert.file'] },
+    'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', 'insert.index', 'insert.indexrefresh', '-', 'field.refresh', '-', 'insert.file'] },
   { label: '서식', items: [
     'format.char', 'format.para', 'format.tabs', 'format.style', '-',
     'format.bold', 'format.italic', 'format.underline', 'format.strike', 'format.sup', 'format.sub', '-',
@@ -52,7 +52,7 @@ export const MENUS = [
     'table.noFill', 'table.borderOn', 'table.borderOff', '-',
     'table.props', 'table.grid', 'table.equalW', 'table.equalH', '-',
     'table.splitTable', 'table.joinTable', '-',
-    'table.sum', 'table.avg', 'table.prod', 'table.sort', '-', 'table.toText'] },
+    'table.sum', 'table.avg', 'table.prod', 'table.formula', 'table.sort', '-', 'table.toText'] },
 ];
 
 const FILL = `<label class="swatch" title="셀 배경색"><svg viewBox="0 0 20 20"><path d="M4 16h12 M6 12l4-8 4 8z" /></svg><span class="bar" id="tb-fill-bar"></span><input type="color" id="tb-fill" value="#ffff99"></label>`;

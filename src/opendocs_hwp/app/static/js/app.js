@@ -44,6 +44,10 @@ import { setupBoilerplateUi } from './boilerplate.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
+import { setupDocFieldsUi } from './docfields.js';
+import { setupXrefUi } from './xref.js';
+import { setupIndexUi } from './indexing.js';
+import { setupTableFormulaUi } from './tableformula.js';
 import { setupTableResize } from './table-resize.js';
 import { setupTrackUi } from './track.js';
 
@@ -436,6 +440,8 @@ function show(payload) {
   showBanner(payload.notice || (lock && lock.notice) || '');
   editor.docId = payload.id;
   editor.fileFormat = payload.saveFormat;
+  editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
+  editor.fileName = payload.name || '';
   editor.load(payload.model);
   setupFormatBar();
   history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
@@ -478,6 +484,8 @@ async function save(path = null) {
   try {
     const res = await call('POST', `/api/doc/${state.info.id}/save`, { model: editor.serialize(), path });
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
+    editor.filePath = res.path || '';
+    editor.fileName = res.name || '';
     if (editor.readOnly && !res.distribution) {  // the copy is an ordinary document
       editor.readOnly = editor.noCopy = editor.noPrint = false;
       showBanner('');
@@ -640,6 +648,7 @@ window.addEventListener('keydown', e => {
     if (mod && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); toast('열려 있는 대화상자를 닫은 뒤 저장하세요.', 'error'); }
     return;
   }
+  if (e.key === 'F9' && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('field.refresh'); return; } // 필드 새로 고침
   // 한글 shortcuts: Alt+L 글자 모양, Alt+T 문단 모양, Ctrl+NumPad+/− 수준 증가/감소
   if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyL' || e.code === 'KeyT')) {
     e.preventDefault();
@@ -716,6 +725,10 @@ editor.onNotice = message => toast(message, 'error');
 setupTrackUi({ editor, toast, $ });
 const outlineUi = setupOutlineUi({ editor, $ });
 setupTocUi({ editor, toast, $ });
+setupDocFieldsUi({ editor, toast });
+setupXrefUi({ editor, toast });
+setupIndexUi({ editor, toast });
+setupTableFormulaUi({ editor, toast });
 setupDocInfoUi({ editor, $, name: () => state.info?.name || '' });
 const viewUi = setupViewUi({ editor, $, toast });
 const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
