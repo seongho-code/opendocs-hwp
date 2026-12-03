@@ -249,7 +249,27 @@ export function glyphScale(face, lang) {
   return k;
 }
 
+// [관찰] The KS X 1001 era Korean fonts (HY…, 휴먼…, 한양…, 양재…) have an em-wide middle dot and other KS symbols, and a
+// half-em space. 한글 draws them so: in a form set in HY견고딕/휴먼고딕, "수집·이용·제공" shows a wide gap around each dot and a
+// right-aligned "2026년    월    일" is much wider than with Apple SD Gothic Neo, whose dot and space are narrow.
+// `ksWidth` gives such a character's advance in em when `face` is one of these fonts and is not installed (an
+// installed font has its own widths), null otherwise. [추정] which symbols besides the middle dot are em wide.
+const KS_FACE = /^(HY|휴먼|한양|양재)|^(신명조|중고딕|견명조|견고딕|태명조|중명조|그래픽|헤드라인)$/i;
+const KS_WIDE = new Set(['·', '‥', '…', '°', '±', '×', '÷', '§', '¶']);
+const ksCache = new Map();
+export function ksWidth(face, ch) {
+  if (ch !== ' ' && !KS_WIDE.has(ch)) return null;
+  let ks = ksCache.get(face);
+  if (ks === undefined) {
+    ks = !!face && KS_FACE.test(face.trim()) && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n));
+    ksCache.set(face, ks);
+  }
+  if (!ks) return null;
+  return ch === ' ' ? 0.5 : 1;
+}
+
 export function clearFontCache() {
+  ksCache.clear();
   scaleCache.clear();
   widthCache.clear();
   weightCache.clear();

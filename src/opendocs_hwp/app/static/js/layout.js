@@ -4,7 +4,7 @@
 // layoutDocument(doc, env) returns pages; flatten(page) turns a page into an
 // absolute display list used both for drawing and for hit testing.
 
-import { width100, glyphScale, langOf, isCJK, shownChar } from './fonts.js';
+import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './trackmodel.js';
@@ -268,6 +268,8 @@ function charWidth(ch, shape, lang) {
   const spacing = (shape.spacing?.[lang] ?? 0) / 100;
   if (ch === '­') return 0;
   if (ch === ' ') return size / 2;
+  const ks = ksWidth(face, ch);
+  if (ks !== null) return ks * size * ratio + spacing * shape.size;
   const glyph = ch === ' ' ? ' ' : shownChar(ch);
   return width100(face, shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
 }
@@ -843,7 +845,7 @@ function shapeLayout(it, env) {
       const [ml, mr, mt, mb] = sh.text.margin || [283, 283, 283, 283];
       const lst = it.lists[sh.text.list];
       const R = placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, Math.max(x1 - x0 - ml - mr, 200), env);
-      const free = y1 - y0 - mt - mb - R.height;
+      const free = y1 - y0 - mt - mb - R.inner;
       const dy = lst.vAlign === 'CENTER' ? free / 2 : lst.vAlign === 'BOTTOM' ? free : 0;
       texts.push({ R, x: x0 + ml, y: y0 + mt + Math.max(dy, 0) });
     }
@@ -912,7 +914,7 @@ export function layoutTable(it, env) {
     const w = xb[Math.min(c.col + c.colSpan, cols)] - xb[c.col];
     const listId = `${it.c}:${k}`;
     const content = placeList(listId, c.paragraphs, Math.max(w - m[0] - m[1], 100), env);
-    return { cell: c, k, listId, w, m, content, need: content.height + m[2] + m[3] };
+    return { cell: c, k, listId, w, m, content, need: content.inner + m[2] + m[3] };
   });
   const rh = new Array(rows).fill(0);
   for (const pc of placed) {
@@ -941,7 +943,7 @@ export function layoutTable(it, env) {
     pc.x = xb[c.col];
     pc.y = yb[c.row];
     pc.h = yb[Math.min(c.row + c.rowSpan, rows)] - yb[c.row];
-    const free = pc.h - pc.m[2] - pc.m[3] - pc.content.height;
+    const free = pc.h - pc.m[2] - pc.m[3] - pc.content.inner;
     pc.dy = pc.m[2] + (c.vAlign === 'CENTER' ? free / 2 : c.vAlign === 'BOTTOM' ? free : 0);
   }
   let headerRows = 0;
@@ -1017,7 +1019,11 @@ export function placeList(listId, paragraphs, width, env) {
     const ll = lastE.L.lines[lastE.L.lines.length - 1];
     y -= Math.max(ll.height - ll.ascent - ll.descent, 0);
   }
-  const R = { listId, width, height: y, entries };
+  // [관찰] 한글 does not count the 문단 아래 간격 of the last paragraph either when it sizes a cell or a text box and
+  // places its text vertically (a two-line cell with 10pt after-spacing keeps the row height 한글 stored, and its
+  // text stays centered). ``height`` keeps it for the lists that stack (notes, headers); ``inner`` leaves it out.
+  const trail = lastE ? lastE.L.after || 0 : 0;
+  const R = { listId, width, height: y, inner: y - trail, entries };
   byWidth.set(key, { R, env: env.shapesKey, labels: env.labelsKey });
   return R;
 }

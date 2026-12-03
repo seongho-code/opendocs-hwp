@@ -1,7 +1,7 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText } from './fonts.js';
+import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, width100 } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
@@ -183,9 +183,15 @@ function renderLine(e, env, page, ctx) {
     // a run: same shape and language
     let m = k;
     const xs = [];
+    const runShape = env.cs(b.cs);
+    const runFace = runShape.faces[b.lang] || runShape.faces[0] || '';
+    const runRatio = (runShape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(runFace, b.lang) * (b.sq || 1);
     let text = '';
     while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
-      xs.push(ox + boxes[m].x);
+      // a symbol drawn em wide for a substituted KS font (fonts.js ksWidth): centre the narrow glyph in its box
+      const ks = boxes[m].ch !== ' ' ? ksWidth(runFace, boxes[m].ch) : null;
+      const pad = ks ? (ks * 100 - width100(runFace, runShape.bold, runShape.italic, boxes[m].ch)) / 100 * b.size * runRatio / 2 : 0;
+      xs.push(ox + boxes[m].x + Math.max(pad, 0));
       text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch);
       if (boxes[m].ch === '­') xs.pop();
       m += 1;

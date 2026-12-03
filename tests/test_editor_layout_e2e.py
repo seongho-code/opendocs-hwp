@@ -309,3 +309,51 @@ def test_stored_line_is_squeezed_into_its_width(server, chrome, tmp_path):
     Page(chrome, server, path)
     free = heavy_title_boxes(chrome, edited=True)
     assert all(not l["stored"] and l["sq"] == 1 for l in free)
+
+
+def test_cell_ignores_the_after_spacing_of_its_last_paragraph(server, chrome, tmp_path):
+    """[관찰] 한글 sizes a cell and centres its text without the 문단 아래 간격 of the last paragraph: a one-line cell
+    with 10 pt after-spacing stays centred, and a two-line one keeps the row height the file stores."""
+    path = tmp_path / "cell.hwpx"
+    doc = HwpxDocument()
+    doc.add_table(1, 2, data=[["가", "나"]])
+    path.write_bytes(doc.to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      const doc = editor.doc;
+      const base = doc.paraShapes[doc.sections[0].paragraphs[0].ps];
+      const id = doc.paraShapes.length;
+      doc.paraShapes.push({...base, id, after: 1000, before: 0});
+      const tbl = doc.sections[0].paragraphs.flatMap(p => p.items).find(it => it.kind === 'table');
+      const lists = tbl.lists.map((c, k) => ({...c, vAlign: 'CENTER', height: 3000,
+        paragraphs: c.paragraphs.map(p => ({...p, ps: id, lines: undefined, lineSig: undefined}))}));
+      const env = L.makeEnv(doc);
+      const T = L.layoutTable({...tbl, lists}, env);
+      const pc = T.cells[0];
+      return {rowH: T.yb[1] - T.yb[0], dy: pc.dy, m: pc.m, inner: pc.content.inner, height: pc.content.height};
+    })()""")
+    assert got["height"] - got["inner"] == 1000
+    assert got["rowH"] == 3000
+    free = 3000 - got["m"][2] - got["m"][3] - got["inner"]
+    assert abs(got["dy"] - (got["m"][2] + free / 2)) < 0.5
+
+
+def test_substituted_ks_fonts_have_an_em_wide_dot_and_a_half_em_space(server, chrome, tmp_path):
+    """[관찰] In HY/휴먼 fonts the middle dot is em wide and the space half an em; a substitute keeps those widths."""
+    path = tmp_path / "plain.hwpx"
+    path.write_bytes(HwpxDocument().to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      const L = await import('/js/layout.js');
+      if (F.isInstalled('HY견고딕')) return null;
+      const doc = editor.doc;
+      const shape = {...doc.charShapes[0], size: 1000, faces: Array(7).fill('HY견고딕'), spacing: Array(7).fill(0),
+                     ratio: Array(7).fill(100), relSize: Array(7).fill(100)};
+      return [F.ksWidth('HY견고딕', '·'), F.ksWidth('휴먼고딕', ' '), F.ksWidth('맑은 고딕', '·'), F.ksWidth('HY견고딕', '가'),
+              L.textWidth('·', shape), L.textWidth(' ', shape)];
+    })()""")
+    if got is None:
+        pytest.skip("HY견고딕 is installed: its own widths are used")
+    assert got == [1, 0.5, None, None, 1000, 500]
