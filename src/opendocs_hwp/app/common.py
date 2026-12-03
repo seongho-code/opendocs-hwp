@@ -64,6 +64,7 @@ consecutive ids after the document's own; saving adds them in order.
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -249,6 +250,13 @@ def check_structure(model: Any) -> None:
     the checks of each kind of control, which may assume this much."""
     def bad(what: str):
         raise EditError(f"bad model: {what}")
+
+    try:  # a lone surrogate (JSON "\ud800") in any string cannot be written to either format
+        json.dumps(model, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        bad("a text holds a lone surrogate (an invalid character)")
+    except (TypeError, ValueError, RecursionError):
+        bad("the model is not plain JSON data")
 
     def text(value: Any, what: str) -> None:
         if value is not None and not isinstance(value, str):
