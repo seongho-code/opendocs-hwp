@@ -115,7 +115,8 @@ export class Registry {
       this.refresh();
       if (!c.keepFocus && !document.querySelector('dialog[open]')) this.editor?.focus();
     };
-    if (result && typeof result.then === 'function') result.then(after, after);
+    this.pending = result && typeof result.then === 'function' ? result : null; // an async command: the macro replay waits for it
+    if (this.pending) result.then(after, after);
     else after();
     return true;
   }

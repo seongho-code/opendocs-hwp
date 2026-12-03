@@ -36,6 +36,7 @@ import { defineFieldCommands } from './cmd-fields.js';
 import { defineConvCommands } from './cmd-conv.js';
 import { defineTableStyleCommands } from './table-style.js';
 import { defineBlockToolCommands } from './blocktools.js';
+import { defineMacroCommands } from './macro.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -57,6 +58,7 @@ export function defineBuiltins(registry, app) {
   defineStyleIoCommands(registry, app);
   defineTableStyleCommands(registry, app);
   defineBlockToolCommands(registry, app); // 문단 정렬, 블록 계산
+  defineMacroCommands(registry, app); // 매크로 (js/macro.js)
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;

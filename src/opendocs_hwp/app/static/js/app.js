@@ -8,6 +8,7 @@ import { setupFurnitureUi } from './furniture.js';
 import { setupMasterUi } from './masterpage.js';
 import { installPrefs, getPrefs, onPrefs, applyPrefs, pushToServer } from './prefs.js';
 import { installShortcuts } from './shortcuts.js';
+import { setupMacroUi } from './macro.js';
 import { openPrintDialog, preparePrint, cleanupPrint, planPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
@@ -115,6 +116,7 @@ const ribbonUi = buildRibbon({ registry, ribbon: $('#ribbon'), formatRow: $('#fo
 const menubarUi = buildMenubar({ registry, bar: $('#menubar') });
 setupMasterUi({ editor, registry });
 window.registry = registry;
+setupMacroUi({ editor, registry, toast: (m, k) => toast(m, k) }); // 매크로 (js/macro.js); toast is a function declaration
 window.ribbonUi = ribbonUi;
 window.menubarUi = menubarUi;
 
@@ -719,7 +721,7 @@ window.addEventListener('keydown', e => {
   // 한글 shortcuts: Alt+L 글자 모양, Alt+T 문단 모양, Ctrl+NumPad+/− 수준 증가/감소
   if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyL' || e.code === 'KeyT')) {
     e.preventDefault();
-    if (e.code === 'KeyL') openCharDialog(editor); else openParaDialog(editor);
+    registry.run(e.code === 'KeyL' ? 'format.char' : 'format.para'); // through the registry: a recording macro sees it
     return;
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'NumpadAdd' || e.code === 'NumpadSubtract')) {
