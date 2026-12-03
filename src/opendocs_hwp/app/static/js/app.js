@@ -48,6 +48,8 @@ import { setupConvUi } from './editconv.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
+import { setupDrawlibUi } from './drawlib.js';
+import { setupLabelsUi } from './labels.js';
 import { setupCompareUi } from './compare.js';
 import { setupPrivacyUi, privacyNotice } from './privacy.js';
 import { setupHistoryUi } from './history.js';
@@ -741,11 +743,13 @@ async function uploadImage(blob) {
   return data;
 }
 editor.uploadImage = uploadImage; // (쪽 테두리/배경의 배경 그림, 워터마크)
+editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 const numberingUi = setupNumberingUi({ editor, upload: uploadImage, toast });
 setupObjectUi(editor, { toast });
 setupDraw3Ui(editor, { toast });
+setupDrawlibUi({ editor, toast });
 setupEquationUi(editor);
 setupChartUi(editor);
 setupMarksUi({ editor, toast, $ });
@@ -753,6 +757,10 @@ setupMergeUi({
   editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
   pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
   confirmOpen: () => !editor.dirty || confirm('메일 머지 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+});
+setupLabelsUi({
+  editor, registry, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o),
+  confirmOpen: () => !editor.dirty || confirm('라벨 문서를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 const memoUi = setupMemoUi({ editor, toast, $ });
 setupBoilerplateUi({ editor, toast });

@@ -17,6 +17,7 @@ export const MENUS = [
     'insert.table', 'insert.picture', 'insert.equation', 'insert.chart',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect'] },
+    'insert.drawlib', 'insert.drawlib.save',
     { label: '양식 개체', items: ['insert.form.check', 'insert.form.radio', 'insert.form.button', 'insert.form.edit',
       'insert.form.combo', 'insert.form.list', 'insert.form.scroll'] },
     '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', 'insert.field', 'insert.xref', 'insert.indexmark', '-',
@@ -40,14 +41,14 @@ export const MENUS = [
   { label: '쪽', items: [
     'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', 'page.manuscript', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
     'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
-    'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
+    'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent', '-', 'page.copy', 'page.delete'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'security.privacy', 'security.privacy.save', '-', 'file.history', 'file.recover'] },
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
     { label: '변경 내용 표시', items: ['review.view.all', 'review.view.final', 'review.view.original'] },
     'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
-    { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
+    { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, 'tools.labels', '-',
     'view.marks', 'file.docinfo', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.prefs', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',

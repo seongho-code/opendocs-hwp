@@ -30,10 +30,14 @@ API (JSON):
                                                       → the styles written into another file, or a new document that holds them
     POST /api/new         {"template"?, "user"?, "format"?} → a new unsaved document, from a built-in 문서마당 template (id, hwpx |
                                                         hwp) or one of the user's own (app/templates.py)
+    GET  /api/labels                                  → {"layouts"}: the generic label sheet layouts (app/labels.py)
+    POST /api/labels {"format", "layout" | "custom", "text", "mode", "source"?, "start"?, ...}
+                                                      → a new unsaved document of label sheets (app/labels.py)
     GET  /api/templates                               → {"categories", "builtin", "user"}: the 문서마당 gallery
     POST /api/templates/model {"template"? | "user"?, "format"?} → {"name", "model"} to draw a thumbnail (no document is opened)
     POST /api/templates/delete {"user"}               → {"deleted"}: remove a template of the user's
     POST /api/doc/<id>/template {"model", "name", "replace"?} → {"id", "name", "format"}: store the document as a user template
+    POST /api/doc/<id>/check    {"model"} → {"ok": true}: whether the model could be saved (a scratch copy, nothing changes; 400 with the reason otherwise)
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -78,6 +82,7 @@ from ..hwpx.header import Font, per_lang
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
+from . import labels as LB
 from . import merge as MG
 from . import styleio as SIO
 from . import templates as TPL
@@ -577,7 +582,7 @@ class Session:
 
     # -- 메일 머지 (app/merge.py) --
 
-    def scratch_bytes(self, doc: OpenDocument, model: dict) -> bytes:
+    def scratch_bytes(self, doc: OpenDocument, model: dict, what: str = "merge") -> bytes:
         """The bytes the editor would save for ``model``, made on a scratch copy: the document itself is not touched."""
         with doc.lock:
             if doc.distribution is not None:
@@ -593,7 +598,7 @@ class Session:
                 data = fresh.to_bytes()
                 return H.strip(data) if H.has_history(container(fresh)) else data  # a result is a document of its own
             except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
-                raise ApiError(f"cannot merge: {exc}") from None
+                raise ApiError(f"cannot {what}: {exc}") from None
 
     def merge_source(self, body: dict):
         try:
@@ -650,6 +655,32 @@ class Session:
         if unused and len(unused) == len(fields):
             out.append("자료의 어떤 필드도 문서에서 쓰이지 않습니다.")
         return out
+
+    # -- 라벨 문서 만들기 (app/labels.py) --
+
+    def labels(self, body: dict) -> dict:
+        """A new unsaved document of label sheets (``POST /api/labels``, see app/labels.py for the request)."""
+        fmt = body.get("format", "hwpx")
+        if fmt not in ("hwpx", "hwp"):
+            raise ApiError("the format is hwpx or hwp")
+        try:
+            data, facts = LB.build(body, load)
+            if fmt == "hwp":
+                data = hwpx_to_hwp(data)
+            errors = [str(i) for i in (validate_hwp(data) if fmt == "hwp" else validate_hwpx(data)) if i.severity == "error"]
+            if errors:
+                raise ApiError("the label document would be invalid: " + "; ".join(errors[:5]))
+            adapter = load(data)
+        except (EditError, MG.MergeError) as exc:
+            raise ApiError(str(exc)) from None
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - whatever a odd request or data file does is "cannot make", not a 500
+            raise ApiError(f"cannot make the labels: {type(exc).__name__}: {exc}") from None
+        new = self._add(adapter, None, f"라벨 문서.{fmt}", fmt, data)
+        new.notice = f"라벨 {facts['labels']}개, {facts['sheets']}쪽을 만들었습니다. 저장하지 않은 새 문서입니다." + (
+            f" (경고 {len(facts['warnings'])}건: {' '.join(facts['warnings'][:3])})" if facts["warnings"] else "")
+        return self.payload(new) | {"labels": facts}
 
     def _merged_document(self, doc, merged: bytes, count: int, warnings, missing, names, fields) -> dict:
         errors = [str(i) for i in (validate_hwpx(merged) if merged[:4] == b"PK\x03\x04" else validate_hwp(merged))
@@ -1219,6 +1250,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             face, size = check_font(body.get("face"), body.get("size"))
             self._json(session.payload(session.new(body, face, size)))
+        elif method == "GET" and parts == ["labels"]:
+            self._json({"layouts": LB.listing()})
+        elif method == "POST" and parts == ["labels"]:
+            self._json(session.labels(self._body()))
         elif method == "GET" and parts == ["templates"]:
             self._json({"categories": TPL.CATEGORIES, "builtin": TPL.listing(), "user": TPL.user_list()})
         elif method == "POST" and parts == ["templates", "model"]:
@@ -1268,6 +1303,12 @@ class Handler(BaseHTTPRequestHandler):
                 if privacy is not None and not isinstance(privacy, bool):
                     raise ApiError("privacy must be true or false")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
+            elif method == "POST" and rest == ["check"]:
+                model = self._body().get("model")
+                if not isinstance(model, dict):
+                    raise ApiError("model is required")
+                session.scratch_bytes(doc, model, "save")
+                self._json({"ok": True})
             elif method == "POST" and rest == ["template"]:
                 self._json(session.save_template(doc, self._body()))
             elif method == "POST" and rest == ["insert"]:
