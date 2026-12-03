@@ -26,6 +26,7 @@ import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
 import { setupOutlineUi, gotoPageIndex } from './outline.js';
 import { setupTocUi } from './toc.js';
 import { setupDocInfoUi } from './docinfo.js';
+import { openDistributionDialog } from './distribution.js';
 
 installView(Editor);
 installAutosave(Editor);
@@ -84,6 +85,7 @@ registry.init({
   editor, finder, toast: m => toast(m),
   ruler: () => ruler, autosave: () => autosaveUi, numbering: () => numberingUi,
   ask: (...a) => ask(...a), saveFormat: () => state.info?.saveFormat,
+  distribution: () => openDistributionDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }),
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
 defineBuiltins(registry, registry.app);

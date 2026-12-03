@@ -226,9 +226,29 @@ HWP 5.0
 - 제한 비트가 없는 배포용 문서는 변환되고, 같은 형식 저장은 `allow_restricted_save()`를 명시적으로 부르면 일반 문서로 저장합니다.
 - 편집기: 읽기 전용으로 열고 안내 줄(배너)을 보여 줍니다. 입력·붙여넣기·잘라내기를 막고, 제한이 있으면 복사·인쇄도 막습니다.
   원본에는 저장하지 않으며 '다른 이름으로 저장'은 제한 비트가 없을 때만 됩니다(제한이 있으면 저장·변환 모두 거절). 저장한 사본은 일반 문서입니다.
-- 한계: 암호 설정, DRM, 공인인증서 문서는 여전히 열지 않습니다. 배포용 문서를 새로 만드는 쪽(쓰기)은 없습니다.
-  `distribution.hwp`는 제한 비트가 있어 변환되지 않습니다.
+- 한계: 암호 설정, DRM, 공인인증서 문서는 여전히 열지 않습니다. `distribution.hwp`는 제한 비트가 있어 변환되지 않습니다.
 
+### 쓰기 (배포용 문서로 저장)
+
+`HwpFile.save_distribution(path, password=, no_print=, no_copy=)` / `to_distribution_bytes(...)`, `HwpxDocument.save_distribution`, `HwpxFile.save_distribution`
+(HWPX는 `hwpx_to_hwp`로 먼저 바꿈), CLI `opendocs-hwp convert IN OUT.hwp --distribution [--password PW] [--no-print] [--no-copy]`(입력은 .hwpx, .hwp, HWP 3.0).
+구현은 `hwp5/distribution.py`의 `make_distribution`. 새 파일로만 저장하며(원본 덮어쓰기는 CLI·편집기 모두 거절), 이미 배포용인 문서는 거절합니다.
+
+- [관찰] 샘플의 BodyText 배치를 따라 구역마다 문단 하나만 남깁니다: PARA_HEADER(쪽/단 나눔 3, 글자 모양 1개, 줄 배치·범위 태그 0, nChars 상위 비트 = 마지막 문단,
+  컨트롤 마스크 4), PARA_TEXT = 구역 정의(secd)와 단 정의(cold)의 확장 컨트롤 16바이트씩 + 안내 글 + 문단 끝, PARA_CHAR_SHAPE 한 항목,
+  그리고 원래 첫 문단의 secd·cold CTRL_HEADER와 그 아래 레코드(PAGE_DEF, 각주/미주 모양, 쪽 테두리·배경). PARA_LINE_SEG는 없습니다.
+  안내 글은 샘플의 문장을 베끼지 않고 직접 쓴 문장입니다. 실제 구역 스트림(압축 플래그대로)은 `ViewText/SectionN`에 암호화되어 들어가고, FileHeader에 배포용 비트가 켜집니다.
+  DocInfo, BinData, PrvText 등은 원본 그대로입니다. 한 파일에서 seed와 키는 구역마다 같습니다(샘플도 구역이 하나라 확인 못 함) [추정].
+- 키: 새 seed(32비트 난수) → `offset = 4 + (seed & 15)`에 80바이트 UTF-16 문자열을 놓고 그 뒤 WORD에 제한 값 → 레코드 252바이트를 `rand()` 키열과 XOR(자기 역연산).
+  AES 키는 문자열의 처음 16바이트(= 16진 문자 8개)라서 암호화 자체는 보안 기능이 아니라 뷰어가 지키는 표시입니다.
+- [추정] 80바이트 문자열 = 암호의 SHA-1(UTF-8) 16진 대문자 40자. 샘플의 문자열이 40자 16진수여서 SHA-1 모양이라고 짐작했을 뿐, 어떤 입력의 해시인지는 확인하지 못했습니다.
+  암호가 없으면 난수 20바이트의 SHA-1을 씁니다. `DistributionInfo.check_password()`는 이 추정이 맞다고 보고 비교합니다(우리가 쓴 파일에서만 의미가 있음).
+- [추정] 제한 값: 샘플 0x8001. bit0 = 복사 제한(샘플과 일치), bit1 = 인쇄 제한(짐작), 제한이 하나라도 있으면 bit15도 켬(샘플 모양). 제한 없음 = 0.
+  `restricts_copy` / `restricts_print`는 이 대응으로만 읽습니다. 정책(`copy_allowed` 등)은 그대로 "비트가 하나라도 있으면 모두 제한"입니다.
+  한글이 없음을 0이 아닌 값으로 쓰는지, 인쇄 제한이 실제로 bit1인지는 한글 뷰어로 확인해야 합니다.
+- [관찰] 한글이 저장한 샘플의 복호화 결과 끝은 PKCS#5가 아니라 0과 몇 바이트가 섞인 32바이트(deflate 끝 뒤)입니다. 읽는 쪽은 둘 다 받아들입니다.
+  쓰는 쪽은 PKCS#5로 채웁니다(압축 파일은 inflate가 뒤를 무시하고, 압축하지 않은 파일은 읽기 쪽이 PKCS#5를 벗깁니다). 한글이 PKCS#5 꼬리를 싫어하면 `build_stream(pad="zero")`로 바꿀 수 있습니다.
+- 검증기: 배포용 문서는 BodyText 자리 채움이 읽히는지, ViewText가 풀리는지 보고, 푼 구역을 일반 문서처럼 검사합니다(이전에는 건너뛰었음).
 ## 양식 개체 (form, FORM_OBJECT)
 
 코드는 `hwp5/formobj.py`. 표시: [스펙] 공개 스펙, [관찰] 한글 2024(HWP 5.1.1.0) 파일·공개 시험 코드, [추정] 추측.

@@ -6,6 +6,7 @@
                                                  fill 누름틀 fields and replace text
     opendocs-hwp convert IN.hwpx OUT.hwp         write an HWPX document as HWP 5.0
     opendocs-hwp convert IN.hwp OUT.hwpx         write an HWP 5.0 document as HWPX
+    opendocs-hwp convert IN OUT.hwp --distribution [--password PW] [--no-print] [--no-copy]   write a 배포용 문서
     opendocs-hwp convert OLD.hwp OUT.hwpx|.hwp   an HWP 3.0 file (found by its signature) as HWPX or HWP 5.0
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
@@ -126,7 +127,41 @@ def _convert_hwp3(args: argparse.Namespace, suffix: str) -> int:
     return 1 if errors else 0
 
 
+def _convert_distribution(args: argparse.Namespace) -> int:
+    """convert --distribution: write IN (.hwpx, .hwp or HWP 3.0) as an HWP 5.0 배포용 문서."""
+    from .hwp5.distribution import make_distribution
+
+    if Path(args.output).suffix.lower() != ".hwp":
+        print("the output name must end in .hwp", file=sys.stderr)
+        return 1
+    if Path(args.output).resolve() == Path(args.input).resolve():
+        print("write the 배포용 문서 to a new file, not over the source", file=sys.stderr)
+        return 1
+    try:
+        if _is_hwp3(args.input):
+            data = hwpx_to_hwp(hwp3_convert_ex(args.input)[0])
+        elif _is_hwp5(args.input):
+            data = HwpFile.open(args.input).to_bytes()
+        else:
+            data = hwpx_to_hwp(args.input)
+        data = make_distribution(data, password=args.password, no_print=args.no_print, no_copy=args.no_copy)
+    except HwpError as exc:
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    Path(args.output).write_bytes(data)
+    errors = [i for i in validate_hwp(data) if i.severity == "error"]
+    print(f"wrote {args.output} (배포용 문서" + (", 인쇄 제한" if args.no_print else "") + (", 복사 제한" if args.no_copy else "")
+          + ")" + (f" ({len(errors)} validation error(s))" if errors else ""))
+    return 1 if errors else 0
+
+
 def _convert(args: argparse.Namespace) -> int:
+    if args.distribution:
+        return _convert_distribution(args)
+    for flag in ("password", "no_print", "no_copy"):
+        if getattr(args, flag):
+            print("--password, --no-print and --no-copy need --distribution", file=sys.stderr)
+            return 1
     suffix = Path(args.output).suffix.lower()
     if _is_hwp3(args.input):
         return _convert_hwp3(args, suffix)
@@ -195,6 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     convert = sub.add_parser("convert", help="convert between HWPX and HWP 5.0 (by the input kind: .hwpx -> .hwp, .hwp -> .hwpx)")
     convert.add_argument("input")
     convert.add_argument("output")
+    convert.add_argument("--distribution", action="store_true",
+                         help="write OUTPUT (.hwp) as a 배포용 문서 (read-only in 한글); the input may be .hwpx, .hwp or HWP 3.0")
+    convert.add_argument("--password", help="with --distribution: password needed to lift the distribution")
+    convert.add_argument("--no-print", action="store_true", help="with --distribution: 인쇄 제한")
+    convert.add_argument("--no-copy", action="store_true", help="with --distribution: 복사 제한")
     convert.set_defaults(run=_convert)
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")

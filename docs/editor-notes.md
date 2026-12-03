@@ -828,7 +828,7 @@ Alt를 혼자 눌렀다 떼거나 F10(Shift/Ctrl 없이)이면 메뉴 막대로 
 
 ### 한계
 - 메뉴 항목의 단축키 글자는 표시용이다. 단축키를 레지스트리에서 실제로 가로채지는 않는다.
-- 보안 메뉴의 문서 암호 설정, 배포용 문서로 저장은 사용할 수 없는 항목(회색)으로만 있다.
+- 보안 메뉴의 문서 암호 설정은 사용할 수 없는 항목(회색)으로만 있다. 배포용 문서로 저장은 "배포용 문서로 저장" 절.
 - 글머리표/문단 번호 "모양" 화살표 버튼, 색 고르개, 글꼴·크기·스타일·줄 간격 상자 같은 위젯은 레지스트리 명령이 아니라 `{html}` 위젯이며 메뉴에는 없다.
 - 리본 단추 그림은 기존 SVG를 쓰고, 새 명령(오려 두기, 복사, 모두 선택, 쪽 맞춤…)은 간단히 그린 아이콘이다. 다크 모드는 없다.
 
@@ -1077,3 +1077,32 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - 개체 속성 대화상자에서 글자 모양(`charShape`)·테두리 종류·위치·글 어울림은 고치지 않습니다. 새 개체는 글자처럼 취급(`treatAsChar`)으로만 만듭니다.
 - 한글 뷰어에서의 표시는 확인하지 않았습니다. 시험: `tests/test_editor_forms.py`(속성 문자열 왕복, 레코드, 두 형식의 읽기·저장·거부, 변환, 선택적으로 hwpxlib 시험 파일은
   `OPENDOCS_HWP_FORM_SAMPLES`), `tests/test_editor_forms_e2e.py`(Chrome: 그리기, 눌러서 바꾸기, 라디오 그룹, 입력·콤보, 메뉴, 대화상자, 저장).
+
+## 배포용 문서로 저장
+
+보안 > 배포용 문서로 저장…(`security.distribution`). 파일 형식과 [스펙]/[관찰]/[추정]의 근거는 docs/hwp5-notes.md "배포용 문서 > 쓰기".
+
+### 동작
+- 대화상자(`js/distribution.js`): 저장할 파일 경로(기본 `<원래 이름>_배포용.hwp`, 같은 폴더; 저장한 적 없는 문서는 홈 폴더), 암호와 암호 확인(다르면 대화상자가 열린 채 오류),
+  인쇄 제한, 복사 제한. 경로는 `.hwp`여야 합니다. 이미 배포용 문서로 열린(읽기 전용) 문서에서는 명령이 꺼집니다.
+- 서버 `POST /api/doc/<id>/distribution` `{model, path, password, noPrint, noCopy}` → `{path, name, format, noPrint, noCopy, passwordSet}`
+  (`Session.save_distribution`). 모델 적용 → 바이트 → HWPX면 `hwpx_to_hwp` → `make_distribution` → `validate_hwp` → 임시 파일에 써 `os.replace`.
+  원본(`doc.path`)이나 이미 있는 배포용 문서는 거절(400). **열려 있는 문서는 바뀌지 않습니다**: 경로·이름·저장 표시는 그대로이고, 성공이든 실패든
+  어댑터를 저장 전 바이트에서 다시 만들어(`_roll_back`, 키 재현) 편집기가 쥔 저장 안 한 편집과 어긋나지 않게 합니다. 그래서 `created`도 돌려주지 않습니다.
+- 만든 파일을 편집기로 열면 읽기 전용이고, 제한 값이 있으면 복사·인쇄·저장·변환이 막힙니다(기존 동작 그대로). 제한이 없는 배포용 문서는 '다른 이름으로 저장'으로 일반 문서 사본을 만들 수 있습니다.
+
+### 모델/코드
+- 새 모델 필드는 없습니다. 라이브러리: `DistributionInfo`에 `password_hash`, `restricts_copy`, `restricts_print`, `check_password()` 추가, 상수 `RESTRICT_COPY/PRINT/MARK`,
+  `restriction_word()`, `password_area()`, `build_stream(pad=)`, `make_distribution()`.
+- CLI: `opendocs-hwp convert IN OUT.hwp --distribution [--password PW] [--no-print] [--no-copy]`(별도 하위 명령 대신 기존 `convert`의 옵션). 그 옵션들은 `--distribution` 없이 주면 오류.
+- HWP 3.0 입력은 HWPX로 바꾼 뒤 HWP로 변환하고 배포용으로 만듭니다.
+
+### 한계
+- [추정] 암호 해시(SHA-1 16진)와 제한 비트 대응(bit0 복사, bit1 인쇄, bit15 표지)은 한글에서 확인하지 못했습니다. 한글이 암호를 어떻게 확인하고 배포용 설정을 푸는지 몰라 푸는 기능은 없고,
+  `check_password()`는 우리가 쓴 파일만 검사합니다. 암호화 키가 문자열 앞 16바이트라 보안 기능이 아닙니다.
+- 인쇄만 제한한 파일도 우리 편집기는 복사까지 막습니다(읽는 쪽 정책이 "비트가 있으면 모두 제한").
+- 쓰기 결과를 한글(뷰어)로 열어 보는 것은 메인이 합니다.
+
+### 시험
+`tests/test_distribution_write.py`(왕복, 제한·암호·seed, ViewText = 실제 구역, 자리 채움 배치, PKCS#5/압축 안 한 파일, HWPX 경로, CLI, 서버 세션: 열린 문서 유지·거절 사례,
+검증기, hwplib 표본 8개), `tests/test_distribution_e2e.py`(Chrome: 대화상자, 암호 불일치, 결과를 읽기 전용으로 다시 열기), `tests/test_editor_ui_e2e.py`(메뉴 항목 사용 가능).

@@ -1082,6 +1082,16 @@ class HwpxFile:
 
     # -- saving --
 
+    def save_distribution(self, path, *, password: str | None = None, no_print: bool = False,
+                          no_copy: bool = False) -> None:
+        """Write the document as an HWP 5.0 배포용 문서 (converted first; see hwp5/distribution.py)."""
+        from pathlib import Path as _Path
+        from ..hwp5.distribution import make_distribution
+        from ..hwp5.writer import hwpx_to_hwp
+
+        _Path(path).write_bytes(make_distribution(hwpx_to_hwp(self.to_bytes()), password=password,
+                                                  no_print=no_print, no_copy=no_copy))
+
     def to_bytes(self) -> bytes:
         if self._sections_changed and "Preview/PrvText.txt" in self.package:
             lines: list[str] = []
