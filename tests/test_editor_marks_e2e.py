@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from cdp import find_chrome
+from cdp import CDPError, find_chrome
 
 from opendocs_hwp.app.server import load
 from opendocs_hwp.hwp5.validate import validate_hwp
@@ -88,7 +88,12 @@ def pick_bookmark(chrome, i: int) -> None:
 
 def closed(chrome, id_: str) -> None:
     """The dialog is gone (its close event removes it a moment after closing)."""
-    chrome.wait(f"!document.getElementById('{id_}')")
+    try:
+        chrome.wait(f"!document.getElementById('{id_}')")
+    except CDPError as exc:  # say what is still open (this has failed only under heavy machine load)
+        state = chrome.js("""JSON.stringify([...document.querySelectorAll('dialog')].map(d => [d.id, d.open,
+          d.querySelector('.dlg-error')?.textContent || '']))""")
+        raise AssertionError(f"{id_} did not close; dialogs: {state}") from exc
 
 
 def fill(chrome, id_: str, value: str) -> None:
