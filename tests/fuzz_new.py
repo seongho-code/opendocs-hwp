@@ -6,6 +6,7 @@ docs/editor-notes.md), so a save of its result must be accepted, validate, and r
 
 from __future__ import annotations
 
+import collections
 import copy
 import random
 
@@ -378,3 +379,19 @@ def op_drop_cap(c: Client, rng: random.Random) -> bool:
 NEW_OPS = [op_new_memo, op_edit_memo, op_new_dutmal, op_new_compose, op_edit_textobj, op_master_page, op_note_shape,
            op_numbering, op_bullet, op_new_form, op_edit_form, op_new_computed_field, op_edit_computed_field,
            op_new_mailmerge, op_edit_mailmerge, op_new_index_mark, op_edit_index_mark, op_drop_cap]
+
+
+def inventory(model: dict) -> collections.Counter:
+    """How many of each new control a model holds (what a HWPX <-> HWP conversion must keep)."""
+    out: collections.Counter = collections.Counter()
+    for it in walk_items(model):
+        k = it.get("kind")
+        if k == "fieldBegin":
+            out["field:" + str(it.get("fieldType"))] += 1
+        elif k in ("dutmal", "compose", "form", "indexMark"):
+            out[k + (":" + it["form"] if k == "form" else "")] += 1
+        elif k == "shape" and it.get("dropcap"):
+            out["dropcap"] += 1
+    for sec in model["sections"]:  # (HWP 5.0 fills in empty lists before a present master page: not counted)
+        out["masters"] += sum(1 for mp in sec.get("masterPages") or [] if any(p["items"] for p in mp["paragraphs"]))
+    return out

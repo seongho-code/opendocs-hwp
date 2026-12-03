@@ -13,6 +13,7 @@
 
 import * as M from './model.js';
 import { caretRect } from './layout.js';
+import { retireWithClose } from './dlgkit.js';
 import { charGroups, recentChars, rememberChars, DATE_FORMATS, formatDate } from './charmap.js';
 import { DATE_PATTERNS, formatPattern, FIELD_LABEL, COMPUTED } from './docfields.js';
 
@@ -590,7 +591,7 @@ function openForm(editor, { id, title, body, okLabel = '확인', ok, extra = [],
     else dlg.close();
   });
   cancel.addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => { dlg.remove(); editor.focus(); });
+  retireWithClose(dlg, editor);
   dlg.showModal();
   return dlg;
 }

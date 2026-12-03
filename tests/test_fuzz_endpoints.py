@@ -220,8 +220,11 @@ def test_merge_endpoint_with_odd_fields_and_options(server, tmp_path, seed):
         if rng.random() < 0.1:
             body["model"] = rng.choice([None, [], "x", {}, {"sections": []}])
         started = time.monotonic()
+        held = json.dumps(server.session.payload(c.doc)["model"], sort_keys=True)
         status, answer, _ = request(server, "POST", f"/api/doc/{c.doc.id}/merge", body)
         tag = f"case {n} mode={body.get('mode')!r} fields={[f[:12] for f in fields]}"
+        if json.dumps(server.session.payload(c.doc)["model"], sort_keys=True) != held or c.doc.restore_failures:
+            problems.append(f"{tag}: the merge changed the template document in the session")
         if status not in (200, 400):
             problems.append(f"{tag}: status {status} {str(answer)[:160]}")
         elif status == 200:
@@ -355,9 +358,12 @@ def test_distribution_save_with_odd_passwords_paths_and_flags(server, tmp_path, 
                 "password": rng.choice(PASSWORDS), "noPrint": rng.choice([True, False, "yes", None]),
                 "noCopy": rng.choice([True, False, 1])}
         before = c.path.read_bytes()
+        held = json.dumps(server.session.payload(c.doc)["model"], sort_keys=True)
         raw = json.dumps(body).encode()
         status, answer = raw_request(server, "POST", f"/api/doc/{c.doc.id}/distribution", raw)
         tag = f"case {n} {fmt} password={body['password']!r:.20} path={str(body['path'])[-20:]!r}"
+        if c.doc.restore_failures:
+            problems.append(f"{tag}: the adapter could not be restored")
         if status not in (200, 400):
             problems.append(f"{tag}: status {status} {answer[:150]!r}")
             continue

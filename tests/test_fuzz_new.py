@@ -9,12 +9,19 @@ Run more seeds with OPENDOCS_FUZZ_ITERATIONS=N (see fuzz_lib.py)."""
 
 from __future__ import annotations
 
+import random
+import zlib
+
 import pytest
 
-from fuzz_lib import all_sources, read_only, seeds, synthetic_sources
+from fuzz_lib import Client, all_sources, fresh_dir, read_only, seeds, synthetic_sources
 from fuzz_mutate_new import mutate_new
-from fuzz_new import NEW_OPS
+from fuzz_new import NEW_OPS, inventory
 from test_fuzz_malformed import run_malformed, server  # noqa: F401  (the server fixture)
+from fuzz_ops import random_ops
+from opendocs_hwp.app.server import load
+from opendocs_hwp.hwp5.to_hwpx import convert as hwp_to_hwpx
+from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 from test_fuzz_model import run_session
 
 SYN = synthetic_sources()
@@ -46,3 +53,25 @@ def test_random_edits_of_new_controls_samples(source):
     for seed in seeds(1):
         problems += run_session(name, data, ext, seed, pool=NEW_OPS)
     assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("seed", seeds(3))
+@pytest.mark.parametrize("source", SYN, ids=[s[0] for s in SYN])
+def test_conversions_keep_every_new_control(source, seed):
+    """HWPX -> HWP -> HWPX and HWP -> HWPX -> HWP keep the memos, 덧말, forms, fields, index marks, drop caps and
+    master pages (counts per kind) of a document made with the new ops."""
+    name, data, ext = source
+    rng = random.Random(zlib.crc32(name.encode()) * 1000 + seed)
+    c = Client(data, ext, fresh_dir())
+    random_ops(c, rng, 12, NEW_OPS)
+    c.save()
+    out = c.path.read_bytes()
+    want = inventory(load(out).export())
+    if ext == "hwpx":
+        mids = [("hwp", hwpx_to_hwp(out))]
+        mids.append(("hwpx", hwp_to_hwpx(mids[0][1])))
+    else:
+        mids = [("hwpx", hwp_to_hwpx(out))]
+        mids.append(("hwp", hwpx_to_hwp(mids[0][1])))
+    for kind, blob in mids:
+        assert inventory(load(blob).export()) == want, f"{name} seed={seed}: converted {kind}"
