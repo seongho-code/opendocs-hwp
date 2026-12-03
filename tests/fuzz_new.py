@@ -241,7 +241,8 @@ FORMS = [("check", {"caption": "동의", "value": "CHECKED"}), ("radio", {"capti
 
 
 def op_new_form(c: Client, rng: random.Random) -> bool:
-    kind, fields = rng.choice(FORMS)
+    # HWP 5.0 does not get scroll bars (한글 rejects the guessed encoding; the writer refuses with a 400)
+    kind, fields = rng.choice([f for f in FORMS if not (is_hwp(c) and f[0] == "scroll")])
     n = rng.randint(0, 9999)
 
     def make(cs):
