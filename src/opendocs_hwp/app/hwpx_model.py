@@ -888,6 +888,9 @@ class HwpxAdapter:
             tm = dt.find(HP + "textMargin")
             shape["text"] = {"list": len(lists),
                              "margin": [_int(tm.get(k)) if tm is not None else 283 for k in ("left", "right", "top", "bottom")]}
+            link, nxt = _int(sub.get("linkListIDRef")), _int(sub.get("linkListNextIDRef"))
+            if link or nxt:  # a linked text box (글상자 연결): shown and kept, never changed [추정: see docs/editor-notes.md]
+                shape["text"]["link"] = {"id": link, "next": nxt}
             lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
         return shape
@@ -2025,8 +2028,7 @@ class HwpxAdapter:
         self.created[str(it["tmp"])] = key
         self.pic_base[key] = (it["width"], it["height"])
         self.obj_base[key] = OBJ.new_base(it)
-        if not it["inline"]:
-            self._apply_object({**it, "c": key})
+        self._apply_object({**it, "c": key})  # every placement field the editor sent is written, like a picture's
         self.obj_base[key] = OBJ.snapshot(it)
         return el
 

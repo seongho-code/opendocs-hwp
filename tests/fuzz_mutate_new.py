@@ -25,7 +25,10 @@ def holders(model: dict):
         if not isinstance(v, dict):
             continue
         label = "/".join(str(x) for x in p)
-        if v.get("kind") in NEW_KINDS or v.get("fieldType") in NEW_FIELDS:
+        if v.get("kind") == "ole" and isinstance(v.get("video"), dict):
+            out.append((label, v))
+            out.append((label + "/video", v["video"]))
+        elif v.get("kind") in NEW_KINDS or v.get("fieldType") in NEW_FIELDS:
             out.append((label, v))
             for sub in ("dutmal", "compose"):
                 if isinstance(v.get(sub), dict):

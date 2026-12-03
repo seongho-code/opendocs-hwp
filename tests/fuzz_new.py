@@ -376,7 +376,50 @@ def op_drop_cap(c: Client, rng: random.Random) -> bool:
     return insert_inline(c, rng, make, no_zone=True)
 
 
-NEW_OPS = [op_new_memo, op_edit_memo, op_new_dutmal, op_new_compose, op_edit_textobj, op_master_page, op_note_shape,
+# -- 동영상 ----------------------------------------------------------------------------------------------------------------
+
+
+def op_new_video(c: Client, rng: random.Random) -> bool:
+    """A new video (a local file of any accepted format with or without a poster, or a web address), inline or floating."""
+    import video_lib
+    from fuzz_lib import png
+
+    spec: dict
+    if rng.random() < 0.7:
+        fmt = rng.choice(["mp4", "mp4", "webm", "avi", "wmv", "mov"])
+        data = video_lib.tiny_mp4(frames=rng.randint(1, 3)) if fmt == "mp4" else video_lib.fake(fmt)
+        spec = {"type": "local", "file": c.doc.adapter.uploads.add_video(data).id, "poster": None}
+    else:
+        spec = {"type": "web", "tag": rng.choice(["https://example.com/v/%d" % rng.randint(1, 99),
+                                                  '<iframe src="https://player.example.org/x?id=%d"></iframe>' % rng.randint(1, 9)]),
+                "poster": None}
+    if rng.random() < 0.5:
+        spec["poster"] = c.doc.adapter.uploads.add(png(rng.randint(4, 30), rng.randint(4, 30), rng.randint(0, 99))).id
+    inline = rng.random() < 0.6
+    w, h = rng.choice([(8000, 4500), (16000, 9000)])
+
+    def make(cs):
+        return {"tmp": c.tmp(), "cs": cs, "kind": "ole", "inline": inline, "width": w, "height": h, "zOrder": 0,
+                "outMargin": [0, 0, 0, 0], "className": "동영상", "video": spec,
+                "pos": dict(POS, textWrap="SQUARE", horzOffset=500 if not inline else 0)}
+
+    return insert_inline(c, rng, make, no_zone=True)
+
+
+def op_edit_video(c: Client, rng: random.Random) -> bool:
+    """Move and resize a video the file already has."""
+    vs = [it for it in walk_items(c.model) if it.get("kind") == "ole" and it.get("video") and "c" in it]
+    if not vs:
+        return False
+    v = rng.choice(vs)
+    v["width"], v["height"] = rng.choice([(6000, 3375), (12000, 6750), (v["width"], v["height"])])
+    v["inline"] = rng.random() < 0.5
+    if not v["inline"]:
+        v["pos"] = dict(v["pos"], horzOffset=rng.choice([0, 700, 3000]), vertOffset=rng.choice([0, 400]), textWrap="SQUARE")
+    return True
+
+
+NEW_OPS = [op_new_video, op_edit_video, op_new_memo, op_edit_memo, op_new_dutmal, op_new_compose, op_edit_textobj, op_master_page, op_note_shape,
            op_numbering, op_bullet, op_new_form, op_edit_form, op_new_computed_field, op_edit_computed_field,
            op_new_mailmerge, op_edit_mailmerge, op_new_index_mark, op_edit_index_mark, op_drop_cap]
 
@@ -388,6 +431,8 @@ def inventory(model: dict) -> collections.Counter:
         k = it.get("kind")
         if k == "fieldBegin":
             out["field:" + str(it.get("fieldType"))] += 1
+        elif k == "ole" and it.get("video"):
+            out["video:" + it["video"]["type"]] += 1
         elif k in ("dutmal", "compose", "form", "indexMark"):
             out[k + (":" + it["form"] if k == "form" else "")] += 1
         elif k == "shape" and it.get("dropcap"):

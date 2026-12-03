@@ -2179,8 +2179,7 @@ class Hwp5Adapter:
         if not header.flags & R.FLAG_VIDEO:
             header.flags |= R.FLAG_VIDEO
             self.file.cfb.write("FileHeader", header.to_bytes())
-        if not it["inline"]:
-            self._apply_object(ctrl, {**it, "c": key})
+        self._apply_object(ctrl, {**it, "c": key})  # every placement field the editor sent is written, like a picture's
         self.obj_base[key] = OBJ.snapshot(it)
         return raw, ctrl
 

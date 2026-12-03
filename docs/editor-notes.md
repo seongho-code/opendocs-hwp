@@ -1938,3 +1938,77 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   파일 쪽 등록부는 `export/__init__.py`의 `FORMATS`(docx, odt, txt, html, md)입니다.
 - `POST /api/doc/<id>/export`는 하나입니다. `format`이 docx·odt면(없으면 파일 이름 끝으로 판단) `Session.export_office`(`app/officeio.py`, 선택 사항 없음)로,
   나머지는 `Session.export`로 갑니다. 열기는 DOCX·ODT를 이름이 아니라 꾸러미 내용(`officeio.sniff`)으로 알아보고, TXT·HTML·Markdown은 확장자(`formats.import_format`)로 알아봅니다.
+
+## 동영상 개체와 글상자 연결 (입력 > 동영상 넣기…)
+
+만든 곳: 편집기 `app/video.py`(형식 판별, 레코드, 검사, 기본 포스터), `app/pictures.py`(`UploadStore.add_video`), 두 어댑터의 `kind: 'ole'` + `video` 항목,
+`hwp5/writer.py`·`hwp5/to_hwpx_objects.py`(변환), 두 검증기, 서버 `POST /api/doc/<id>/video`와 `Range`를 받는 `GET .../bin/<키>`, 클라이언트 `static/js/video.js`.
+공개 근거: HWP 5.0 문서 형식 revision 1.3의 4.3.9.8 "동영상 개체", 표 57(`HWPTAG_VIDEO_DATA` = `HWPTAG_BEGIN+82`), 표 3(FileHeader 속성 비트 16 "비디오 컨트롤 포함 여부"),
+표 122~126.
+
+### 파일 속의 모양
+- [스펙] **HWP 5.0**: `gso ` 컨트롤(개체 공통 속성) 아래 `SHAPE_COMPONENT`(컨트롤 ID `$vid`)와 그 자식 `HWPTAG_VIDEO_DATA`. 데이터는 `INT32` 종류(0 로컬, 1 웹) 뒤에
+  로컬이면 `UINT16` 동영상 BinData ID와 `UINT16` 썸네일 BinData ID(표 125, 길이 4), 웹이면 태그 문자열과 `UINT16` 썸네일 ID(표 126).
+- [추정] 표 126은 문자열 앞의 길이 칸을 적지 않았습니다(표의 전체 길이도 `2×len+2`). 다른 가변 문자열처럼 `UINT16` 글자 수 + `WCHAR[len]`으로 읽고 씁니다.
+  `$vid`의 `SHAPE_COMPONENT`는 그림·OLE와 같은 배치(`shape_component`)를 쓰고 `VIDEO_DATA`가 그 자식(레벨 +1)이라는 것도 같은 [추정]입니다. 한글이 저장한 동영상 파일은 표본 60개에 없어 [관찰]한 적이 없습니다.
+  `VIDEO_DATA`가 `SHAPE_COMPONENT`의 자식이 아니라 컨트롤의 자식인 파일도 읽을 수 있게 둘 다 찾습니다.
+- 썸네일이 없을 때(0)가 한글에서 허용되는지는 알 수 없어서 [추정] 새 동영상은 항상 포스터를 가집니다. 고르지 않으면 서버가 어두운 16:9 PNG에 재생 기호를 그린 기본 포스터를 만들어 넣습니다(`default_poster`).
+  읽을 때는 목록에 없는 ID를 0 취급(포스터 없음)으로 둡니다.
+- [스펙] **FileHeader 비트 16**: HWPX→HWP 변환(`hwpx_to_hwp`)과 편집기에서 새 동영상을 저장할 때 켭니다. 동영상이 없는 파일에서는 건드리지 않으므로 바이트 그대로입니다.
+- 동영상 파일의 BinData는 `EMBEDDING`에 "압축하지 않음"(속성 비트 4~5 = 2, 값 `0x0021`)으로 적고 스트림도 그대로 둡니다(이미 압축된 데이터라서). 읽을 때는 BIN_DATA의 압축 칸을 따릅니다(0이면 파일을 따름).
+- **HWPX**: `hp:video`. 속성 `videotype`(`Local`/`Web`), `fileIDRef`(manifest의 동영상 항목), `imageIDRef`(manifest의 포스터), `tag`(웹)이고 공통 개체 속성과 `offset/orgSz/curSz/flip/rotationInfo/renderingInfo` + `sz/pos/outMargin`을 둡니다.
+  **[추정]**: OWPML 스키마가 공개되어 있지 않고 표본 17개에 `hp:video`가 없습니다. 속성 이름은 작업 지시와 hwpxlib의 `Video`에서 온 것이고, `Local`/`Web`의 철자, `shapeComment` 같은 하위 요소, 한글이 요구하는 요소 순서는 확인하지 못했습니다.
+  읽을 때는 `videotype`/`videoType` 대소문자를 가리지 않습니다. 파일은 `BinData/videoN.mp4`로 manifest에 `video/mp4` 등으로 올립니다(`content.hpf`의 `media-type`).
+- 웹 동영상의 `tag`는 스펙대로 "웹 태그"입니다. 편집기는 주소(URL)나 퍼가기(embed) 코드를 그대로 `tag`에 넣고, 화면용 `url`은 그 안의 첫 `http(s)://` 주소입니다. 한글이 `tag`에 어떤 형식(주소만, `<iframe>` 코드)을 기대하는지는 모릅니다 [추정].
+
+### 모델 (`kind: 'ole'`, `chart` 대신 `video`)
+- `{kind: 'ole', className: '동영상', src: <포스터 키 또는 null>, video: {type: 'local'|'web', file, poster, tag, url, format, mime}, ...그림처럼 inline/width/height/pos/outMargin}`.
+  동영상은 OLE 항목의 한 갈래로 두었습니다. 그래서 배치·고르기·끌기·크기·개체 속성 대화상자·쌓임 순서·삭제·되돌리기·복사가 그림과 같은 코드를 씁니다(`OBJ.snapshot`/`changes`, `pic_base`). 회전 손잡이와 캡션은 OLE처럼 없습니다.
+- 키(`file`, `poster`)는 `GET /api/doc/<id>/bin/<키>`가 내줍니다: HWPX는 manifest id, HWP는 BinData 저장소 id, 올린 것은 `v1`(동영상)/`u1`(그림). 동영상은 `Content-Type: video/…`(manifest가 틀려도 확장자로 바로잡음)와
+  `Accept-Ranges: bytes`, `Range: bytes=a-b`/`a-`/`-n`이면 206 + `Content-Range`, 범위가 밖이면 416, 모르는 형식의 `Range`는 무시하고 200. `<video>`가 탐색할 수 있게 한 것이고 HEAD도 같은 길입니다.
+- 읽을 수 없는 `VIDEO_DATA`(모르는 종류 값, 짧음)는 동영상으로 보이지 않고 기존처럼 알 수 없는 그리기 개체(`shape`)로 남으며, 레코드는 한 바이트도 바뀌지 않습니다. 검증기는 이 경우를 경고로만 알립니다.
+- 바뀌지 않은 동영상은 바이트까지 그대로입니다. 위치·크기만 바꿀 수 있고(그림과 같은 규칙) 동영상 파일·포스터·웹 태그를 고치는 기능은 없습니다. 지우고 새로 넣습니다.
+
+### 새 동영상 (새 컨트롤 규약)
+- 올리기: `POST /api/doc/<id>/video`(토큰 필수, 본문은 파일 바이트 그대로)가 `{id: "v1", format, mime, size}`를 돌려줍니다. 형식은 이름·`Content-Type`이 아니라 **바이트 머리**로 정합니다(`detect`):
+  mp4(`ftyp`), mov(`ftyp qt`/QuickTime 상자), webm(EBML + `webm`), avi(`RIFF…AVI `), wmv(ASF 머리). 그 밖의 Matroska·빈 본문·다른 파일은 400.
+- **한도는 그림과 같은 것**: 파일 하나 20 MB(`MAX_IMAGE_BYTES`, `Content-Length`가 넘으면 본문을 읽지 않고 413), 한 문서의 올린 것(그림+동영상) 합계 256 MB(`MAX_UPLOADS_BYTES`). 대화상자가 이 한도를 글로 보여 주고 파일을 올리기 전에 크기·확장자를 검사합니다.
+- 새 항목: `{tmp, c: "~tmp"(클라이언트만), cs, kind: 'ole', inline, width, height, zOrder, outMargin, pos, className, video: {type: 'local', file: 'v1', poster: 'u1'|null} 또는 {type: 'web', tag, poster}}`.
+  `inline`은 true·false 모두 받습니다(글자처럼 취급 또는 떠 있는 개체). 새 개체는 그림처럼 `OBJ.new_base`를 기준으로 보낸 배치 값을 모두 씁니다. 크기 기본은 24000×13500(84.7×47.6 mm, 16:9).
+  파일이 없거나(`file`이 올린 동영상 아님), 포스터가 그림 올린 것이 아니거나, 웹 태그가 `http(s)://` 주소를 담지 않거나(4000자·제어 문자 상한), 크기·`inline`이 틀리면 `EditError` → 400이고, 어댑터는 아무것도 쓰지 않은 채입니다(검사가 쓰기보다 먼저).
+  - HWPX: `file._add_binary`(`BinData/videoN.ext`/`imageN.ext`, 같은 바이트는 한 번만)와 `hp:video`.
+  - HWP: 동영상용 `BIN_DATA`(비압축)와 포스터용 `BIN_DATA`, `gso `/`$vid`/`VIDEO_DATA` 레코드, FileHeader 비트 16. `upload_items`/`upload_bins`로 같은 올림이 한 번만 들어가고, 저장이 거절되면 기존 규칙대로 어댑터를 다시 만듭니다.
+- 변환: HWPX→HWP(`SectionWriter.video`/`video_component`)는 `fileIDRef`/`imageIDRef`를 저장소 id로 바꾸고 비트 16을 켭니다. HWP→HWPX(`to_hwpx_objects.video_element`)는 BinData를 `videoN.ext`로 manifest에 올립니다
+  (`MEDIA_TYPES`에 mp4·webm·mov·avi·wmv). 없는 BinData를 가리키면 변환 오류입니다. 웹 동영상의 태그도 그대로 갑니다.
+- 검증기: `hwpx/validate.py`는 `videotype`가 Local/Web인지, 로컬의 `fileIDRef`·`imageIDRef`가 manifest에 있는지, 웹에 `tag`가 있는지 봅니다. `hwp5/validate.py`는 `VIDEO_DATA`가 `SHAPE_COMPONENT` 아래에 있는지, BinData id가 DocInfo에 있는지(오류),
+  읽을 수 없는 레코드와 비트 16이 꺼져 있는 것(경고)을 봅니다.
+
+### 화면과 재생
+- 그리기: 포스터를 상자에 가득(`xMidYMid slice`) 깔고 가운데에 반투명 원과 흰 삼각형(재생 기호)을 그립니다. 포스터가 없으면 어두운 바탕입니다. 웹 동영상은 아래 왼쪽에 "웹 동영상" 글자가 붙습니다(`renderVideoEntry`, `g.video[data-video]`).
+- 재생: 고른 동영상에서 Enter 또는 두 번 누르기(오른쪽 단추 메뉴 "동영상 재생")는 `#video-player-dialog` 안의 `<video controls>`를 엽니다. `src`는 위 `bin` 경로(토큰 포함, 올린 것은 저장 전에도)이고 닫으면 멈춥니다.
+  브라우저가 형식을 못 풀면(`canPlayType`, `error`) 안내 글만 보입니다(avi·wmv는 대개 그렇고 한글에서는 재생됩니다). 더블클릭이 개체 속성 대화상자 대신 재생을 여는 방식은 차트의 데이터 대화상자와 같습니다(`pictureMouseDown`/`openObjectDialog`/`objectKey`를 감쌈).
+  웹 동영상은 주소(`code`)와 "브라우저에서 열기" 링크(`target=_blank`, `rel=noopener noreferrer`, `http(s)`만)를 보여 주고, **페이지도 서버도 그 주소를 가져오지 않습니다.**
+- 넣기: 입력 > 동영상 넣기…(`insert.video`, 리본에는 넣지 않음 `noRibbon`), 오른쪽 단추 메뉴. 대화상자는 파일/웹 선택, 동영상 파일, 웹 주소, 미리보기 그림(PNG·JPEG·GIF·BMP), 글자처럼 취급, 한도 안내 글입니다.
+
+### 글상자 연결: 읽고 지키기만 합니다 (명령 없음)
+조사 결과 연결을 쓰거나 조판할 만큼 공개된 정보가 없어서 만들지 않았습니다. 추측으로 바이너리 칸을 쓰지 않기 위해서입니다.
+- [스펙] HWP 5.0: 글상자 글은 `SHAPE_COMPONENT` 아래 `LIST_HEADER`(표 65: 문단 수, 속성 4바이트)와 12바이트 글상자 속성(표 89·90: 네 여백, 글 최대 폭)뿐이고 다음 글상자를 가리키는 칸이 **없습니다**.
+  [관찰] 표본의 글상자 헤더는 그 뒤에 0만 있는 꼬리(10~13바이트)를 가집니다. 설명이 없는 칸이라 어댑터는 크기를 바꿀 때도 그 꼬리를 그대로 둡니다(시험으로 확인).
+- HWPX: `hp:subList`에 `linkListIDRef`, `linkListNextIDRef`가 있고 쓰는 코드는 모두 0을 씁니다. [관찰] 표본 17개의 `hp:subList` 90개는 모두 0이고 글상자(`hp:drawText`)는 4개입니다. 값이 있는 한글 파일이 없어서
+  이 속성이 "연결된 목록의 ID"인지, ID가 무엇을 가리키는지, 연결된 글상자의 글이 어떻게 이어지는지 [추정]조차 확인하지 못했습니다. 그래서 조판(글이 상자 1을 넘치면 상자 2로 이어짐)도 하지 않았습니다.
+- 한 일: 두 값이 0이 아니면 `shape.text.link = {id, next}`로 모델에 읽어 둡니다(화면에는 쓰지 않음). 글 수정·크기 변경·바뀌지 않은 저장에서 속성이 그대로 남습니다. 클라이언트가 보낸 새 글상자는 `link`를 무시하고 0을 씁니다.
+- HWPX→HWP는 연결을 옮길 칸이 없어 버립니다(경고 없음, 글은 그대로). HWP→HWPX는 0을 씁니다.
+- 하지 않은 것: 글상자 연결/연결 끊기 명령, 이어 흐르는 조판, 증분 조판 비교(`test_editor_perf.py`)에 넣을 것이 없음. 한글에서 값이 있는 파일을 만들어 주면(한글에서 글상자 두 개를 연결해 저장) 그 표본으로 속성 뜻을 정하고 구현할 수 있습니다.
+
+### 한계
+- 동영상 파일·포스터·웹 태그 고치기, 캡션, 회전, 자르기 없음. 20 MB를 넘는 영상은 못 넣습니다(그림과 같은 한도). 한글이 `hp:video`·`VIDEO_DATA`의 위 [추정]을 받아 주는지는 한글 뷰어로 확인해야 합니다.
+- 브라우저가 풀 수 있는 형식(보통 mp4/H.264, webm)만 편집기에서 재생됩니다. 형식 판별은 머리 바이트만 보므로 머리만 맞고 깨진 파일은 넣어집니다.
+
+### 시험
+- `tests/test_editor_video.py`(서버, 약 70): 형식 판별, 웹 태그, 레코드 왕복, 기본 포스터, 한도·예산, 올리기·`Content-Type`·`Range`(206/416/무시), 새 동영상(로컬+포스터, 포스터 없음, 웹, 떠 있는 것, 둘 이상·같은 파일 두 번)을 두 형식으로 저장·읽기,
+  거절 값 14가지(모두 400이고 파일이 그대로이며 이어서 저장됨), 바뀌지 않은 저장의 바이트 동일, 이동·크기·삭제, 두 방향 변환(+비트 16, BinData 이름), 변환된 파일 다시 고치기, 모르는 `VIDEO_DATA` 바이트 동일, 두 검증기.
+- `tests/test_editor_video_e2e.py`(Chrome): 메뉴 명령과 한도 글, 나쁜 입력을 올리기 전에 거르는 것·서버 거절 표시, 넣기→그리기(포스터·재생 기호)→Enter 재생(`<video>`의 `src`가 `video/mp4`로 206 응답)→저장, 끌기·크기·더블클릭 재생, 웹 동영상(주소 표시, 가져오지 않음, 링크 속성),
+  저장한 파일을 다시 열어 재생. 실제 디코딩은 검사하지 않습니다(직접 확인에서는 헤드리스 Chrome이 시험용 mp4를 풀었습니다).
+- `tests/test_editor_textbox_link.py`: 연결 속성을 읽고 글 수정·크기 변경·변환에서 지키는 것, HWP 글상자 헤더 꼬리 보존, 클라이언트가 연결을 만들 수 없음.
+- 무작위 시험: `tests/fuzz_new.py`에 `op_new_video`(로컬 5형식·웹·포스터 유무·inline), `op_edit_video`를 넣고 `inventory`가 동영상 수를 셉니다(변환 뒤 같아야 함). `fuzz_mutate_new.py`는 동영상 항목과 `video` 안을 망가뜨립니다.
+- 시험용 영상: `tests/video_lib.py`의 `tiny_mp4()`가 H.264 baseline I_PCM 매크로블록만으로 64×48, 15프레임, 약 70 KB의 재생 가능한 mp4를 스크립트로 씁니다(ffprobe로 확인, 내려받은 것 없음). `fake(형식)`은 머리 바이트만 있는 다른 형식입니다.

@@ -1,6 +1,6 @@
 """A tiny valid video written by a script (no download, no encoder): an MP4 with H.264 baseline I_PCM macroblocks.
 
-``tiny_mp4()`` returns a few seconds of fifteen 64x48 frames that fade from blue to orange. Every frame is an IDR
+``tiny_mp4()`` returns a few seconds of fifteen 64x48 frames that change colour from frame to frame. Every frame is an IDR
 picture whose macroblocks are I_PCM (raw samples), so the bitstream needs no transform coding: the file is about 70 KB
 and plays in any player that has an H.264 decoder. ``fake(fmt)`` returns the first bytes of the other accepted
 formats (enough for the format check, not playable).
@@ -128,7 +128,7 @@ def _full(kind: bytes, version_flags: int, *parts: bytes) -> bytes:
 
 
 def tiny_mp4(frames: int = 15, width: int = 64, height: int = 48, fps: int = 5, brand: bytes = b"isom") -> bytes:
-    """A playable H.264 MP4: ``frames`` pictures from blue to orange, ``width`` x ``height`` (multiples of 16)."""
+    """A playable H.264 MP4: ``frames`` pictures whose colour changes, ``width`` x ``height`` (multiples of 16)."""
     wm, hm = width // 16, height // 16
     sps, pps = _sps(wm, hm), _pps()
     samples = []
