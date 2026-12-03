@@ -11,6 +11,7 @@
 import * as M from './model.js';
 import { COLUMN_RELATIVE_TOTAL, geometry } from './layout.js';
 import { h, number, openDialog, row, select, unitsOf, mmOf } from './pagesetup.js';
+import * as U from './units.js';
 
 export const COLUMN_TYPES = [['NEWSPAPER', '일반 다단'], ['BALANCED_NEWSPAPER', '배분 다단'], ['PARALLEL', '평행 다단']];
 export const COLUMN_LAYOUTS = [['LEFT', '왼쪽부터'], ['RIGHT', '오른쪽부터'], ['MIRROR', '맞쪽']];
@@ -204,7 +205,7 @@ export function openColumnsDialog(editor) {
   const st = editor.columnState();
   const cur = st.cols;
   const body = st.body;
-  const mm = (id, units, extra = {}) => number(id, mmOf(units), { min: 0, max: 5000, step: 0.1, ...extra });
+  const mm = (id, units, extra = {}) => number(id, mmOf(units), { min: 0, max: 5000, step: U.step(), ...extra });
   const startCount = cur.count > 1 ? cur.count : 2;
   const startGap = cur.count > 1 && cur.same ? cur.gap : (cur.gaps?.[0] || DEFAULT_GAP);
   const line = cur.line || { type: 'NONE', width: 0.12, color: '#000000' };
@@ -216,7 +217,7 @@ export function openColumnsDialog(editor) {
     row('단 개수', number('cd-count', startCount, { min: 1, max: MAX_COLUMNS })),
     row('단 방향', select('cd-layout', COLUMN_LAYOUTS, cur.layout)),
     row('단 너비 동일하게', h('input', { id: 'cd-same', type: 'checkbox', checked: cur.same })),
-    row('단 간격 (mm)', mm('cd-gap', startGap)),
+    row(U.tr('단 간격 (mm)'), mm('cd-gap', startGap)),
     perColumn,
     row('구분선 종류', select('cd-line-type', LINE_TYPES, line.type)),
     row('구분선 굵기 (mm)', select('cd-line-width', LINE_WIDTHS.map(w => [String(w), String(w)]), String(line.width))),
@@ -225,7 +226,7 @@ export function openColumnsDialog(editor) {
   ];
   const dlg = openDialog(editor, {
     id: 'columns-dialog', title: '다단 설정', okLabel: '설정', rows,
-    note: h('div', { id: 'cd-note', class: 'note', text: `본문 너비 ${mmOf(body)} mm` }),
+    note: h('div', { id: 'cd-note', class: 'note', text: `본문 너비 ${mmOf(body)} ${U.label()}` }),
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const count = Math.round(Number(q('cd-count').value));
@@ -260,8 +261,8 @@ export function openColumnsDialog(editor) {
       gs = Array(n).fill(gap);
     }
     for (let k = 0; k < n; k++) {
-      perColumn.append(row(`${k + 1}단 너비 (mm)`, mm(`cd-w${k}`, ws[k], { min: 0.1 })));
-      if (k + 1 < n) perColumn.append(row(`${k + 1}-${k + 2}단 간격 (mm)`, mm(`cd-g${k}`, gs[k])));
+      perColumn.append(row(U.tr(`${k + 1}단 너비 (mm)`), mm(`cd-w${k}`, ws[k], { min: U.step() })));
+      if (k + 1 < n) perColumn.append(row(U.tr(`${k + 1}-${k + 2}단 간격 (mm)`), mm(`cd-g${k}`, gs[k])));
     }
   };
   const refresh = () => {

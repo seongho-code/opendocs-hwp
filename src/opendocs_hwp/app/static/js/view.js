@@ -46,6 +46,40 @@ export function installView(Editor) {
       });
     },
 
+    // 보기 options that are drawn on the screen only and never printed or saved (js/prefs.js keeps them):
+    // 문단 부호 (¶ and ↵), 투명 선 (borders a table does not have, drawn thin and dotted), 격자 (a drawing grid) and
+    // 격자 맞춤. `redraw` draws the pages again (the first two are part of the page drawing).
+    setViewOptions(opts, { redraw = true } = {}) {
+      this.viewOpts = { ...this.viewOpts, ...opts };
+      const o = this.viewOpts;
+      this.viewKey = `v${o.paraMarks ? 1 : 0}${o.transparent ? 1 : 0}`;
+      if (!this.layout) return;
+      if (redraw) {
+        for (const el of this.pageEls) el.__drawn = null;
+        this.paintPages?.();
+      }
+      this.paintSelection?.();
+    },
+
+    // The grid of page `i` (an overlay, so a printed or exported page never has it).
+    gridOverlay(i) {
+      const o = this.viewOpts;
+      const page = this.layout?.pages[i];
+      if (!o?.grid || !page || !(o.gridSize > 0)) return '';
+      const n = o.gridSize;
+      const big = n * 5;
+      return `<defs><pattern id="grid-s${i}" width="${n}" height="${n}" patternUnits="userSpaceOnUse"><path d="M${n} 0H0V${n}" fill="none" stroke="#8aa4d8" stroke-width="6" opacity="0.55"/></pattern>` +
+        `<pattern id="grid-b${i}" width="${big}" height="${big}" patternUnits="userSpaceOnUse"><path d="M${big} 0H0V${big}" fill="none" stroke="#5b7fc9" stroke-width="10" opacity="0.6"/></pattern></defs>` +
+        `<g class="grid" pointer-events="none"><path d="M0 0H${page.width}V${page.height}H0z" fill="url(#grid-s${i})"/>` +
+        `<path d="M0 0H${page.width}V${page.height}H0z" fill="url(#grid-b${i})"/></g>`; // (paths: the overlay colours its rects)
+    },
+
+    // A page coordinate moved to the nearest grid line when 격자 is on and 격자 맞춤 is chosen.
+    snapGrid(v) {
+      const o = this.viewOpts;
+      return o?.grid && o.snap && o.gridSize > 0 ? Math.round(v / o.gridSize) * o.gridSize : v;
+    },
+
     setPageOutline(on) {
       this.pageOutline = on;
       for (const el of this.pageEls) delete el.dataset.crop;

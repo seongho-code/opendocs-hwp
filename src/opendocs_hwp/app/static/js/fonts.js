@@ -151,11 +151,26 @@ export function drawsBoxes(name) {
   return r;
 }
 
+// 환경 설정 > 글꼴 > 대체 글꼴: {missing face: face to draw it with}. The substitute is tried when the face itself is not
+// installed (an installed face is always drawn as it is), before the built-in look-alikes. Display only: the
+// document keeps the name of the face.
+let substitutions = {};
+export function setSubstitutions(map) {
+  substitutions = map && typeof map === 'object' ? { ...map } : {};
+  stackCache.clear();
+  clearFontCache();
+  weightCache.clear();
+  boldCache.clear();
+}
+export const substituteOf = face => substitutions[face] || null;
+
 export function fontStack(face) {
   let s = stackCache.get(face);
   if (s) return s;
   const names = [];
   if (face) names.push(...[face, ...(ALIASES[face] || [])].filter(n => !drawsBoxes(n)));
+  const sub = face && substitutions[face];
+  if (sub && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n))) names.push(...[sub, ...(ALIASES[sub] || [])].filter(n => isInstalled(n) && !drawsBoxes(n)));
   const p = profileOf(face);
   if (p) names.push(...p.names.filter(n => !drawsBoxes(n)));
   const fallback = p ? (p.sans ? SANS_FALLBACK : SERIF_FALLBACK) : SERIF.test(face || '') ? SERIF_FALLBACK : SANS_FALLBACK;

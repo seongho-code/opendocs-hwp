@@ -12,7 +12,9 @@ import { openTabDialog } from './tabdlg.js';
 import { openPrintDialog } from './print.js';
 import { copySelection, pasteClipboard } from './contextmenu.js';
 import { gotoPageIndex } from './outline.js';
-import { formatShortcut } from './commands.js';
+import { openShortcutsDialog } from './shortcuts.js';
+import { openPrefsDialog, getPrefs, setPrefs } from './prefs.js';
+import * as U from './units.js';
 import * as M from './model.js';
 import { clearWatermark, hasWatermark, openWatermark } from './borders.js';
 import { defineMasterCommands } from './masterpage.js';
@@ -89,6 +91,17 @@ export function defineBuiltins(registry, app) {
       run: ({ app: a }) => { app.rulerOn = !app.rulerOn; a.ruler().show(app.rulerOn); },
       checked: () => !!app.rulerOn },
     { id: 'view.marks', el: 'in-marks', label: '조판 부호', tip: '조판 부호 (책갈피·숨은 설명·하이퍼링크·누름틀 표시)' },
+    // 보기 options of the screen only (never printed or saved); the settings keep them (js/prefs.js)
+    { id: 'view.parabreaks', label: '문단 부호', noRibbon: true, tip: '문단 부호: 문단 끝에 ¶, 줄 바꿈에 ↵를 화면에만 보입니다 (인쇄되지 않습니다)',
+      icon: '<path d="M12 4v12 M9 4v12 M12 4H8a3 3 0 0 0 0 6h1"/>', run: () => setPrefs({ view: { paraMarks: !getPrefs().view.paraMarks } }), checked: () => getPrefs().view.paraMarks },
+    { id: 'view.transparent', label: '투명 선', noRibbon: true, tip: '투명 선: 선이 없는 표 칸의 테두리를 화면에만 점선으로 보입니다',
+      icon: '<path d="M4 4h12v12H4z" stroke-dasharray="2 2"/>', run: () => setPrefs({ view: { transparent: !getPrefs().view.transparent } }), checked: () => getPrefs().view.transparent },
+    { id: 'view.grid', label: '격자', noRibbon: true, tip: '격자: 개체를 맞추는 격자를 화면에만 보입니다',
+      icon: '<path d="M4 4h12v12H4z M4 8h12 M4 12h12 M8 4v12 M12 4v12"/>', run: () => setPrefs({ view: { grid: !getPrefs().view.grid } }), checked: () => getPrefs().view.grid },
+    { id: 'view.gridsnap', label: '격자에 맞춤', noRibbon: true, tip: '격자에 맞춤: 격자를 보일 때 개체를 옮기거나 크기를 바꾸면 격자 선에 맞춥니다',
+      icon: '<path d="M4 4h12v12H4z M10 4v12 M4 10h12"/>', run: () => setPrefs({ view: { snap: !getPrefs().view.snap } }), checked: () => getPrefs().view.snap },
+    { id: 'view.gridsize', label: '격자 간격', noRibbon: true, menuLabel: '격자 간격…', tip: '격자 간격 정하기', keepFocus: true,
+      run: ({ editor }) => openGridDialog(editor) },
     ...[['100', '100%', 'M5 5h10v10H5z'], ['page', '쪽 맞춤', 'M6 3h8v14H6z'], ['fit', '폭 맞춤', 'M3 6h14v8H3z M6 10h8'], ['two', '두 쪽', 'M3 5h6v10H3z M11 5h6v10h-6z'], ['multi', '여러 쪽', 'M3 3h5v6H3z M12 3h5v6h-5z M3 11h5v6H3z M12 11h5v6h-5z']]
       .map(([mode, label, d]) => ({
         id: `view.zoom.${mode}`, label, menuLabel: mode === '100' ? '100%' : label, icon: `<path d="${d}"/>`,
@@ -234,7 +247,8 @@ export function defineBuiltins(registry, app) {
     })),
 
     // ----------------------------------------------------------------- tools
-    { id: 'tools.shortcuts', label: '단축키 목록', noRibbon: true, menuLabel: '단축키 목록…', icon: '<path d="M3 5h14v10H3z M6 8h1 M9 8h1 M12 8h1 M6 11h8"/>', run: () => showShortcuts(registry), keepFocus: true },
+    { id: 'tools.shortcuts', label: '단축키 목록', noRibbon: true, menuLabel: '단축키 목록…', icon: '<path d="M3 5h14v10H3z M6 8h1 M9 8h1 M12 8h1 M6 11h8"/>', run: () => openShortcutsDialog({ toast }), keepFocus: true },
+    { id: 'tools.prefs', label: '환경 설정', noRibbon: true, menuLabel: '환경 설정…', tip: '환경 설정: 새 문서 글꼴, 자동 저장, 단위, 단축키가 아닌 이 브라우저의 설정', icon: '<path d="M4 6h12 M4 10h12 M4 14h12 M7 4v4 M12 8v4 M9 12v4"/>', run: () => openPrefsDialog({ editor: app.editor, toast, faces: () => app.faces?.() || [] }), keepFocus: true },
     { id: 'insert.file', noRibbon: true, label: '문서 끼워 넣기', menuLabel: '문서 끼워 넣기…', tip: '다른 문서(HWPX, HWP 5.0, HWP 3.0)의 내용을 캐럿 자리에 끼워 넣습니다', icon: '<path d="M5 3h7l3 3v11H5z M12 3v3h3 M8 11h4 M10 9v4"/>', run: () => app.insertFile(), enabled: ctx => !ctx.editor.readOnly, keepFocus: true },
     { id: 'security.password', noRibbon: true, label: '문서 암호 설정', menuLabel: '문서 암호 설정…', enabled: () => false, tip: '지원하지 않습니다', run: () => {} },
     { id: 'security.distribution', noRibbon: true, label: '배포용 문서로 저장', menuLabel: '배포용 문서로 저장…', enabled: ctx => !ctx.editor.readOnly, tip: '새 .hwp 파일로 배포용 문서(읽기 전용, 인쇄·복사 제한)를 만듭니다', run: () => app.distribution(), keepFocus: true },
@@ -253,39 +267,60 @@ export function defineBuiltins(registry, app) {
   registry.get('view.pageoutline').pressed = true;
 }
 
-// A dialog listing every command with a shortcut (read from the registry).
-function showShortcuts(registry) {
-  document.getElementById('shortcuts-dialog')?.remove();
+// 보기 > 격자 간격…: the spacing of the drawing grid in the unit of 환경 설정.
+function openGridDialog(editor) {
+  document.getElementById('grid-dialog')?.remove();
   const dlg = document.createElement('dialog');
-  dlg.id = 'shortcuts-dialog';
+  dlg.id = 'grid-dialog';
   dlg.className = 'fmt-dialog';
   const form = document.createElement('form');
   form.method = 'dialog';
   const h2 = document.createElement('h2');
-  h2.textContent = '단축키 목록';
-  const list = document.createElement('div');
-  list.className = 'shortcut-list';
-  for (const c of registry.all()) {
-    if (!c.shortcut) continue;
-    const row = document.createElement('div');
-    row.className = 'sc-row';
-    const name = document.createElement('span');
-    name.textContent = c.menuLabel.replace(/…$/, '');
-    const key = document.createElement('kbd');
-    key.textContent = formatShortcut(c.shortcut);
-    row.append(name, key);
-    list.append(row);
-  }
+  h2.textContent = '격자 간격';
+  const label = document.createElement('label');
+  label.className = 'row';
+  const span = document.createElement('span');
+  span.className = 'lbl';
+  span.textContent = U.tr('간격 (mm)');
+  const input = document.createElement('input');
+  input.id = 'grid-size';
+  input.type = 'number';
+  input.className = 'num';
+  input.min = String(U.step());
+  input.step = String(U.step());
+  input.value = String(U.fromUnits(getPrefs().view.gridSize));
+  label.append(span, input);
+  const err = document.createElement('div');
+  err.className = 'dlg-error';
+  err.id = 'grid-error';
   const buttons = document.createElement('div');
   buttons.className = 'buttons';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.id = 'grid-cancel';
+  cancel.textContent = '취소';
   const ok = document.createElement('button');
   ok.type = 'submit';
+  ok.id = 'grid-ok';
   ok.className = 'primary';
-  ok.textContent = '닫기';
-  buttons.append(ok);
-  form.append(h2, list, buttons);
+  ok.textContent = '설정';
+  buttons.append(cancel, ok);
+  form.append(h2, label, err, buttons);
   dlg.append(form);
   document.body.append(dlg);
-  dlg.addEventListener('close', () => { dlg.remove(); registry.editor?.focus(); });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const units = U.toUnits(input.value);
+    if (!(units >= 100 && units <= 28350)) { err.textContent = `간격은 ${U.fromMm(1.4)}에서 ${U.fromMm(100)} ${U.label()} 사이여야 합니다.`; return; }
+    setPrefs({ view: { gridSize: units } });
+    dlg.close();
+  });
+  cancel.addEventListener('click', () => dlg.close());
+  let retired = false;
+  const retire = () => { if (retired) return; retired = true; dlg.remove(); editor.focus(); };
+  const close = dlg.close.bind(dlg);
+  dlg.close = (...a) => { close(...a); retire(); };
+  dlg.addEventListener('close', retire);
   dlg.showModal();
+  input.focus();
 }

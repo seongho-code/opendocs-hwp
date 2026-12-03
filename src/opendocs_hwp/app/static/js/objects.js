@@ -10,6 +10,7 @@
 // New shapes follow the new-control protocol (app/common.py, app/objects.py).
 
 import * as M from './model.js';
+import * as U from './units.js';
 import { flatten, indexLines, matApply } from './layout.js';
 import { CAPTION_SIDES } from './objects2.js';
 import { pictureRows } from './picfxdlg.js';
@@ -276,8 +277,11 @@ const methods = {
       const s = this.scale();
       const page = this.layout.pages[rect.pageIndex];
       // the object stays on its page
-      drag.dx = Math.min(Math.max((ev.clientX - drag.startX) / s, -rect.x), page.width - rect.w - rect.x);
-      drag.dy = Math.min(Math.max((ev.clientY - drag.startY) / s, -rect.y), page.height - rect.h - rect.y);
+      // 격자에 맞춤 (보기 > 격자): the top left corner goes to the nearest grid point
+      const gx = this.snapGrid(rect.x + (ev.clientX - drag.startX) / s) - rect.x;
+      const gy = this.snapGrid(rect.y + (ev.clientY - drag.startY) / s) - rect.y;
+      drag.dx = Math.min(Math.max(gx, -rect.x), page.width - rect.w - rect.x);
+      drag.dy = Math.min(Math.max(gy, -rect.y), page.height - rect.h - rect.y);
       this.paintSelection();
     };
     const up = () => {
@@ -364,6 +368,13 @@ const methods = {
       else if (handle.includes('w')) w = rect.w - dx;
       if (handle.includes('s')) h = rect.h + dy;
       else if (handle.includes('n')) h = rect.h - dy;
+      if (!(corner && keep)) {
+        // the moving edges go to the grid (보기 > 격자); a corner that keeps the aspect ratio does not
+        if (handle.includes('e')) w = this.snapGrid(rect.x + rect.w + dx) - rect.x;
+        else if (handle.includes('w')) w = rect.x + rect.w - this.snapGrid(rect.x + dx);
+        if (handle.includes('s')) h = this.snapGrid(rect.y + rect.h + dy) - rect.y;
+        else if (handle.includes('n')) h = rect.y + rect.h - this.snapGrid(rect.y + dy);
+      }
       if (corner && keep && rect.w && rect.h) {
         // keep the aspect ratio: follow the bigger relative change
         const k = Math.max(w / rect.w, h / rect.h);
@@ -493,7 +504,7 @@ const methods = {
     const p = this.pagePoint(e.clientX, e.clientY);
     if (!p) return;
     const kind = this.tool;
-    const d = { kind, pageIndex: p.pageIndex, x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+    const d = { kind, pageIndex: p.pageIndex, x0: this.snapGrid(p.x), y0: this.snapGrid(p.y), x1: this.snapGrid(p.x), y1: this.snapGrid(p.y) };
     this.drawing = d;
     const move = ev => {
       const q = this.pagePoint(ev.clientX, ev.clientY);
@@ -502,11 +513,11 @@ const methods = {
         const r = this.pageEls[d.pageIndex].getBoundingClientRect();
         const s = this.scale();
         const page = this.layout.pages[d.pageIndex];
-        d.x1 = Math.min(Math.max((ev.clientX - r.left) / s, 0), page.width);
-        d.y1 = Math.min(Math.max((ev.clientY - r.top) / s, 0), page.height);
+        d.x1 = this.snapGrid(Math.min(Math.max((ev.clientX - r.left) / s, 0), page.width));
+        d.y1 = this.snapGrid(Math.min(Math.max((ev.clientY - r.top) / s, 0), page.height));
       } else {
-        d.x1 = q.x;
-        d.y1 = q.y;
+        d.x1 = this.snapGrid(q.x);
+        d.y1 = this.snapGrid(q.y);
       }
       this.paintSelection();
     };
@@ -631,8 +642,8 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const mm = v => Number((v / MM).toFixed(2));
-const unitsOf = v => Math.round(Number(v) * MM);
+const mm = U.fromUnitsFine; // lengths in the dialog are in the unit of 환경 설정 (js/units.js)
+const unitsOf = U.toUnits;
 
 function select(id, options, value) {
   const s = h('select', { id });
@@ -669,14 +680,14 @@ export function openObjectDialog(editor, item) {
     row('글자처럼 취급', h('input', { id: 'od-inline', type: 'checkbox', checked: !!item.inline })),
     row('본문과의 배치', select('od-wrap', WRAP_LABELS, pos.textWrap || 'TOP_AND_BOTTOM')),
     row('본문 흐름', select('od-flow', FLOW_LABELS, pos.textFlow || 'BOTH_SIDES')),
-    row('너비 (mm)', num('od-w', initial.w, { min: 0 })),
-    row('높이 (mm)', num('od-h', initial.h, { min: 0 }), h('label', { class: 'inline' },
+    row(U.tr('너비 (mm)'), num('od-w', initial.w, { min: 0 })),
+    row(U.tr('높이 (mm)'), num('od-h', initial.h, { min: 0 }), h('label', { class: 'inline' },
       h('input', { id: 'od-ratio', type: 'checkbox', checked: item.kind === 'picture' }), ' 비율 고정')),
     row('세로 위치', select('od-vrel', V_REL, pos.vertRelTo || 'PARA'), select('od-valign', V_ALIGN, pos.vertAlign || 'TOP')),
-    row('세로 간격 (mm)', num('od-voff', initial.voff)),
+    row(U.tr('세로 간격 (mm)'), num('od-voff', initial.voff)),
     row('가로 위치', select('od-hrel', H_REL, pos.horzRelTo || 'COLUMN'), select('od-halign', H_ALIGN, pos.horzAlign || 'LEFT')),
-    row('가로 간격 (mm)', num('od-hoff', initial.hoff)),
-    row('바깥 여백 (mm)', h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
+    row(U.tr('가로 간격 (mm)'), num('od-hoff', initial.hoff)),
+    row(U.tr('바깥 여백 (mm)'), h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`od-m${k}`, initial.m[k], { min: 0, class: 'num small' }))))),
   ];
   const turned0 = !!item.angle;
@@ -685,7 +696,7 @@ export function openObjectDialog(editor, item) {
     h('label', { class: 'inline' }, h('input', { id: 'od-flipV', type: 'checkbox', checked: !!item.flipV }), ' 상하 대칭')));
   const cropInfo = editor.canCrop?.(item) ? cropMargins(item) : null;
   if (cropInfo) {
-    rows.push(row('자르기 (mm)', h('span', { class: 'checks' }, ...[['왼', 'l'], ['오른', 'r'], ['위', 't'], ['아래', 'b']].map(([name, k]) =>
+    rows.push(row(U.tr('자르기 (mm)'), h('span', { class: 'checks' }, ...[['왼', 'l'], ['오른', 'r'], ['위', 't'], ['아래', 'b']].map(([name, k]) =>
       h('label', { class: 'inline' }, name, num(`od-crop-${k}`, mm(cropInfo[k]), { min: 0, class: 'num small' }))))));
   }
   if (item.kind === 'picture' || item.kind === 'shape') {
@@ -702,7 +713,7 @@ export function openObjectDialog(editor, item) {
     rows.push(
       row('선', h('label', { class: 'inline' }, h('input', { id: 'od-line-on', type: 'checkbox', checked: !!line }), ' 선 있음'),
         h('input', { id: 'od-line-color', type: 'color', value: (line?.color || '#000000').toLowerCase() })),
-      row('선 굵기 (mm)', num('od-line-width', initial.lw, { min: 0, step: 'any' }), select('od-line-style', LINE_STYLES, line?.style || 'SOLID')),
+      row(U.tr('선 굵기 (mm)'), num('od-line-width', initial.lw, { min: 0, step: 'any' }), select('od-line-style', LINE_STYLES, line?.style || 'SOLID')),
     );
     if (sh.type !== 'line') {
       const solid = !fill || (fill.color && !fill.gradient && !fill.image);

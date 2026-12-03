@@ -96,7 +96,7 @@ function renderCell(e, ctx) {
   const bf = e.bf;
   if (bf) s += fillRect({ color: bf.fill, gradient: bf.gradient, image: bf.image }, e.x, e.y, e.w, e.h, ctx);
   if (!bf) {
-    return s + `<rect x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#c8c8c8" stroke-width="10" stroke-dasharray="40 40"/>`;
+    return s + (ctx.view?.transparent ? transparentLine(e) : '');
   }
   const sd = bf.sides || {};
   s += border(sd.top, e.x, e.y, e.x + e.w, e.y);
@@ -106,8 +106,14 @@ function renderCell(e, ctx) {
   if (bf.diag?.slash) s += border(sd.diagonal, e.x, e.y + e.h, e.x + e.w, e.y); // 대각선 /
   if (bf.diag?.backSlash) s += border(sd.diagonal, e.x, e.y, e.x + e.w, e.y + e.h); // 대각선 \
   const none = ['top', 'bottom', 'left', 'right'].every(k => !sd[k] || sd[k].type === 'NONE');
-  if (none) s += `<rect class="guide" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#d0d0d0" stroke-width="8" stroke-dasharray="30 30"/>`;
+  if (none && ctx.view?.transparent) s += transparentLine(e);
   return s;
+}
+
+// 투명 선: a cell side that has no line is shown thin and dotted on the screen (the page view of 한글 does the same). It
+// is drawn only when the caller passes `view.transparent` (the editor does; printing and the page list do not).
+function transparentLine(e) {
+  return `<rect class="guide" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="#b4b4b4" stroke-width="8" stroke-dasharray="8 24" pointer-events="none"/>`;
 }
 
 // A paragraph border/background box ({x, y, w, h, bf}).
@@ -214,6 +220,7 @@ function renderLine(e, env, page, ctx) {
       fill: textFill(shape, b.lang, size) });
     k = m;
   }
+  if (ctx.view?.paraMarks) s += paragraphMarks(e, line, ox, baseline);
   if (line.hyphen) {
     const last = [...boxes].reverse().find(b => b.type === 'ch');
     if (last) {
@@ -222,6 +229,21 @@ function renderLine(e, env, page, ctx) {
     }
   }
   return s;
+}
+
+// 문단 부호: ↵ at a forced line break and ¶ at the end of a paragraph. Screen only (`view.paraMarks`); they take no room.
+function paragraphMarks(e, line, ox, baseline) {
+  let out = '';
+  const size = Math.max(line.ascent * 0.8, 300);
+  const mark = (x, ch, cls) => `<text class="pmark ${cls}" x="${r1(x)}" y="${r1(baseline)}" font-size="${r1(size)}" fill="#4a78d0" pointer-events="none" style="font-family:${esc(fontStack(''))}">${ch}</text>`;
+  const boxes = line.boxes;
+  for (const b of boxes) if (b.type === 'br') out += mark(ox + b.x, '↵', 'br');
+  if (line.last) {
+    const last = boxes[boxes.length - 1];
+    const x = last ? (last.type === 'br' ? last.x + size * 0.9 : last.x + last.w) : (line.x0 ?? 0);
+    out += mark(ox + x + size * 0.1, '¶', 'para');
+  }
+  return out;
 }
 
 const STROKE_DASH = { DASH: '6 3', DOT: '1 2', DASH_DOT: '6 2 1 2', DASH_DOT_DOT: '6 2 1 2 1 2', LONG_DASH: '10 4', CIRCLE: '1 2' };
@@ -380,8 +402,8 @@ function renderPageBorder(e, ctx) {
   return s;
 }
 
-export function renderPage(page, env, { binUrl, skip = null }) {
-  const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl };
+export function renderPage(page, env, { binUrl, skip = null, view = null }) {
+  const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl, view };
   let s = `<rect class="paper" x="0" y="0" width="${page.width}" height="${page.height}" fill="#fff"/>`;
   let dimmed = false;
   for (const e of flatten(page, env)) {

@@ -6,6 +6,7 @@
 // layout always puts the footnotes at the bottom of the page over the full width [추정: only multi-column text differs].
 
 import { h, select, number, row, open } from './dlgkit.js';
+import * as U from './units.js';
 import { LINE_TYPES, WIDTHS, mm, toUnits } from './borders.js';
 import { noteShapeOf } from './layout.js';
 
@@ -84,11 +85,11 @@ function rowsFor(p, kind, s) {
     row('구분선 종류', select(`${p}-lineType`, LINE_TYPES, s.lineType)),
     row('구분선 굵기', select(`${p}-lineWidth`, WIDTHS.map(w => [`${w} mm`, `${w} mm`]), s.lineWidth)),
     row('구분선 색', h('input', { id: `${p}-lineColor`, type: 'color', value: s.lineColor })),
-    row('구분선 길이', select(`${p}-lineMode`, [['preset', '기본 (단 너비의 1/3)'], ['full', '단 전체 너비'], ['custom', '길이 지정 (mm)']], lenMode),
-      number(`${p}-lineMm`, lenMode === 'custom' ? mm(s.lineLength) : 40, { min: 0, max: 400, step: 0.1 })),
-    row('구분선 위 간격 (mm)', number(`${p}-above`, mm(s.above), { min: 0, max: 100, step: 0.1 })),
-    row('구분선 아래 간격 (mm)', number(`${p}-below`, mm(s.below), { min: 0, max: 100, step: 0.1 })),
-    row('주석 사이 간격 (mm)', number(`${p}-between`, mm(s.between), { min: 0, max: 100, step: 0.1 })),
+    row('구분선 길이', select(`${p}-lineMode`, [['preset', '기본 (단 너비의 1/3)'], ['full', '단 전체 너비'], ['custom', U.tr('길이 지정 (mm)')]], lenMode),
+      number(`${p}-lineMm`, lenMode === 'custom' ? mm(s.lineLength) : U.fromMm(40), { min: 0, max: U.fromMm(400), step: U.step() })),
+    row(U.tr('구분선 위 간격 (mm)'), number(`${p}-above`, mm(s.above), { min: 0, max: U.fromMm(100), step: U.step() })),
+    row(U.tr('구분선 아래 간격 (mm)'), number(`${p}-below`, mm(s.below), { min: 0, max: U.fromMm(100), step: U.step() })),
+    row(U.tr('주석 사이 간격 (mm)'), number(`${p}-between`, mm(s.between), { min: 0, max: U.fromMm(100), step: U.step() })),
   ];
 }
 

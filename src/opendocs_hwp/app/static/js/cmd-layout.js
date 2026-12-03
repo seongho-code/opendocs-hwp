@@ -10,7 +10,8 @@ export const MENUS = [
   { label: '보기', items: [
     { label: '확대 배율', items: ['view.zoom.50', 'view.zoom.75', 'view.zoom.100', 'view.zoom.125', 'view.zoom.150', 'view.zoom.200', '-',
       'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },
-    '-', 'view.ruler', 'view.pageoutline', 'view.marks', '-', 'view.pane', 'view.reading'] },
+    '-', 'view.ruler', 'view.pageoutline', 'view.marks', 'view.parabreaks', 'view.transparent', '-',
+    'view.grid', 'view.gridsnap', 'view.gridsize', '-', 'view.pane', 'view.reading'] },
   { label: '입력', items: [
     'insert.table', 'insert.picture', 'insert.equation', 'insert.chart',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
@@ -46,7 +47,7 @@ export const MENUS = [
     'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, '-',
-    'view.marks', 'file.docinfo', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.shortcuts'] },
+    'view.marks', 'file.docinfo', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.prefs', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
     'table.rowAbove', 'table.rowBelow', 'table.colLeft', 'table.colRight', 'table.delRow', 'table.delCol', 'table.delTable', '-',

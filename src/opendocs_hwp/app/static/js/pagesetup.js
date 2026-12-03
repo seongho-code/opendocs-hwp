@@ -8,9 +8,11 @@
 // Installed on the Editor prototype (installPageSetup); the UI is set up by setupPageUi.
 
 import * as M from './model.js';
+import * as U from './units.js';
 
-export const mmOf = u => Number((u * 25.4 / 7200).toFixed(1));
-export const unitsOf = mm => Math.round(Number(mm) * 7200 / 25.4);
+// Lengths in the dialogs are shown in the unit of 환경 설정 (js/units.js; mm unless changed): the names keep their old spelling.
+export const mmOf = U.fromUnits;
+export const unitsOf = U.toUnits;
 
 // Paper sizes in HWPUNIT (portrait: width, height) as 한글 lists them.
 export const PAPERS = [
@@ -243,22 +245,22 @@ export function openPageSetupDialog(editor) {
     : [Math.min(cur.width, cur.height), Math.max(cur.width, cur.height)]);
   const [w0, h0] = shown();
   const grid0 = editor.doc.sections[si].grid || { line: 0, char: 0, wonggoji: false };
-  const mm = (id, units) => number(id, mmOf(units), { min: 0, max: 5000, step: 0.1 });
+  const mm = (id, units) => number(id, mmOf(units), { min: 0, max: 5000, step: U.step() });
   const rows = [
     row('용지 종류', select('ps-paper', [...PAPERS.map(([n]) => [n, n]), ['custom', '사용자 정의']], paperOf(cur))),
     row('용지 방향', select('ps-orient', [['portrait', '세로'], ['landscape', '가로']], portrait ? 'portrait' : 'landscape')),
-    row('너비 (mm)', mm('ps-width', w0)),
-    row('높이 (mm)', mm('ps-height', h0)),
-    row('위쪽 (mm)', mm('ps-top', cur.top)),
-    row('아래쪽 (mm)', mm('ps-bottom', cur.bottom)),
-    row('왼쪽 (mm)', mm('ps-left', cur.left)),
-    row('오른쪽 (mm)', mm('ps-right', cur.right)),
-    row('머리말 (mm)', mm('ps-header', cur.header)),
-    row('꼬리말 (mm)', mm('ps-footer', cur.footer)),
-    row('제본 (mm)', mm('ps-gutter', cur.gutter)),
+    row(U.tr('너비 (mm)'), mm('ps-width', w0)),
+    row(U.tr('높이 (mm)'), mm('ps-height', h0)),
+    row(U.tr('위쪽 (mm)'), mm('ps-top', cur.top)),
+    row(U.tr('아래쪽 (mm)'), mm('ps-bottom', cur.bottom)),
+    row(U.tr('왼쪽 (mm)'), mm('ps-left', cur.left)),
+    row(U.tr('오른쪽 (mm)'), mm('ps-right', cur.right)),
+    row(U.tr('머리말 (mm)'), mm('ps-header', cur.header)),
+    row(U.tr('꼬리말 (mm)'), mm('ps-footer', cur.footer)),
+    row(U.tr('제본 (mm)'), mm('ps-gutter', cur.gutter)),
     row('제본 방식', select('ps-binding', BINDINGS, cur.binding || 'LEFT_ONLY')),
-    row('줄 격자 (mm, 0 = 쓰지 않음)', mm('ps-linegrid', grid0.line || 0)),
-    row('글자 격자 (mm, 0 = 쓰지 않음)', mm('ps-chargrid', grid0.char || 0)),
+    row(U.tr('줄 격자 (mm, 0 = 쓰지 않음)'), mm('ps-linegrid', grid0.line || 0)),
+    row(U.tr('글자 격자 (mm, 0 = 쓰지 않음)'), mm('ps-chargrid', grid0.char || 0)),
     row('원고지 정서법', h('input', { id: 'ps-wonggoji', type: 'checkbox', checked: !!grid0.wonggoji })),
     row('적용 범위', select('ps-scope', [['section', `현재 구역 (${si + 1}구역)`], ['all', '문서 전체']], 'section')),
   ];
@@ -275,7 +277,7 @@ export function openPageSetupDialog(editor) {
       if (r.error) return r.error;
       const gl = Number(q('ps-linegrid').value);
       const gc = Number(q('ps-chargrid').value);
-      if (!(gl >= 0 && gc >= 0 && gl < 200 && gc < 200)) return '격자 간격은 0 이상 200 mm 미만이어야 합니다.';
+      if (!(gl >= 0 && gc >= 0 && unitsOf(gl) < 200 * 7200 / 25.4 && unitsOf(gc) < 200 * 7200 / 25.4)) return '격자 간격은 0 이상 200 mm 미만이어야 합니다.';
       const grid = { line: exact(gl, grid0.line), char: exact(gc, grid0.char), wonggoji: q('ps-wonggoji').checked };
       editor.setPage(r.page, q('ps-scope').value === 'all', grid);
       return null;
