@@ -597,6 +597,26 @@ def check_heading_refs(added: list[tuple[int, int, dict]], numberings: set[int],
 BORDER_ENTRY_SIDES = ("left", "right", "top", "bottom", "diagonal")
 
 
+FILL_IMAGE_MODES = ("TILE", "TILE_HORZ_TOP", "TILE_HORZ_BOTTOM", "TILE_VERT_LEFT", "TILE_VERT_RIGHT", "TOTAL", "CENTER",
+                    "CENTER_TOP", "CENTER_BOTTOM", "LEFT_CENTER", "LEFT_TOP", "LEFT_BOTTOM", "RIGHT_CENTER", "RIGHT_TOP",
+                    "RIGHT_BOTTOM", "ZOOM")
+FILL_IMAGE_EFFECTS = ("REAL_PIC", "GRAY_SCALE", "BLACK_WHITE", "PATTERN8x8")
+
+
+def check_fill_image(img: Any) -> dict:
+    """The picture of a new border fill ({src, mode, bright, contrast, effect}), checked."""
+    if not (isinstance(img, dict) and isinstance(img.get("src"), str) and img["src"]):
+        raise EditError("a picture fill needs an image")
+    mode = img.get("mode", "TOTAL")
+    effect = img.get("effect", "REAL_PIC")
+    bright, contrast = img.get("bright", 0), img.get("contrast", 0)
+    if mode not in FILL_IMAGE_MODES or effect not in FILL_IMAGE_EFFECTS:
+        raise EditError("bad picture fill mode or effect")
+    if not all(_int_in(v, -100, 100) for v in (bright, contrast)):
+        raise EditError("the brightness and contrast of a picture fill are -100..100")
+    return {"src": img["src"], "mode": mode, "bright": bright, "contrast": contrast, "effect": effect}
+
+
 def new_border_fills(entries: Any, count: int) -> list[tuple[int, int, dict]]:
     """(id, base id, entry) of the border fills the editor added after the
     document's ``count`` (ids ``count + 1`` ...), checked."""
@@ -628,6 +648,8 @@ def new_border_fills(entries: Any, count: int) -> list[tuple[int, int, dict]]:
                 raise EditError(f"bad {name} border")
         if e.get("fill") is not None and not _is_color(e["fill"]):
             raise EditError("bad border fill color")
+        if e.get("image") is not None:
+            check_fill_image(e["image"])
         diag = e.get("diag")
         if diag is not None and not (isinstance(diag, dict) and set(diag) <= {"slash", "backSlash"}
                                      and all(isinstance(v, bool) for v in diag.values())):

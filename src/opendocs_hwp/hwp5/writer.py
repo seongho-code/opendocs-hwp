@@ -1029,7 +1029,11 @@ class SectionWriter:
                                      for k in ("left", "right", "top", "bottom")))
         data += struct.pack("<bbBH", _int(img.get("bright")), _int(img.get("contrast")),
                             effects.get(img.get("effect", "REAL_PIC"), 0), self.bin_index[img.get("binaryItemIDRef")])
-        data += struct.pack("<BI", _alpha(line) if line is not None else 0, _int(pic.get("instid")) & 0xFFFFFFFF)
+        # The byte after the picture info is the border's transparency [스펙]. A picture without a border has no use
+        # for it, so it carries the picture's own transparency (hc:img@alpha) there [추정, see docs/editor-notes.md].
+        bordered = line is not None and _int(line.get("width")) > 0
+        data += struct.pack("<BI", _alpha(line) if bordered else _alpha(img),
+                            _int(pic.get("instid")) & 0xFFFFFFFF)
         # Picture effects, then the original image size (spec table 116; 한글 omits the alpha byte).
         data += self.picture_effects(pic.find(HP + "effects")) + struct.pack("<II", dim_w, dim_h)
         return [_rec(R.TAG_SHAPE_COMPONENT, 0, self.shape_component(pic, _cid("$pic"), top)),

@@ -20,6 +20,7 @@ written back, so an unchanged object stays byte-identical.
 
 from __future__ import annotations
 
+import copy
 import math
 import struct
 import xml.etree.ElementTree as ET
@@ -29,6 +30,7 @@ from ..hwpx import namespaces as ns
 from ..hwpx.section import WriteContext
 from ..hwpx.xmlwriter import Element
 from ..hwp5 import shape_ext as SX
+from . import picfx as PFX
 from . import shapes3 as S3
 from .. import dropcap as DC
 from .common import BORDER_TYPES, EditError
@@ -118,6 +120,7 @@ def snapshot(it: dict) -> dict:
     if it.get("kind") == "picture":
         crop = it.get("crop")
         snap["crop"] = tuple(crop) if crop else None
+        snap["pic"] = PFX.snapshot(it)
     return snap
 
 
@@ -136,6 +139,7 @@ def new_base(it: dict) -> dict:
     snap["inline"] = True
     snap["outMargin"] = [0, 0, 0, 0]
     snap["pos"] = {k: None for k in snap["pos"]}
+    snap["pic"] = copy.deepcopy(PFX.DEFAULT)
     return snap
 
 
@@ -196,6 +200,10 @@ def changes(base: dict, it: dict) -> dict:
         out["z"] = z
     if now.get("crop") is not None and now["crop"] != base.get("crop", now["crop"]):
         out["crop"] = check_crop(it)
+    if "pic" in base:
+        pic = PFX.changes(base["pic"], it)
+        if pic:
+            out["pic"] = pic
     if "style" in base and now.get("style", base["style"]) != base["style"]:
         (nl, nf), (bl, bf) = now["style"], base["style"]
         out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)

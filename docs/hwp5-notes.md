@@ -159,7 +159,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 수식(`eqed`): `CTRL_HEADER`는 개체 공통(번호 종류 3), 캡션이 있으면 그 뒤에 `EQEDIT`: 속성 u32(bit0 줄 단위), WSTR 스크립트, 글자 크기 u32(`baseUnit`),
   색 u32, 기준선 i16, **0 WORD**, 버전 WSTR, 글꼴 WSTR(명세 표 105에는 WORD와 길이가 없음). 시험 파일은 글꼴이 빈 문자열이고 HWPX 값(`HYhwpEQ`)을 씁니다.
 - 캡션 `LIST_HEADER` 30바이트: 8바이트 목록 헤더, 속성 u32(bit0~1 왼·오·위·아래, bit2 폭 전체), 캡션 폭 u32, 간격 u16, 글 폭 u32, 0 8바이트. 표·그림·도형·수식 모두 `CTRL_HEADER` 바로 뒤.
-- 그림 테두리: `SHAPE_COMPONENT_PICTURE` 앞의 (색, 굵기 i32, 선 속성)을 HWPX `lineShape`로 채우고, 끝의 투명도 바이트는 `lineShape alpha`입니다.
+- 그림 테두리: `SHAPE_COMPONENT_PICTURE` 앞의 (색, 굵기 i32, 선 속성)을 HWPX `lineShape`로 채우고, 끝의 투명도 바이트는 `lineShape alpha`입니다(테두리가 있을 때). 테두리가 없는 그림은 이 바이트에 그림 자체의 투명도(`hc:img@alpha`)를 담습니다 [추정, editor-notes.md "그림 속성"].
 
 ### 아직 옮기지 않는 것
 

@@ -14,6 +14,7 @@ import { copySelection, pasteClipboard } from './contextmenu.js';
 import { gotoPageIndex } from './outline.js';
 import { formatShortcut } from './commands.js';
 import * as M from './model.js';
+import { clearWatermark, hasWatermark, openWatermark } from './borders.js';
 import { defineMasterCommands } from './masterpage.js';
 import { defineNoteCommands } from './noteshape.js';
 import { defineMemoCommands } from './cmd-memo.js';
@@ -170,6 +171,10 @@ export function defineBuiltins(registry, app) {
     // ------------------------------------------------------------------ page
     { id: 'page.setup', el: 'pg-setup', label: '편집 용지', menuLabel: '편집 용지…', shortcut: 'F7' },
     { id: 'page.border', el: 'pg-border', label: '쪽 테두리', menuLabel: '쪽 테두리/배경…', tip: '쪽 테두리/배경' },
+    { id: 'page.watermark', label: '워터마크', menuLabel: '워터마크 넣기…', noRibbon: true, keepFocus: true,
+      tip: '쪽 배경에 워터마크 그림 넣기 (쪽 테두리/배경의 배경 그림 + 워터마크 효과)', run: ({ editor }) => openWatermark(editor, { toast }) },
+    { id: 'page.watermarkDel', label: '워터마크 지우기', menuLabel: '워터마크 지우기', noRibbon: true, tip: '쪽 배경 그림 지우기',
+      run: ({ editor }) => clearWatermark(editor), enabled: ctx => hasWatermark(ctx.editor) },
     { id: 'page.break', el: 'btn-pagebreak', label: '쪽 나누기', shortcut: 'Mod+Enter', run: ({ editor }) => editor.splitParagraph({ pageBreak: true }) },
     { id: 'page.section', el: 'pg-section', label: '구역 나누기', shortcut: 'Alt+Shift+Enter' },
     { id: 'page.columns', el: 'pg-columns', label: '다단 설정', menuLabel: '다단 설정…', tip: '다단 설정 (단 개수·종류·너비·구분선)' },

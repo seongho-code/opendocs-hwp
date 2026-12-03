@@ -34,8 +34,9 @@ from .. import dropcap as DC
 from .. import ole as OLE
 import xml.etree.ElementTree as ET
 from .hwpx_model import mat_mul, table_shell
-from .pictures import UploadStore, check_new_picture, check_resize
+from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import picfx as PFX
 from . import tables2 as T2
 from . import shapes3 as S3
 from ..hwp5 import shape_ext as SX
@@ -52,7 +53,7 @@ from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
     EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
-    color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
+    check_fill_image, color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
     shallow, table_cells, table_struct,
 )
 
@@ -474,9 +475,10 @@ def parse_fill(d: bytes, pos: int) -> tuple[dict, int]:
                            "colors": [c for c in colors if c]}
     if kind & 2:
         mode = d[pos]
-        _bright, _contrast, _effect, bin_id = struct.unpack_from("<bbBH", d, pos + 1)
+        bright, contrast, effect, bin_id = struct.unpack_from("<bbBH", d, pos + 1)
         pos += 6
-        out["image"] = {"src": str(bin_id), "mode": IMAGE_MODES[mode] if mode < len(IMAGE_MODES) else "TOTAL"}
+        out["image"] = {"src": str(bin_id), "mode": IMAGE_MODES[mode] if mode < len(IMAGE_MODES) else "TOTAL",
+                        "bright": bright, "contrast": contrast, "effect": PFX.effect_name(effect)}
     (extra,) = struct.unpack_from("<I", d, pos)
     pos += 4 + extra
     pos += bin(kind & 7).count("1")  # an alpha byte per kind of fill
@@ -620,7 +622,7 @@ class Hwp5Adapter:
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
-            "tabDefs": info.tab_defs(), "borderFills": info.border_fills(), "numberings": info.numberings(), "bullets": info.bullets(),
+            "tabDefs": info.tab_defs(), "borderFills": fill_dims(info.border_fills(), self.binary), "numberings": info.numberings(), "bullets": info.bullets(),
             "styles": info.styles(), "track": self.track_tables(), "sections": [],
         }
         self.track_base = self._track_refs()
@@ -861,6 +863,7 @@ class Hwp5Adapter:
                 if dim[0] and dim[1]:
                     item["imgDim"] = list(dim)
                     item["crop"] = list(struct.unpack_from("<4i", pic.rec.data, 44))
+                item.update(PFX.parse_hwp5(pic.rec.data)[0])
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
             elif comp is not None and comp.child(R.TAG_SHAPE_COMPONENT_OLE) is not None \
@@ -1583,6 +1586,8 @@ class Hwp5Adapter:
         count = sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL)
         added = new_border_fills(model.get("borderFills"), count)
         for _new_id, base, entry in added:
+            image = check_fill_image(entry["image"]) if entry.get("image") else None
+            bin_id = self._bullet_image(image["src"]) if image else 0  # (may add a BIN_DATA record: before the places)
             where = [i for i, r in enumerate(recs) if r.tag == R.TAG_BORDER_FILL]
             source = recs[where[base - 1]]
             data = bytearray(source.data[:32].ljust(32, b"\0"))
@@ -1594,8 +1599,15 @@ class Hwp5Adapter:
                 (flags,) = struct.unpack_from("<H", data, 0)
                 flags = flags & ~0xFC | (2 << 2 if entry["diag"].get("slash") else 0) | (2 << 5 if entry["diag"].get("backSlash") else 0)
                 struct.pack_into("<H", data, 0, flags)
-            if entry.get("fill"):
-                fill = struct.pack("<IIIi", 1, _colorref(entry["fill"]), 0x999999, -1) + struct.pack("<IB", 0, 0)
+            if entry.get("fill") or image:
+                kind = (1 if entry.get("fill") else 0) | (2 if image else 0)
+                fill = struct.pack("<I", kind)
+                if entry.get("fill"):
+                    fill += struct.pack("<IIi", _colorref(entry["fill"]), 0x999999, -1)
+                if image:
+                    fill += struct.pack("<BbbBH", IMAGE_MODES.index(image["mode"]), image["bright"], image["contrast"],
+                                        PFX.EFFECTS.index(image["effect"]), bin_id)
+                fill += struct.pack("<I", 0) + bytes(bin(kind).count("1"))
             else:
                 fill = struct.pack("<II", 0, 0)
             recs.insert(where[-1] + 1, R.Record(R.TAG_BORDER_FILL, source.level, bytes(data) + fill))
@@ -2101,6 +2113,7 @@ class Hwp5Adapter:
             pic.rec.data = OBJ.hwp5_crop_apply(pic.rec.data, OBJ.new_crop(it))
         if OBJ.new_z(it) is not None:
             ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, OBJ.new_z(it))
+        self._apply_object(ctrl, {**it, "c": key})  # adjustments and effects of the new picture (nothing else differs)
         self._new_caption(ctrl, it, key)
         return raw, ctrl
 
@@ -2287,6 +2300,12 @@ class Hwp5Adapter:
             if pic is None:
                 raise EditError(f"{it['c']} is not a picture")
             pic.rec.data = OBJ.hwp5_crop_apply(pic.rec.data, ch["crop"])
+        if "pic" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            pic = comp.child(R.TAG_SHAPE_COMPONENT_PICTURE) if comp is not None else None
+            if pic is None:
+                raise EditError(f"{it['c']} is not a picture")
+            pic.rec.data = PFX.hwp5_apply(pic.rec.data, ch["pic"])
         if "z" in ch:
             ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, ch["z"])
         self.obj_base[it["c"]] = OBJ.snapshot(it)

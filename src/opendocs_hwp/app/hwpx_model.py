@@ -19,11 +19,12 @@ from ..hwpx.header import Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
-    field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
+    check_fill_image, field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
     table_struct,
 )
-from .pictures import UploadStore, check_new_picture, check_resize
+from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
 from . import objects as OBJ
+from . import picfx as PFX
 from . import tables2 as T2
 from ..hwp5 import shape_ext as SX
 from . import equations as EQ
@@ -113,7 +114,9 @@ def _fill_brush(brush: ET.Element | None) -> dict | None:
     if img_brush is not None:
         img = img_brush.find(HC + "img")
         if img is not None and img.get("binaryItemIDRef"):
-            out["image"] = {"src": img.get("binaryItemIDRef"), "mode": img_brush.get("mode", "TOTAL")}
+            out["image"] = {"src": img.get("binaryItemIDRef"), "mode": img_brush.get("mode", "TOTAL"),
+                            "bright": _int(img.get("bright")), "contrast": _int(img.get("contrast")),
+                            "effect": img.get("effect", "REAL_PIC")}
     return out or None
 
 
@@ -510,7 +513,7 @@ class HwpxAdapter:
         self.master_new = []
         self.master_gone = []
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
-                 "tabDefs": self.tab_defs(), "borderFills": self.border_fills(), "numberings": self.numberings(), "bullets": self.bullets(),
+                 "tabDefs": self.tab_defs(), "borderFills": fill_dims(self.border_fills(), self.binary), "numberings": self.numberings(), "bullets": self.bullets(),
                  "styles": self.styles(), "track": self.track_tables(), "sections": []}
         self.track_base = self._track_refs()
         self.meta_base = docinfo.hwpx_export(self.file)
@@ -715,6 +718,7 @@ class HwpxAdapter:
             if clip is not None and dim is not None and _int(dim.get("dimwidth")) and _int(dim.get("dimheight")):
                 item["imgDim"] = [_int(dim.get("dimwidth")), _int(dim.get("dimheight"))]
                 item["crop"] = [_int(clip.get(k)) for k in ("left", "top", "right", "bottom")]
+            item.update(PFX.export_hwpx(el))
             self.pic_base[key] = (item["width"], item["height"])
             self.obj_base[key] = OBJ.snapshot(item)
         elif kind == "ole":
@@ -1251,9 +1255,15 @@ class HwpxAdapter:
                     node.set("type", "CENTER" if on else "NONE")
             for brush in el.findall(HC + "fillBrush"):
                 el.remove(brush)
-            if entry.get("fill"):
+            if entry.get("fill") or entry.get("image"):
                 brush = ET.SubElement(el, HC + "fillBrush")
-                ET.SubElement(brush, HC + "winBrush", {"faceColor": entry["fill"], "hatchColor": "#999999", "alpha": "0"})
+                if entry.get("fill"):
+                    ET.SubElement(brush, HC + "winBrush", {"faceColor": entry["fill"], "hatchColor": "#999999", "alpha": "0"})
+                if entry.get("image"):
+                    image = check_fill_image(entry["image"])
+                    img_brush = ET.SubElement(brush, HC + "imgBrush", {"mode": image["mode"]})
+                    ET.SubElement(img_brush, HC + "img", {"binaryItemIDRef": self._bullet_image(image["src"]), "bright": str(image["bright"]),
+                                                          "contrast": str(image["contrast"]), "effect": image["effect"], "alpha": "0"})
             container.append(el)
             by_id[new_id] = el
         if added:
@@ -1748,6 +1758,7 @@ class HwpxAdapter:
             OBJ.hwpx_crop_apply(pic, OBJ.new_crop(it))
         if OBJ.new_z(it) is not None:
             pic.set("zOrder", str(OBJ.new_z(it)))
+        self._apply_object({**it, "c": key})  # adjustments and effects of the new picture (nothing else differs)
         self._new_caption(it, key)
         return pic
 
@@ -1873,6 +1884,8 @@ class HwpxAdapter:
                 OBJ.hwpx_rot_apply(el, ch["rot"])
             if "crop" in ch:
                 OBJ.hwpx_crop_apply(el, ch["crop"])
+            if "pic" in ch:
+                PFX.hwpx_apply(el, ch["pic"])
             if "z" in ch:
                 el.set("zOrder", str(ch["z"]))
         if "rot" in ch:

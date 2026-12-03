@@ -90,3 +90,23 @@ def check_resize(it: dict) -> tuple[int, int]:
     if not (_size_ok(it.get("width")) and _size_ok(it.get("height"))):
         raise EditError("bad picture size")
     return it["width"], it["height"]
+
+
+def fill_dims(fills: dict, binary) -> dict:
+    """Give the picture fills of ``fills`` (border fills as exported) the pixel size of their image as ``dim`` so the
+    editor can tile it; ``binary(src)`` returns (bytes, media type). Unreadable images just get no size."""
+    seen: dict[str, list[int] | None] = {}
+    for entry in fills.values():
+        img = entry.get("image")
+        if not isinstance(img, dict):
+            continue
+        src = img.get("src")
+        if src not in seen:
+            try:
+                info = image_info(binary(src)[0])
+                seen[src] = [info.width_px, info.height_px]
+            except (KeyError, ValueError, OSError):
+                seen[src] = None
+        if seen[src]:
+            img["dim"] = seen[src]
+    return fills

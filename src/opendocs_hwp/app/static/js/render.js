@@ -10,6 +10,7 @@ import { renderOleEntry } from './chart.js';
 import { renderTextObj } from './textobj-draw.js';
 import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
+import { decoratePicture, fillImage } from './picfx.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -86,10 +87,7 @@ function fillRect(fill, x, y, w, h, ctx) {
   let s = '';
   const p = paint(fill, ctx);
   if (p) s += `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="${p}"/>`;
-  if (fill.image?.src) {
-    const ar = fill.image.mode === 'TOTAL' || fill.image.mode === 'ZOOM' ? 'none' : 'xMidYMid meet';
-    s += `<image href="${esc(ctx.binUrl(fill.image.src))}" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" preserveAspectRatio="${ar}"/>`;
-  }
+  if (fill.image?.src) s += fillImage(fill.image, x, y, w, h, ctx, esc, r1);
   return s;
 }
 
@@ -363,6 +361,7 @@ function renderPicture(e, binUrl, ctx) {
     } else {
       s = `<image href="${href}" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" preserveAspectRatio="none"/>`;
     }
+    s = decoratePicture(s, it, [x, y, w, h], ctx);
   }
   if (!turned) return s;
   const m = it.m;
