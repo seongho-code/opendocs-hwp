@@ -49,7 +49,9 @@ export const MENUS = [
     'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, 'tools.labels', '-',
-    'view.marks', 'file.docinfo', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-', 'tools.prefs', 'tools.shortcuts'] },
+    'view.marks', 'file.docinfo', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-',
+    'macro.record', 'macro.stop', 'macro.run', { label: '매크로 칸', items: ['macro.slot1', 'macro.slot2', 'macro.slot3', 'macro.slot4', 'macro.slot5', 'macro.slot6', 'macro.slot7', 'macro.slot8', 'macro.slot9', 'macro.slot10'] }, '-',
+    'tools.prefs', 'tools.shortcuts'] },
   { label: '표', items: [
     'insert.table', 'table.toTable', '-',
     'table.rowAbove', 'table.rowBelow', 'table.colLeft', 'table.colRight', 'table.delRow', 'table.delCol', 'table.delTable', '-',
