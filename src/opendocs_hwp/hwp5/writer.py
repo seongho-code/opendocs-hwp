@@ -22,6 +22,7 @@ from typing import BinaryIO, Iterable
 
 from ..hwpx import namespaces as ns
 from ..hwpx.archive import HwpxPackage
+from . import formobj as FO
 from . import records as R
 from . import shape_ext as SX
 from . import track as TRACK
@@ -81,6 +82,7 @@ FIELD_IDS = {
     "REVISION_TRANSFER": "%%*n", "REVISION_SIMPLEINSERT": "%%*e", "REVISION_SPLIT": "%%spl", "REVISION_CHANGE": "%%mrg",
 }
 FIELD_DIRTY = 1 << 15
+FORM_TAGS = frozenset(FO.ID_OF_KIND)
 
 
 def _int(value: str | None, default: int = 0) -> int:
@@ -648,6 +650,8 @@ class SectionWriter:
             para.control(11, _cid("gso "), self.picture(el))
         elif tag == HP + "equation":
             para.control(11, _cid("eqed"), self.equation(el))
+        elif tag.startswith(HP) and tag[len(HP):] in FORM_TAGS:
+            para.control(11, _cid("form"), self.form(el))
         elif tag in SHAPES:
             para.control(11, _cid("gso "), self.drawing_object(el))
         elif tag == HP + "ole":
@@ -1236,6 +1240,12 @@ class SectionWriter:
                 raise R.HwpError("cannot write this text art to HWP 5.0")
             return SX.textart_record(ta, size)
         raise R.HwpError(f"cannot write {name} to HWP 5.0 yet")
+
+    def form(self, el: ET.Element) -> list[R.Record]:
+        """양식 개체: CTRL_HEADER ``form`` (object common attributes) and its FORM_OBJECT record (see formobj.py)."""
+        f = FO.form_from_element(el, HP)
+        return [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(el, _cid("form"), 0)),
+                _rec(FO.TAG_FORM_OBJECT, 1, FO.new_record(f))]
 
     def equation(self, eq: ET.Element) -> list[R.Record]:
         """수식: CTRL_HEADER ``eqed`` (object common attributes), optional caption, EQEDIT.

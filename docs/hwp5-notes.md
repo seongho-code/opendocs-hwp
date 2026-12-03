@@ -228,3 +228,42 @@ HWP 5.0
   원본에는 저장하지 않으며 '다른 이름으로 저장'은 제한 비트가 없을 때만 됩니다(제한이 있으면 저장·변환 모두 거절). 저장한 사본은 일반 문서입니다.
 - 한계: 암호 설정, DRM, 공인인증서 문서는 여전히 열지 않습니다. 배포용 문서를 새로 만드는 쪽(쓰기)은 없습니다.
   `distribution.hwp`는 제한 비트가 있어 변환되지 않습니다.
+
+## 양식 개체 (form, FORM_OBJECT)
+
+코드는 `hwp5/formobj.py`. 표시: [스펙] 공개 스펙, [관찰] 한글 2024(HWP 5.1.1.0) 파일·공개 시험 코드, [추정] 추측.
+
+- [스펙] 태그만 있습니다: `HWPTAG_FORM_OBJECT` = HWPTAG_BEGIN + 75(91), "양식 개체". 레코드 내용은 스펙에 없습니다.
+- [관찰] 컨트롤은 ctrl id `form`(디스크 바이트 `6d 72 6f 66`)의 CTRL_HEADER이고 id 뒤는 `gso `와 같은 개체 공통 속성(표 69: 속성 u32,
+  세로·가로 오프셋, 너비, 높이, z-order, 바깥 여백 4×u16, 인스턴스 id, 쪽 나눔 방지 i32, 설명 길이 WORD)입니다. 자식으로 레벨이 하나 깊은
+  FORM_OBJECT 레코드 하나가 있습니다. 문단 글에서는 확장 컨트롤 11번(`gso `와 같음)으로 놓입니다 [추정: hwplib이 같은 방식으로 읽음].
+- [관찰: 한글 2024 체크 상자와 hwplib `ForFormControl`/`ForControlForm`(Apache-2.0)이 서로 맞음] FORM_OBJECT 레코드:
+
+  | 오프셋 | 크기 | 내용 |
+  |---|---|---|
+  | 0 | u32 | 종류 id. 이름 `+cbt`가 ctrl id처럼 거꾸로 저장되어 바이트는 `tbc+` |
+  | 4 | u32 | 같은 id |
+  | 8 | u32 | 속성 문자열 길이(WCHAR 수). 예 0x19c |
+  | 12 | u16 + WCHAR[] | 같은 길이, UTF-16LE 속성 문자열. (그래서 u32로 읽으면 0x0043019c, 0x43은 'C') |
+
+  뒤에 남는 바이트가 있으면 그대로 보존합니다(`Record.tail`).
+- [관찰: hwplib] 종류 id: `+pbt` 명령 단추, `+cbt` 선택 상자, `+rbt` 라디오 단추, `+edt` 입력 상자, `+cob` 콤보 상자. [추정] 목록 상자 `+lsb`와
+  스크롤 막대 `+scb`는 공개 자료에 id가 없어 정한 값입니다. 읽을 때는 id가 모르는 값이어도 속성 집합 이름(`ListBoxSet`, `ScrollBarSet`,
+  `ComboBoxSet`, `EditSet`)으로 종류를 알아냅니다.
+- [관찰] 속성 문자열은 한컴의 "집합" 직렬화입니다. 항목은 `이름:형:값` 뒤에 공백 하나. `wstring`은 `길이:글자들`(글자에 공백·콜론이 있어도 되고 길이는
+  UTF-16 단위), `set`은 `길이:안쪽 항목들`(길이는 마지막 공백까지의 글자 수), `int`·`bool`은 다음 공백까지. 시험의 예(412자):
+  `CommonSet:set:216:Name:wstring:9:CheckBox1 GroupName:wstring:0: TabStop:bool:1 TabOrder:int:3 … Printable:bool:1  CharShapeSet:set:72:CharShapeID:int:40 … ButtonSet:set:66:Caption:wstring:3:동의함 Value:int:0 TriState:bool:0 BackStyle:int:1  `
+  `parse_props`/`serialize_props`는 이 문자열을 바이트까지 그대로 되돌립니다(`tests/test_editor_forms.py`).
+- [관찰] `CommonSet`(Name, GroupName, TabStop, TabOrder, Command, Editable, ForeColor, BackColor, Enabled, BorderType, DrawFrame, Printable),
+  `CharShapeSet`(CharShapeID, FollowContext, AutoSize, WordWrap), 선택 상자의 `ButtonSet`(Caption, Value, TriState, BackStyle)은 한글 파일에서 확인.
+  색은 COLORREF 정수(0x00BBGGRR, 15921906 = #F2F2F2), Value 0/1(/2 [추정] 불확정), BackStyle 0 투명/1 불투명 [추정: HWPX `TRANSPARENT`/`OPAQUE`와 대응].
+- [추정] 다른 종류의 집합과 항목은 HWPX 속성 이름을 따라 지었습니다: `ButtonSet`의 `RadioGroupName`, `EditSet`(MultiLine, PasswordChar, MaxLength,
+  ScrollBars, TabKeyBehavior, NumOnly, ReadOnly, AlignText, Text), `ComboBoxSet`(ListBoxRows, ListBoxWidth, EditEnable, SelectedValue),
+  `ListBoxSet`(ItemHeight, TopIndex, SelectedValue), `ScrollBarSet`(Delay, LargeChange, SmallChange, Min, Max, Page, Value, Type), 콤보·목록의 항목은
+  `ItemCount`와 `ItemText<i>`/`ItemValue<i>`. 한글이 실제로 쓰는 이름과 다를 수 있어, 읽을 때 없는 항목은 기본값으로 두고 쓸 때는 읽은 항목만 고칩니다.
+- HWPX 쪽(`hp:btn`, `hp:checkBtn`, `hp:radioBtn`, `hp:comboBox`, `hp:listBox`, `hp:edit`, `hp:scrollBar`)은 OWPML 스키마와 hwpxlib 시험 파일
+  `SimpleButtons`/`SimpleComboBox`/`SimpleEdit`로 확인했습니다. 런의 자식(`hp:ctrl` 안이 아님)이며 `hp:formCharPr`, 내용(`hp:listItem`/`hp:text`), `hp:sz`,
+  `hp:pos`, `hp:outMargin` 순서입니다. `Form` 클래스가 두 표현의 가운데(HWPX 속성 이름의 문자열 사전)이고, `to_hwpx_objects.form`(HWP5 → HWPX)과
+  `writer.SectionWriter.form`(HWPX → HWP 5.0)이 이를 씁니다. `borderTypeIDRef` ↔ `BorderType`, `charPrIDRef` ↔ `CharShapeID`는 값을 그대로 옮깁니다 [추정].
+- 한계: 저장소에는 한글이 저장한 양식 개체 .hwp 파일이 없어(공개 시험 파일에 없음) 선택 상자 한 개의 속성 문자열만 관찰 사례입니다. 다른 종류의 속성 이름,
+  목록 상자·스크롤 막대의 id, 개체 속성 중 HWPX에 없는 것(캡션 따위)은 [추정]이거나 옮기지 않습니다. 한글 뷰어에서의 열림은 확인하지 않았습니다.

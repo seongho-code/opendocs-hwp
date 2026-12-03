@@ -37,6 +37,8 @@ from . import tables2 as T2
 from . import shapes3 as S3
 from ..hwp5 import shape_ext as SX
 from . import equations as EQ
+from . import forms as FORMS
+from ..hwp5 import formobj as FO
 from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
@@ -60,7 +62,7 @@ MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "i
 
 CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer", "fn  ": "footnote",
               "en  ": "endnote", "atno": "autoNum", "nwno": "newNum", "pgnp": "pageNum", "pghd": "pageHiding",
-              "pgct": "pageOddEven", "tbl ": "table", "eqed": "equation", "bokm": "bookmark",
+              "pgct": "pageOddEven", "tbl ": "table", "eqed": "equation", "form": "form", "bokm": "bookmark",
               "idxm": "indexMark", "tdut": "dutmal", "tcps": "compose", "tcmt": "comment"}
 
 
@@ -568,6 +570,7 @@ class Hwp5Adapter:
         self.obj_base: dict[str, dict] = {}  # picture/shape control key → objects.snapshot at export
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
+        self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
@@ -592,6 +595,7 @@ class Hwp5Adapter:
         self.chart_base = {}
         self.cols_base = {}
         self.eq_base = {}
+        self.form_base = {}
         self.cap_base = {}
         model = {
             "format": "hwp",
@@ -859,6 +863,18 @@ class Hwp5Adapter:
                 "script": "", "size": 1000, "color": "#000000", "lineMode": "CHAR", "baseLine": 0,
                 "version": EQ.DEFAULT_VERSION, "font": EQ.DEFAULT_FONT}
             self.eq_base[key] = EQ.snapshot(item)
+        elif kind == "form":
+            rec = node.child(FO.TAG_FORM_OBJECT)
+            try:
+                form = FO.read(rec.rec.data)[1]
+            except (FO.FormError, struct.error, AttributeError, ValueError):
+                form = None
+            if form is None:  # not readable: shown as an unknown object
+                item["kind"] = "other"
+            else:
+                item.update(object_common(data))
+                item.update(FORMS.export(form))
+                self.form_base[key] = FORMS.snapshot(item)
         elif kind == "cold":
             item["cols"] = _column_def(data)
             self.cols_base[key] = copy.deepcopy(item["cols"])
@@ -1750,6 +1766,8 @@ class Hwp5Adapter:
                 self._changed = True
             if it.get("kind") == "equation" and it["c"] in self.eq_base and self._apply_equation(ctrl, it) and para:
                 self._reset_lines(para)
+            if it.get("kind") == "form" and it["c"] in self.form_base and self._apply_form(ctrl, it) and para:
+                self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
             if it.get("kind") == "table" and it["c"] in self.tprop_base:
@@ -1944,6 +1962,8 @@ class Hwp5Adapter:
             return self._build_shape(it, level)
         if it.get("kind") == "equation":
             return self._build_equation(it, level)
+        if it.get("kind") == "form":
+            return self._build_form(it, level)
         if it.get("kind") == "ole":
             return self._build_chart(it, level)
         if it.get("kind") in FURNITURE_KINDS:
@@ -2055,6 +2075,42 @@ class Hwp5Adapter:
         if (width, height) != struct.unpack_from("<II", ctrl.rec.data, 16):
             ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
         self.eq_base[it["c"]] = EQ.snapshot({**it, "eq": eq})
+        self._changed = True
+        return True
+
+    def _build_form(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new inline form object: the form CTRL_HEADER and FORM_OBJECT record as the writer makes them from HWPX."""
+        f, width, height = FORMS.new_form(it, len(self.form_base) + len(self.created) + 1)
+        el = FORMS.hwpx_element(f, width, height, 1000 + len(self.created))
+        records = SectionWriter(None, {}).form(el)
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("form"))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.form_base[key] = FORMS.snapshot({**it, **FORMS.export(f)})
+        return raw, ctrl
+
+    def _apply_form(self, ctrl: Node, it: dict) -> bool:
+        """A known form object: the FORM_OBJECT property string and the box, only when the editor changed them."""
+        if not isinstance(ctrl, Node) or ctrl.rec.tag != R.TAG_CTRL_HEADER or _ctrl_id(ctrl.rec.data) != "form":
+            raise EditError(f"{it['c']} is not a form object")
+        rec = ctrl.child(FO.TAG_FORM_OBJECT)
+        if rec is None or len(ctrl.rec.data) < 24:
+            raise EditError(f"{it['c']} has no form object record")
+        record, form = FO.read(rec.rec.data)
+        ch = FORMS.changes(self.form_base[it["c"]], it, form.kind)
+        if ch is None:
+            return False
+        fields, width, height = ch
+        FORMS.apply_fields(form, fields)
+        props = record.props
+        FO.props_from_form(form, props)
+        record.text = FO.serialize_props(props)
+        rec.rec.data = FO.build_record(record)
+        if (width, height) != struct.unpack_from("<II", ctrl.rec.data, 16):
+            ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", width, height) + ctrl.rec.data[24:]
+        self.form_base[it["c"]] = FORMS.snapshot(it)
         self._changed = True
         return True
 

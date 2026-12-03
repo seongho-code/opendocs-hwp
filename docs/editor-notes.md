@@ -933,3 +933,35 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   거절될 수 있다(파일은 안전). 고치려면 어댑터 상태의 스냅숏/되돌리기가 필요하다.
 - 필드(하이퍼링크·누름틀) 안에서 Enter를 치면 시작/끝이 두 문단으로 갈라져 서버가 거절한다(`splitParagraph`에 필드 보호가 없다).
 - BIN_DATA 참조는 어댑터(레코드 순번)와 변환기(저장소 id)의 의미가 두 값이 다르면 모호하다. HWPX 열기에 압축 폭탄 한도는 없다.
+
+## 양식 개체 (체크 상자, 라디오 단추, 명령 단추, 입력 상자, 콤보 상자, 목록 상자, 스크롤 막대)
+
+서버는 `app/forms.py`, 읽기·쓰기 형식은 `hwp5/formobj.py`(레코드 형식은 `docs/hwp5-notes.md`의 "양식 개체"), 화면은 `js/forms.js`.
+이전에는 HWP에서 `{kind: 'other', ctrlId: 'form'}`로 보이고 HWPX는 그리기 개체로 잘못 보였으며 HWP → HWPX 변환은 `control 'form' cannot be converted`로 실패했습니다.
+
+### 모델
+`{kind: 'form', form: 'check'|'radio'|'button'|'edit'|'combo'|'list'|'scroll', name, groupName, foreColor, backColor, borderType, drawFrame, enabled, charShape}`에
+개체 공통 필드(`inline`, `width`, `height`, `pos`, `outMargin`, `zOrder`)와 종류별 필드를 더합니다.
+- check/radio/button: `caption`, `value`(`UNCHECKED`/`CHECKED`/`INDETERMINATE`), `radioGroupName`, `backStyle`(`TRANSPARENT`/`OPAQUE`), `triState`.
+- edit: `text`, `multiLine`, `align`, `readOnly`. combo/list: `items: [{text, value}]`, `selected`(선택한 값). scroll: `value`, `min`, `max`, `scrollType`.
+- 새 개체는 새 컨트롤 규약(`tmp`, `cs`, `kind`, `inline: true`)을 따르고 빠진 필드는 기본값(`forms.NEW`: 크기·배경색·테두리 종류·이름)으로 채웁니다.
+- 저장: `forms.EDITABLE`의 필드와 크기만 바뀐 것을 씁니다(어댑터는 내보낸 값의 `snapshot`과 비교). 안 바뀌면 바이트가 같습니다. 잘못된 값(값 집합 밖의 `value`,
+  색, 255자 넘는 이름, 제어 문자, 크기 범위)은 400. HWPX는 속성·`hp:listItem`·`hp:text`·`hp:sz`만, HWP 5.0은 FORM_OBJECT의 속성 문자열에서 달라진 항목만 고쳐 다시 직렬화합니다
+  (한글이 쓴 나머지 항목과 순서는 그대로). 다른 이름으로 저장(HWPX → .hwp)과 HWP → HWPX 변환은 양쪽 모두 됩니다.
+
+### 화면
+- `layout.js`에서는 `OBJECT_KINDS`에 `form`을 더해 글자처럼 놓이는 개체로 취급하고, `render.js`가 `renderForm`을 부릅니다. 글자 모양은 개체 자신의 `charShape`.
+- 선택 상자는 □/✓ 뒤에 캡션, 라디오는 ○/◉, 명령 단추는 3D 틀(`borderType` 4, 볼록)과 가운데 캡션, 입력 상자·콤보·목록은 오목 틀(5)과 배경색, 콤보는 오른쪽 화살표 단추,
+  목록은 항목 줄과 선택 줄 강조, 스크롤 막대는 화살표·막대. 배경은 `backStyle`이 `TRANSPARENT`가 아니면 `backColor`로 채웁니다(입력류는 항상). 틀은 `drawFrame`이고 [관찰] `borderType` 0이면 없음.
+  `borderType`의 값 뜻(4 볼록, 5 오목, 1~3 평면)은 [추정]입니다.
+- 누르기: 선택 상자는 선택됨 ↔ 선택 안 됨(`triState`면 불확정 포함), 라디오는 선택하고 같은 `radioGroupName`(없으면 `groupName`)의 다른 라디오를 끔(되돌리기 한 단계), 입력 상자는 개체 위에 입력칸
+  (`#form-popup`)을 띄워 Enter(여러 줄은 Ctrl+Enter)나 포커스를 잃을 때 쓰고 Esc는 취소, 콤보 상자는 항목 목록을 아래에 띄워 고르기, 목록 상자는 줄 고르기, 스크롤 막대는 눌린 자리로 값 이동.
+  눌러도 개체가 선택되므로(Delete로 지움) 두 번 누르거나 Alt+Enter로 "양식 개체 속성"을 엽니다(이름, 그룹, 설명 글, 값, 라디오 그룹, 내용, 항목, 크기(mm), 색, 테두리·사용 가능).
+- 입력 → 양식 개체 하위 메뉴가 `insert.form.<종류>` 명령(`registry.define`, 리본 버튼은 없음(`noRibbon`): 입력 탭이 이미 좁은 창에서 가득 참)으로 캐럿 자리에 새 개체를 넣습니다.
+
+### 한계
+- 한글에서 양식 개체를 "편집 모드"와 "실행(채우기) 모드"로 나누는지 확인하지 못해 누르기는 항상 값을 바꿉니다. 명령 단추의 `command`(매크로)는 실행하지 않습니다.
+- 입력 상자의 글자 수 제한·숫자만·암호 문자, 콤보의 직접 입력은 저장만 하고 동작하지 않습니다. 입력 상자는 한 줄/여러 줄 글을 그대로 그리고 줄 바꿈·스크롤은 하지 않습니다.
+- 개체 속성 대화상자에서 글자 모양(`charShape`)·테두리 종류·위치·글 어울림은 고치지 않습니다. 새 개체는 글자처럼 취급(`treatAsChar`)으로만 만듭니다.
+- 한글 뷰어에서의 표시는 확인하지 않았습니다. 시험: `tests/test_editor_forms.py`(속성 문자열 왕복, 레코드, 두 형식의 읽기·저장·거부, 변환, 선택적으로 hwpxlib 시험 파일은
+  `OPENDOCS_HWP_FORM_SAMPLES`), `tests/test_editor_forms_e2e.py`(Chrome: 그리기, 눌러서 바꾸기, 라디오 그룹, 입력·콤보, 메뉴, 대화상자, 저장).
