@@ -15,6 +15,8 @@ from ..importers import docx as _docx, odt as _odt
 from ..office.safe import OfficeError
 
 IMPORT_EXTENSIONS = (".docx", ".odt")
+#: The keys of ``export.FORMATS`` this module writes (the registry also holds TXT/HTML/Markdown, see app/formats.py).
+OFFICE_FORMATS = ("docx", "odt")
 
 
 def sniff(data: bytes, suffix: str = "") -> str | None:
@@ -53,10 +55,10 @@ def convert_in(kind: str, data: bytes) -> tuple[bytes, list[str]]:
 
 def export_bytes(fmt: str, data: bytes) -> tuple[bytes, list[str]]:
     """(file bytes, warnings) for the bytes of an HWPX or HWP 5.0 document."""
-    spec = FORMATS.get(fmt)
+    spec = FORMATS.get(fmt) if fmt in OFFICE_FORMATS else None
     if spec is None:
         raise OfficeError(f"unknown export format {fmt!r}")
     return spec[4](data)
 
 
-__all__ = ["FORMATS", "IMPORT_EXTENSIONS", "OfficeError", "convert_in", "export_bytes", "format_for_path", "sniff"]
+__all__ = ["FORMATS", "IMPORT_EXTENSIONS", "OFFICE_FORMATS", "OfficeError", "convert_in", "export_bytes", "format_for_path", "sniff"]
