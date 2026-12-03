@@ -261,7 +261,9 @@ class Session:
         if not self.prefs["backup"] or not target.is_file():
             return
         try:
-            shutil.copy2(target, target.with_name(target.name + ".bak"))
+            copy_to = target.with_name(target.name + ".bak")
+            shutil.copyfile(target, copy_to)  # (not copy2: a folder with that name must be an error, not a target)
+            shutil.copystat(target, copy_to)
         except OSError as exc:
             raise ApiError(f"cannot write the backup copy of {target.name}: {exc.strerror or exc}") from None
 

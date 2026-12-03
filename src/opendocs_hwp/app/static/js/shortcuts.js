@@ -207,7 +207,6 @@ export function parseImport(text) {
   const b = data.bindings;
   if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: '단축키 목록이 없습니다.' };
   const out = {};
-  const used = new Map();
   const next = { ...Object.fromEntries(registry.all().map(c => [c.id, normalize(defaultOf(c)) || ''])) };
   for (const [id, key] of Object.entries(b)) {
     const c = registry.get(id);
@@ -225,10 +224,11 @@ export function parseImport(text) {
       next[id] = '';
     }
   }
-  for (const [id, key] of Object.entries(next)) {
-    if (!key || key.includes(',')) continue;
-    if (used.has(key)) return { error: `같은 키(${formatShortcut(key)})가 '${used.get(key)}'와 '${id}'에 모두 지정되어 있습니다.` };
-    used.set(key, id);
+  // a key that the file sets may not be used by another command afterwards (duplicates among the defaults are not its doing)
+  for (const [id, key] of Object.entries(out)) {
+    if (!key) continue;
+    const other = Object.entries(next).find(([o, k]) => o !== id && (k === key || k.split(', ')[0] === key));
+    if (other) return { error: `같은 키(${formatShortcut(key)})가 '${other[0]}'와 '${id}'에 모두 지정되어 있습니다.` };
   }
   return { bindings: out };
 }

@@ -33,7 +33,7 @@ export function defaults() {
     version: VERSION,
     edit: { face: '', size: 10, move: 'char', endList: true, overwrite: false, undoSteps: 500 },
     file: { autosave: true, interval: 20, backup: false, recent: 8, format: 'hwpx' },
-    view: { zoom: '100', ruler: false, unit: 'mm', selColor: '#2463eb', paraMarks: false, transparent: true, grid: false, snap: false,
+    view: { zoom: '100', ruler: false, unit: 'mm', selColor: '#2463eb', paraMarks: false, transparent: true, grid: false, snap: true,
       gridSize: 1417 },
     fonts: { first: [], subst: {} },
   };
@@ -149,10 +149,17 @@ export function installPrefs(Editor) {
     if (this.overwrite && text && !this.comp && !this.composing && M.collapsed(this.sel) && !this.previewing) {
       const f = this.strip(this.sel.focus);
       const p = M.paraAt(this.doc, f);
-      const next = p ? M.nextOffset(p, f.off) : null;
-      const gone = next !== null ? M.sliceItems(p.items, f.off, next) : [];
-      // only a plain character is typed over (not a line end, a tab, a field or an object)
-      if (gone.length && gone.every(it => 't' in it && !/[\n\t]/.test(it.t))) {
+      // as many characters as are typed (a pasted run too) are typed over
+      let next = f.off;
+      for (let k = [...text].length; p && k > 0; k--) {
+        const n = M.nextOffset(p, next);
+        if (n === null) break;
+        const gone = M.sliceItems(p.items, next, n);
+        // only a plain character is typed over (not a line end, a tab, a field or an object)
+        if (!gone.length || !gone.every(it => 't' in it && !/[\n\t]/.test(it.t))) break;
+        next = n;
+      }
+      if (next > f.off) {
         const np = M.replaceInPara(p, f.off, next);
         const pos = { ...f, off: M.canonical(np, f.off) };
         this.commit(M.withPara(this.doc, f.list, f.para, np), { anchor: pos, focus: pos }, { merge: 'type' });

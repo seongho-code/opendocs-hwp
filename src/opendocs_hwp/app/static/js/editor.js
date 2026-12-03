@@ -65,7 +65,7 @@ export class Editor {
     this.onDialog = onDialog || (() => {});
     this.cellSel = null; // a block of table cells: {ctrl, a: {row, col}, f: {row, col}}
     this.zoom = 1;
-    this.viewOpts = { paraMarks: false, transparent: true, grid: false, snap: false, gridSize: 1417 }; // 보기 options, drawn on screen only
+    this.viewOpts = { paraMarks: false, transparent: true, grid: false, snap: true, gridSize: 1417 }; // 보기 options, drawn on screen only
     this.viewKey = 'v';
     this.pagesEl = document.createElement('div');
     this.pagesEl.className = 'pages';
