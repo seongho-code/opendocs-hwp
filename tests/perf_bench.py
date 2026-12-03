@@ -35,7 +35,8 @@ ALL = ("open", "layout", "typing", "enter", "paste", "scroll", "find", "bold", "
 
 def stats(xs: list[float]) -> dict:
     xs = sorted(xs)
-    return {"n": len(xs), "median": round(xs[len(xs) // 2], 1), "max": round(xs[-1], 1)}
+    return {"n": len(xs), "median": round(xs[len(xs) // 2], 1), "p90": round(xs[min(int(len(xs) * 0.9), len(xs) - 1)], 1),
+            "max": round(xs[-1], 1)}
 
 
 def parts(data: bytes) -> dict[str, int]:
@@ -320,6 +321,32 @@ class Bench:
         return self.out
 
 
+def _get(d, path):
+    for p in path.split("."):
+        if not isinstance(d, dict) or p not in d:
+            return None
+        d = d[p]
+    return d
+
+
+COLUMNS = [("open_total", "open"), ("server_export", "export"), ("page_ready", "ready"), ("pages", "pages"),
+           ("layout_all_pages", "layout"), ("typing_cell.sync.median", "cell"), ("paste500", "paste"), ("scroll.scroll_step.p90", "scr90"),
+           ("find.find_paint", "find"), ("bold.bold_paint", "bold"), ("bold.undo_paint", "undo"),
+           ("autosave.autosave_stringify", "auto"), ("save_unchanged.server", "sv_un"), ("save_unchanged.total", "sv_tot"),
+           ("save_edit.server", "sv_ed"), ("save_edit.total", "sv_tot2"), ("memory.js_heap_mb", "heapMB")]
+
+
+def summary(result: dict) -> str:
+    """One line per document: the main numbers (ms); typing = sync median at the first / middle / last page."""
+    lines = ["%-16s" % "document" + "".join("%8s" % c[1] for c in COLUMNS) + "  typing(sync) first/mid/last  failed"]
+    for key, v in result.items():
+        typ = [v[x] for x in v if x.startswith("typing_p") and v[x]]
+        t = "/".join(str(x["sync"]["median"]) for x in typ)
+        lines.append("%-16s" % key + "".join("%8s" % _get(v, c[0]) for c in COLUMNS) + "  " + t + "  "
+                     + str(list((v.get("failed") or {}).keys()) or v.get("error") or ""))
+    return "\n".join(lines)
+
+
 def make_doc(workdir: Path, what, fmt: str) -> Path:
     """`what`: a page count (the mixed document) or the name of a heavy case."""
     path = workdir / f"doc{what}.{fmt}"
@@ -371,7 +398,9 @@ def main() -> None:
                     Path(opts["out"]).write_text(json.dumps(result, ensure_ascii=False, indent=1))
     finally:
         chrome.close()
-    print(json.dumps(result if len(result) > 1 else next(iter(result.values())), ensure_ascii=False, indent=1))
+    if "json" in opts or "out" not in opts and len(result) == 1:
+        print(json.dumps(next(iter(result.values())) if len(result) == 1 else result, ensure_ascii=False, indent=1))
+    print(summary(result), file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ class Issue:
 class _Report:
     def __init__(self) -> None:
         self.issues: list[Issue] = []
+        self.parsed: dict[str, ET.Element | None] = {}
 
     def error(self, part: str, message: str) -> None:
         self.issues.append(Issue(part, message, "error"))
@@ -63,20 +64,30 @@ def _open_zip(source: Source) -> zipfile.ZipFile:
 
 
 def _parse(zf: zipfile.ZipFile, name: str, report: _Report) -> ET.Element | None:
+    parsed = report.parsed  # a part is read once, however many checks look at it (a section is checked twice)
+    if name in parsed:
+        return parsed[name]
+    parsed[name] = None
     try:
         data = zf.read(name)
     except KeyError:
         report.error(name, "missing")
         return None
     try:
-        return ET.fromstring(data)
+        parsed[name] = ET.fromstring(data)
     except ET.ParseError as exc:
         report.error(name, f"not well-formed XML: {exc}")
-        return None
+    return parsed[name]
+
+
+_LOCAL: dict[str, str] = {}
 
 
 def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
+    hit = _LOCAL.get(tag)
+    if hit is None:
+        hit = _LOCAL[tag] = tag.rsplit("}", 1)[-1]
+    return hit
 
 
 def _int(value: str | None) -> int | None:

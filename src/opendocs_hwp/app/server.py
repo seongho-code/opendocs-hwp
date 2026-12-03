@@ -104,7 +104,7 @@ from .pictures import MAX_IMAGE_BYTES
 STATIC = Path(__file__).with_name("static")
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MAX_BODY = 512 * 1024 * 1024
-REBASELINE_LATER = 400_000  # bytes: a saved file this big gets its new baseline read after the response
+REBASELINE_LATER = 64_000  # bytes: a saved file this big gets its new baseline read after the response
 
 
 class ApiError(Exception):

@@ -8,10 +8,17 @@
 // confirmed: spacing before/after a paragraph stays outside of the box.
 
 // A border fill that draws something (lines on a side or a background).
+const visibleCache = new WeakMap(); // (called for every line of every page that is flattened)
+
 export function visibleBorderFill(bf) {
   if (!bf) return false;
-  if (bf.fill || bf.gradient || bf.image) return true;
-  return ['left', 'right', 'top', 'bottom'].some(k => bf.sides?.[k] && bf.sides[k].type !== 'NONE');
+  let v = visibleCache.get(bf);
+  if (v === undefined) {
+    v = !!(bf.fill || bf.gradient || bf.image) ||
+      ['left', 'right', 'top', 'bottom'].some(k => bf.sides?.[k] && bf.sides[k].type !== 'NONE');
+    visibleCache.set(bf, v);
+  }
+  return v;
 }
 
 const same = (a, b) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));

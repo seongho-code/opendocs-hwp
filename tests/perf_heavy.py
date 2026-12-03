@@ -23,6 +23,7 @@ CASES = {
     "fields": "bookmarks, hyperlinks, click-here fields",
     "longpara": "one 50,000-character paragraph",
     "tracked": "tracked changes and memos",
+    "sections20": "20 sections of 25 pages (a save after one edit touches one section)",
 }
 
 _POS = {"vertRelTo": "PARA", "vertAlign": "TOP", "horzRelTo": "COLUMN", "horzAlign": "LEFT", "vertOffset": 0,
@@ -109,6 +110,12 @@ def build_case(name: str, fmt: str = "hwpx", scale: float = 1.0) -> bytes:
         for k in range(n(500)):
             p = doc.add_paragraph(sentence(k, 20))
             p.add_footnote(f"각주 {k} " + sentence(k, 6))
+    elif name == "sections20":
+        for sec in range(n(20)):
+            if sec:
+                doc.add_section()
+            for k in range(n(180)):
+                doc.add_paragraph(sentence(sec * 1000 + k, 16))
     elif name == "longpara":
         text = " ".join(sentence(k, 8) for k in range(1200))[:50000]
         doc.add_paragraph("앞 문단")

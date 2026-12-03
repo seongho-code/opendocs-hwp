@@ -141,7 +141,7 @@ def _parent_of(node: "Node", target: "Node") -> "Node | None":
     return None
 
 
-_NOT_PLAIN = re.compile("[\x00-\x1f\ud800-\udfff]")
+_NOT_PLAIN = re.compile("[\x00-\x1f\ud800-\udfff\U00010000-\U0010ffff]")  # (a pair is two WCHARs: positions differ)
 
 
 def _parent_map(root: "Node") -> "dict[int, Node]":

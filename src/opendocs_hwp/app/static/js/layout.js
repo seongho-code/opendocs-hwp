@@ -1027,7 +1027,19 @@ export function layoutTable(it, env) {
       else break;
     }
   }
-  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows };
+  // cells in row order (the usual file): where the cells of each row start, so that a page slice of a table that is
+  // hundreds of rows long looks at its own rows and not at every cell (emitTable)
+  let rowFirst = null;
+  let maxSpan = 1;
+  if (placed.every((pc, i) => pc.cell.row >= 0 && pc.cell.row < rows && (i === 0 || pc.cell.row >= placed[i - 1].cell.row))) {
+    rowFirst = new Array(rows + 1).fill(placed.length);
+    for (let i = placed.length - 1; i >= 0; i--) {
+      rowFirst[placed[i].cell.row] = i;
+      maxSpan = Math.max(maxSpan, placed[i].cell.rowSpan || 1);
+    }
+    for (let r = rows - 1; r >= 0; r--) if (rowFirst[r] > rowFirst[r + 1]) rowFirst[r] = rowFirst[r + 1];
+  }
+  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows, rowFirst, maxSpan };
   tableCache.set(it, { T, env: env.shapesKey, labels: env.labelsKey });
   return T;
 }
@@ -2232,7 +2244,11 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page) {
   for (const [a, b, dy0] of pieces) {
     const top = T.yb[a];
     const clipBottom = T.yb[b];
-    for (const pc of T.cells) {
+    // (the cells that can touch rows a..b-1: starting at most maxSpan-1 rows above a, before row b)
+    const from = T.rowFirst ? T.rowFirst[Math.max(a - T.maxSpan + 1, 0)] : 0;
+    const to = T.rowFirst ? T.rowFirst[Math.min(b, T.rows)] : T.cells.length;
+    for (let ci = from; ci < to; ci++) {
+      const pc = T.cells[ci];
       const c = pc.cell;
       const cr1 = c.row + c.rowSpan;
       if (cr1 <= a || c.row >= b) continue;
