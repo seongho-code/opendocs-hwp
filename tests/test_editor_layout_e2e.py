@@ -150,7 +150,7 @@ def test_two_columns(server, chrome, tmp_path, fmt):
     assert info["firstCol2"] == info["col1"]
     assert len(info["seps"]) == 1 and info["seps"][0]["xs"] == [8504 + 20260 + 1000]
     assert info["seps"][0]["y1"] > info["seps"][0]["y0"]
-    assert chrome.js("document.querySelector('.page svg.content').innerHTML.includes('<line')") is True
+    chrome.wait("!!document.querySelector('.page svg.content')?.innerHTML.includes('<line')")  # drawn on the next frame
 
     last1, first2 = info["col1"] - 1, info["col1"]
     # arrow down at the end of the first column continues at the top of the second

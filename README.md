@@ -94,14 +94,25 @@ python3 -m venv .venv
   저장하지 않은 새 문서로 엽니다
 - 하이퍼링크 안에서 Enter를 치면 링크를 두 문단으로 나눠 이어 갑니다(누름틀은 여러 문단 누름틀이 됨). 저장이 거절되면
   편집기가 들고 있는 문서 상태도 저장 전으로 돌아가서 그대로 고쳐 다시 저장할 수 있습니다
+- 필드: 상호 참조(책갈피·캡션 번호·각주·개요 제목의 쪽/번호/내용/위·아래, ⌘/Ctrl+클릭으로 이동), 필드 입력(날짜·문서 날짜·파일 이름/경로·
+  문서 요약·사용자 정보, F9로 새로 고침), 표 계산식(`=SUM(ABOVE)`, `=B2*C2` 등, 참조한 칸이 바뀌면 다시 계산), 찾아보기 표시와 찾아보기 만들기
+- 메일 머지(도구 > 메일 머지): `{{이름}}` 필드를 달고, CSV/TSV(UTF-8·CP949)나 다른 문서의 표를 자료로 골라, 미리 보기로 넘겨 보고,
+  한 문서(레코드마다 쪽·구역 나누기)나 레코드마다 파일 하나로 만듭니다. 교정 부호는 읽어서 표시하고 그대로 보존합니다
+- 문서 끼워 넣기(입력 > 문서 끼워 넣기): 다른 HWPX·HWP·HWP 3.0 문서를 캐럿 자리에 넣습니다(글자·문단 모양·스타일·쪽 모양 유지 선택,
+  넣지 못한 것은 목록으로 알림). 배포용 문서로 저장(보안 > 배포용 문서로 저장): 암호, 인쇄·복사 제한을 골라 새 .hwp로 저장
+- 편집 도구: 모양 복사(Alt+C), 문단 첫 글자 장식, 글자 바꾸기(대·소문자, 전각·반각), 골라 붙이기(Ctrl+Alt+V, 웹 페이지 서식·표 붙이기),
+  조판 부호 지우기, 빠른 교정(입력할 때 (c)→© 같은 자동 고침)
+- 없는 글꼴: HY·휴먼·한양 같은 글꼴이 없으면 굵기와 폭이 비슷한 글꼴로 대신 그리고, 한글이 저장한 줄이 대신 그린 글꼴로 넘치면 글자 폭만
+  줄여 맞춥니다. `tests/preview_compare.py`로 파일 속 미리 보기 그림과 화면을 숫자로 비교할 수 있습니다
 
 macOS에서는 Ctrl 대신 ⌘를 누릅니다.
 
 저장할 때는 고친 문단만 다시 쓰고 나머지는 원본 바이트 그대로 둡니다. 결과를 검증해 오류가 있으면 저장하지 않고,
 임시 파일에 쓴 뒤 바꿔치기하므로 저장 도중 문제가 생겨도 원본이 깨지지 않습니다.
 
-아직 안 되는 것: 원고지, 메일 머지, 암호·DRM 문서, 양식 개체의 매크로 실행. 메모는 한글이 쓴 메모 파일이 없어 저장 모양이 [추정]이고,
-한글 뷰어에서 메모·바탕쪽·양식 개체가 어떻게 보이는지는 아직 확인하지 않았습니다.
+아직 안 되는 것: 원고지, 암호·DRM 문서, 한글↔한자 바꾸기(사전 필요), 맞춤법 검사, 양식 개체의 매크로 실행, 배포용 문서 풀기.
+메모·메일 머지 필드·상호 참조·계산식의 저장 모양과 문단 첫 글자 장식(HWP 5.0은 글상자로 만듦)은 한글이 쓴 표본이 없어 [추정]이고,
+한글 뷰어에서 메모·바탕쪽·양식 개체·필드가 어떻게 보이는지는 아직 확인하지 않았습니다.
 수식의 글자 간격, 배분·평행 다단과 과부·고아 줄 규칙은 한글과 조금 다를 수 있습니다.
 고친 문단과 프로그램이 만든 문서의 줄·쪽 나눔은 이 컴퓨터에 있는 글꼴로 계산하므로 한글과 조금 다를 수 있습니다
 (파일에는 영향 없음: 한글이 열 때 다시 배치합니다). 없는 글꼴은 비슷한 글꼴로 대신 보여 줍니다.
@@ -319,6 +330,9 @@ doc.save("결과.hwp")
   컨트롤 마스크를 함께 고치고, 수정한 문단의 줄 배치 정보는 한 줄로 초기화해 한글이 다시 배치하게 합니다.
 - 암호·DRM 문서는 열지 않습니다(`HwpError`). 배포용 문서는 열어서 읽을 수 있고(`HwpFile.distribution`에 제한 정보),
   복사·인쇄 제한이 있는 문서는 저장·변환을 거절합니다. 자세한 정책은 [docs/hwp5-notes.md](docs/hwp5-notes.md)의 "배포용 문서".
+- 배포용 문서로 저장: `HwpFile.save_distribution("배포.hwp", password=..., no_print=True, no_copy=True)` 또는
+  `opendocs-hwp convert 문서.hwp 배포.hwp --distribution [--password 암호] [--no-print] [--no-copy]`.
+  암호를 담는 방식과 인쇄 제한 비트는 [추정]입니다.
 
 명령줄의 `text`, `fill`, `validate`는 `.hwp`도 받습니다(형식은 파일 내용으로 판별).
 
@@ -386,6 +400,11 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 양식 개체(체크 상자 등 7종) 읽기·그리기·고치기·변환 | 한글이 저장한 신청서 양식에서 체크 상자 위치·상태가 미리 보기 그림과 같음, 한글 뷰어 확인 전 |
 | 배포용 문서 읽기(제한 문서는 읽기 전용), HWP 3.0 → HWPX/HWP 변환 | 한글이 저장한 배포용 문서 1개, 3.0은 스펙대로 만든 시험 파일 |
 | 무작위 견고성 시험(망가진 모델·파일, 무작위 편집) | 500 응답·멈춤·저장 후 다시 열기 실패 없음, 거절된 저장 뒤 상태 복원 |
+| 브라우저 편집기: 상호 참조, 필드 입력, 표 계산식, 찾아보기 | Chrome에서 확인, 한글 뷰어 확인 전(명령 문자열은 대부분 [추정]) |
+| 브라우저 편집기: 메일 머지(필드, 자료, 미리 보기, 문서·파일로 만들기), 교정 부호 보존 | Chrome에서 확인, 한글 뷰어 확인 전(필드 저장 모양 [추정]) |
+| 브라우저 편집기: 문서 끼워 넣기, 배포용 문서로 저장 | 표본마다 다른 표본에 끼워 넣어 검증·다시 열기, 한글 뷰어 확인 전 |
+| 브라우저 편집기: 모양 복사, 문단 첫 글자 장식, 글자 바꾸기, 골라 붙이기, 조판 부호 지우기, 빠른 교정 | Chrome에서 확인, 한글 뷰어 확인 전 |
+| 없는 글꼴 대체, 저장된 줄 맞춤, 셀 세로 정렬 | 파일 속 미리 보기 그림과 비교(표본 30개, 한글이 저장한 신청서 양식 2개) |
 
 확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
 
@@ -415,6 +434,9 @@ src/opendocs_hwp/
     writer.py           새 문서 쓰기 (HWPX 파트 → DocInfo·BodyText 레코드)
     to_hwpx*.py         HWP 5.0 → HWPX 변환 (DocInfo → header.xml, 레코드 → 구역 XML)
     validate.py         구조 검증기
+    distribution.py, aes.py
+                        배포용 문서 읽기·쓰기 (순수 Python AES-128)
+    formobj.py          양식 개체 레코드
   app/                  브라우저 편집기 (opendocs-hwp edit)
     server.py           127.0.0.1 전용 서버: 토큰·Host 검사, 열기·저장 API, 폴더 목록
     common.py           두 형식이 함께 쓰는 JSON 문서 모델
@@ -425,6 +447,8 @@ src/opendocs_hwp/
                         스타일·테두리, 하이퍼링크·책갈피·누름틀)
     memo.py, textobj.py, masterpage.py, notes.py, numbering.py, forms.py
                         메모, 덧말·글자 겹치기, 바탕쪽, 각주/미주 모양, 번호 모양, 양식 개체
+    merge.py, insertfile.py, insertcheck.py
+                        메일 머지, 문서 끼워 넣기(다른 문서를 넣을 모양으로 바꾸고 검증)
     static/             편집기 화면 (표준 JS 모듈, 빌드 도구 없음)
       js/model.js       문서 모델 편집 (위치, 삽입, 삭제, 직렬화)
       js/layout.js      조판: 줄 나눔, 쪽 나눔, 표·개체·주석 배치, 위치 계산
@@ -438,6 +462,9 @@ src/opendocs_hwp/
                         명령 목록(이름·단축키·상태·동작)과 그 배치(메뉴·리본·서식 줄)
       js/memo.js, textobj*.js, boilerplate.js, masterpage.js, noteshape.js, numdlg.js, forms.js
                         메모·덧말·글자 겹치기·상용구, 바탕쪽, 각주/미주 모양, 번호 모양 대화상자, 양식 개체
+      js/xref.js, docfields.js, formula.js, tableformula.js, indexing.js, merge.js, insertfile.js, distribution.js,
+      js/editconv.js, dropcap.js, textconv.js, htmlpaste.js, autocorrect.js
+                        상호 참조·필드·계산식·찾아보기, 메일 머지, 문서 끼워 넣기, 배포용 저장, 편집 도구
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 ```
 
@@ -469,6 +496,8 @@ src/opendocs_hwp/
 `tests/test_editor_memo*.py`·`test_editor_master*.py`·`test_editor_numbering*.py`·`test_editor_forms*.py`는 메모·덧말·글자 겹치기,
 바탕쪽·주석 모양, 번호 모양 대화상자, 양식 개체를, `tests/test_distribution.py`·`test_hwp3.py`는 배포용 문서와 HWP 3.0을,
 `tests/test_fuzz_*.py`는 무작위 견고성 시험(망가진 모델·파일, 무작위 편집; 더 많이 돌리는 법은 `tests/fuzz_lib.py`)을,
+`tests/test_editor_docfields*.py`·`test_editor_merge*.py`·`test_editor_insertfile*.py`·`test_distribution_write.py`·
+`test_editor_dropcap.py`·`test_editor_convenience_e2e.py`는 필드·메일 머지·문서 끼워 넣기·배포용 저장·편집 도구를,
 `tests/test_editor_ui_e2e.py`는 메뉴·리본(모든 명령이 배치되어 있는지)을, `tests/test_editor_perf.py`는 증분 조판이
 처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,

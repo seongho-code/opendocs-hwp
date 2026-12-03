@@ -136,8 +136,8 @@ def test_menu_dialog_and_other_kinds(server, chrome, tmp_path):
     assert [f["form"] for f in forms(page)] == ["check"]
     chrome.js("editor.horizontal(1, false); editor.insertForm('list', {items: [{text: 'a', value: 'a'}, {text: 'b', value: 'b'}], selected: 'b'}); "
               "editor.horizontal(1, false); editor.insertForm('scroll', {value: 40}); 1")
-    assert chrome.js("document.querySelectorAll('g.form-object[data-form=list] rect').length") >= 2
-    assert chrome.js("document.querySelectorAll('g.form-object[data-form=scroll] path').length") >= 4
+    chrome.wait("document.querySelectorAll('g.form-object[data-form=list] rect').length >= 2")  # drawn on the next frame
+    chrome.wait("document.querySelectorAll('g.form-object[data-form=scroll] path').length >= 4")  # drawn on the next frame
     # the properties dialog (Alt+Enter on the selected object) edits caption, name and size
     chrome.js("editor.selectPicture(editor.doc.sections[0].paragraphs.flatMap(p => p.items).find(i => i.form === 'check').c); 1")
     chrome.key("Enter", alt=True)
