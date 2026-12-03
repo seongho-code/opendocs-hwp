@@ -20,6 +20,7 @@ from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer
 from perf_bench import Bench
 from perf_docs import build, sentence
+from perf_heavy import CASES, build_case
 from test_editor_e2e import Page
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
@@ -104,6 +105,55 @@ def test_incremental_layout_on_samples(server, chrome):
         except Exception:  # not a document the editor opens
             continue
         random_edits(chrome, seeds=(5,), steps=25)
+
+
+@pytest.mark.parametrize("case", [c for c in CASES if c != "mixed1000"])
+def test_incremental_layout_on_heavy_documents(server, chrome, tmp_path, case):
+    """The heavy benchmark documents (tests/perf_heavy.py, a small copy of each): incremental = from scratch."""
+    path = tmp_path / f"{case}.hwpx"
+    path.write_bytes(build_case(case, "hwpx", 0.1))
+    Page(chrome, server, path)
+    n = random_edits(chrome, seeds=(1,), steps=30)
+    assert n > 5, n
+
+
+def test_incremental_layout_on_a_heavy_hwp(server, chrome, tmp_path):
+    path = tmp_path / "heavy.hwp"
+    path.write_bytes(build_case("tables300", "hwp", 0.05))
+    Page(chrome, server, path)
+    random_edits(chrome, seeds=(2,), steps=30)
+
+
+def test_table_page_slices_look_at_their_own_rows(server, chrome, tmp_path):
+    """A table of 100 rows over many pages: drawing a page reads the cells of the rows on it, not all 2000 cells
+    (that made a keystroke in a big table cost pages x cells)."""
+    path = tmp_path / "bigtable.hwpx"
+    path.write_bytes(build_case("bigtable", "hwpx", 0.5))
+    Page(chrome, server, path)
+    r = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      let reads = 0, cellEntries = 0, expected = 0, slices = 0;
+      for (const page of editor.layout.pages) {
+        for (const e of page.items) {
+          if (e.k !== 'table') continue;
+          slices += 1;
+          const T = e.T;
+          const real = T.cells;
+          // what a slice must show: the cells that overlap the rows r0..r1 (and the repeated header rows)
+          const rows = [[e.r0, e.r1]];
+          if (e.repeat) rows.unshift([0, e.repeat]);
+          for (const [a, b] of rows) expected += real.filter(pc => pc.cell.row + pc.cell.rowSpan > a && pc.cell.row < b).length;
+          T.cells = new Proxy(real, { get(t, k) { if (typeof k === 'string' && /^\\d+$/.test(k)) reads += 1; return t[k]; } });
+          delete page.idx; delete page.flat;
+          cellEntries += L.flatten(page, editor.layout.env).filter(x => x.k === 'cell' && x.ctrl === T.item.c).length;
+          T.cells = real;
+        }
+      }
+      return { reads, cellEntries, expected, slices, cells: editor.layout.pages.flatMap(p => p.items).find(e => e.k === 'table').T.cells.length };
+    })()""")
+    assert r["slices"] >= 5, r
+    assert r["cellEntries"] == r["expected"], r
+    assert r["reads"] <= 2 * r["expected"] + 200, r  # was slices x cells
 
 
 def test_unchanged_pages_are_kept(server, chrome, tmp_path):
