@@ -502,16 +502,6 @@ def parse_fill(d: bytes, pos: int) -> tuple[dict, int]:
     return out, pos
 
 
-def _caption_bit(ctrl, on: bool) -> None:
-    """[관찰] bit 29 of the CTRL_HEADER attribute of a table, picture or shape is set exactly when it has a caption (every
-    captioned object in 한글's samples; none without). Meaning not in the spec."""
-    d = bytearray(ctrl.rec.data)
-    if len(d) >= 8:
-        (attr,) = struct.unpack_from("<I", d, 4)
-        struct.pack_into("<I", d, 4, attr | 1 << 29 if on else attr & ~(1 << 29))
-        ctrl.rec.data = bytes(d)
-
-
 def object_common(data: bytes) -> dict:
     attr, vert, horz, width, height, z, ml, mr, mt, mb = struct.unpack_from("<IiiIIi4H", data, 4)
     return {
@@ -1965,6 +1955,16 @@ class Hwp5Adapter:
                     self._changed = True
                     owners.pop(id(owner), None)  # its children moved: look again
 
+    @staticmethod
+    def _caption_bit(ctrl: Node, on: bool) -> None:
+        """Bit 29 of the object's common attribute is set exactly when it has a caption [관찰: hwplib samples]."""
+        d = ctrl.rec.data
+        if len(d) < 8:
+            return
+        (attr,) = struct.unpack_from("<I", d, 4)
+        attr = attr | (1 << 29) if on else attr & ~(1 << 29)
+        ctrl.rec.data = d[:4] + struct.pack("<I", attr) + d[8:]
+
     def _apply_caption(self, ctrl: Node, it: dict) -> bool:
         """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
         now = OBJ.check_caption(it)
@@ -1978,7 +1978,7 @@ class Hwp5Adapter:
             lh, ps = old
             at = ctrl.children.index(lh)
             del ctrl.children[at: at + 1 + len(ps)]
-            _caption_bit(ctrl, False)
+            self._caption_bit(ctrl, False)
             self.cap_base[it["c"]] = None
             self._changed = True
             return True
@@ -1994,11 +1994,11 @@ class Hwp5Adapter:
             paras = self._apply_list(lst["paragraphs"], lh.rec.level, lh)
             lh.rec.data = struct.pack("<H", len(paras)) + lh.rec.data[2:]
             ctrl.children[own:own] = [lh] + paras
-            _caption_bit(ctrl, True)
             lst["key"] = self.reg.key(lh)
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]
             lst["_built"] = True
+            self._caption_bit(ctrl, True)
             self.cap_base[it["c"]] = sig
             self._changed = True
             return True

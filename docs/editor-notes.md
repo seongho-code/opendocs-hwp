@@ -2494,3 +2494,7 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 
 시험: `tests/test_distribution_write.py`(압축하지 않은 원본과 시료의 배포용 문서가 압축으로 쓰이고 되읽힘), `tests/test_editor_objects.py`(HWPX 직선 상자 ≥ 1, 끝점 유지, HWP→HWPX에서 0인 선), `tests/test_editor_manuscript_e2e.py`(원고지 HWPX의 선 32개 상자 ≥ 1),
 `tests/test_editor_equations_e2e.py`(글꼴 선택 상자, 아는 글꼴 둘과 문서의 글꼴 유지), `tests/test_equation_layout_node.py`(`big`은 명령이 아님).
+
+- **캡션 표시 비트 (개체 공통 속성 비트 29)** [관찰: 한글 뷰어, 그림·도형·표 × 4 방향]: hwplib 샘플의 개체(그림/도형/표) 중 캡션이 있는 3개(`basic_글상자.hwp`의 글상자, `basic_표.hwp`의 표 등)는 CTRL_HEADER 속성의 비트 29가 모두 서 있고,
+  캡션이 없는 54개는 모두 꺼져 있습니다(스펙 표 70은 비트 26~28까지만 설명). 뷰어에서 캡션이 있는 변형 12개가 모두 거부되고(문단 마스크 비트 11, 줄 너비 0은 원인이 아님) 캡션을 뗀 대조군은 열렸습니다. 그래서 캡션이 있을 때 비트 29를 세우고 없앨 때 끕니다
+  (`hwp5/writer.py` `object_common`, 편집기 `_caption_bit`). 비트 29만 세운 변형 15개가 모두 열리고 캡션이 맞는 쪽에 보였습니다.
