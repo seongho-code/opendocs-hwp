@@ -41,6 +41,23 @@ const SERIF_FALLBACK = ['AppleMyungjo', 'Nanum Myeongjo', 'NanumMyeongjo', 'Noto
 const SANS_FALLBACK = ['Apple SD Gothic Neo', 'NanumBarunGothic', 'Noto Sans KR', 'Noto Sans CJK KR',
   'Malgun Gothic', 'sans-serif'];
 
+// Private-use characters U+F020–U+F0FF are symbol-font codes (Wingdings, Symbol) that documents carry from Word or
+// old fonts. 한글 draws them as the symbol; without those fonts the browser draws a box, so the common ones are shown
+// as their Unicode equivalent (display only: the text keeps the original code). [관찰] U+F0FE drawn as ☑ by 한글.
+// [추정] the rest of the table is the usual Wingdings reading, plus F0B7 = the Symbol font's bullet.
+const SYMBOL_CODES = {
+  0x6c: 0x25cf, 0x6e: 0x25a0, 0x6f: 0x25a1, 0x70: 0x25fb, 0x71: 0x2751, 0x72: 0x2752, 0x75: 0x25c6, 0x76: 0x2756,
+  0x77: 0x2b25, 0x78: 0x2327, 0xa1: 0x25cb, 0xa7: 0x25aa, 0xa8: 0x25fb, 0xb7: 0x2022, 0xd8: 0x27a2, 0xe8: 0x2794,
+  0xf0: 0x21e8, 0xfb: 0x2717, 0xfc: 0x2713, 0xfd: 0x2612, 0xfe: 0x2611,
+};
+export function shownChar(ch) {
+  const code = ch.charCodeAt(0);
+  if (code < 0xf020 || code > 0xf0ff || ch.length !== 1) return ch;
+  const to = SYMBOL_CODES[code - 0xf000];
+  return to ? String.fromCharCode(to) : ch;
+}
+export const shownText = text => (/[\uf020-\uf0ff]/.test(text) ? [...text].map(shownChar).join('') : text);
+
 const stackCache = new Map();
 
 // A face that is installed but draws every character as the same box is left out of the stack, so the fallback

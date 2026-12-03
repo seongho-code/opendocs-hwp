@@ -1,7 +1,7 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, boldWorks } from './fonts.js';
+import { fontStack, boldWorks, shownChar, shownText } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { visibleBorderFill } from './parabox.js';
@@ -154,7 +154,7 @@ function renderLine(e, env, page, ctx) {
       const size = line.prefix.tw;
       s += `<image href="${esc(ctx.binUrl(line.prefix.image))}" x="${r1(px)}" y="${r1(baseline - size * 0.85)}" width="${r1(size)}" height="${r1(size)}" preserveAspectRatio="xMidYMid meet" class="bullet-img"/>`;
     } else {
-      s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(line.prefix.text)}</text>`;
+      s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(shownText(line.prefix.text))}</text>`;
     }
   }
   const boxes = line.boxes;
@@ -184,7 +184,7 @@ function renderLine(e, env, page, ctx) {
     let text = '';
     while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
       xs.push(ox + boxes[m].x);
-      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : boxes[m].ch;
+      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch);
       if (boxes[m].ch === '­') xs.pop();
       m += 1;
     }

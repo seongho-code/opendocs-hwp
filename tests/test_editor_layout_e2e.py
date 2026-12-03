@@ -261,3 +261,16 @@ def test_inline_table_and_indented_stored_lines(server, chrome, tmp_path):
     assert stored is True
     assert abs(first_x - 2000) < 1
     assert starts == [0, 20, 41]
+
+
+def test_symbol_font_codes_are_shown_as_symbols(server, chrome, tmp_path):
+    # U+F0FE (Wingdings ☑) as 한글 shows it; other private-use codes and ordinary text are left alone
+    path = tmp_path / "plain.hwpx"
+    path.write_bytes(HwpxDocument().to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      return [F.shownChar('\\uf0fe'), F.shownChar('\\uf06e'), F.shownChar('\\uf0b7'), F.shownChar('\\uf001'),
+              F.shownChar('가'), F.shownText('선택\\uf0fe 확인')];
+    })()""")
+    assert got == ["☑", "■", "•", "", "가", "선택☑ 확인"]

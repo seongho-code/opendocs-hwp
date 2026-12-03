@@ -4,7 +4,7 @@
 // layoutDocument(doc, env) returns pages; flatten(page) turns a page into an
 // absolute display list used both for drawing and for hit testing.
 
-import { width100, langOf, isCJK } from './fonts.js';
+import { width100, langOf, isCJK, shownChar } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './trackmodel.js';
@@ -267,7 +267,7 @@ function charWidth(ch, shape, lang) {
   const spacing = (shape.spacing?.[lang] ?? 0) / 100;
   if (ch === '­') return 0;
   if (ch === ' ') return size / 2;
-  const glyph = ch === ' ' ? ' ' : ch;
+  const glyph = ch === ' ' ? ' ' : shownChar(ch);
   return width100(faceOf(shape, lang), shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
 }
 
