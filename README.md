@@ -118,6 +118,12 @@ python3 -m venv .venv
   파일 > 미리 보기(Ctrl+Alt+P), 쪽 > 워터마크의 글자 워터마크
 - 도구 > 환경 설정(새 문서 글꼴, 자동 저장, 백업 사본, 최근 문서 수, 길이 단위, 글꼴 대체), 단축키 바꾸기(충돌 확인, 내보내기·가져오기),
   보기 > 문단 부호·투명 선·격자(격자에 맞춤)
+- 찾기·바꾸기: 대소문자·온전한 낱말·띄어쓰기 무시·초성(ㄱㄴ)·여러 낱말·와일드카드·정규식(`$1`), 서식으로 찾기·서식 바꾸기, 조판 부호 찾기(표·그림·각주·필드 등 24가지),
+  모두 찾기 목록. 도구 > 문단 정렬(가나다순, 칸 기준), 블록 계산(합계·평균·개수)
+- 입력 > 그리기마당(직접 만든 도형·순서도·블록 화살표·수학 기호·클립아트 132가지, 내 그리기마당), 도구 > 라벨 문서 만들기(크기로 고르는
+  배치 14가지·사용자 정의, 같은 내용 반복 또는 메일 머지 자료), 쪽 > 현재 쪽 복제·지우기
+- 다른 형식으로 저장(사본 내보내기): TXT(UTF-8·UTF-16·CP949), HTML, Markdown, Word(.docx), OpenDocument(.odt).
+  열기에서 .txt·.html·.md·.docx·.odt를 고르면 HWPX로 바꾼 새 문서로 엽니다
 
 macOS에서는 Ctrl 대신 ⌘를 누릅니다.
 
@@ -428,6 +434,10 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 브라우저 편집기: 개인 정보 보호, 문서 이력 | Chrome에서 확인, 한글 뷰어 확인 전(보안 문서 표시·판 저장 칸 [추정]) |
 | 브라우저 편집기: 문서마당, 미리 보기, 글자 워터마크 | 서식 13가지 두 형식 검증, 한글 뷰어 확인 전(글자 워터마크 [추정]) |
 | 브라우저 편집기: 환경 설정, 단축키 바꾸기, 문단 부호·투명 선·격자 | Chrome에서 확인 (문서 파일은 바뀌지 않음) |
+| 브라우저 편집기: 찾기 옵션·서식 찾기/바꾸기·조판 부호 찾기, 문단 정렬, 블록 계산 | Chrome에서 확인, 서식 바꾸기 저장은 한글 뷰어 확인 전 |
+| 브라우저 편집기: 그리기마당, 라벨 문서, 쪽 복제·지우기 | 두 형식에서 저장·검증, 라벨 위치 0.1 mm 이내, 한글 뷰어 확인 전 |
+| TXT·HTML·Markdown 내보내기·열기 | 표본 60개 내보내기, 왕복 비교, 악성 HTML 시험 |
+| DOCX·ODT 내보내기·열기 | LibreOffice로 열어 그림으로 확인, LibreOffice가 만든 파일 열기, Word·한글에서는 확인 전 |
 | 없는 글꼴 대체, 저장된 줄 맞춤, 셀 세로 정렬 | 파일 속 미리 보기 그림과 비교(표본 30개, 한글이 저장한 신청서 양식 2개) |
 
 확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
@@ -439,6 +449,8 @@ src/opendocs_hwp/
   units.py              HWPUNIT 변환 (1pt = 100, 1inch = 7200)
   privacy.py, history.py
                         개인 정보 찾기·가리기, 문서 이력(판) 읽기·쓰기
+  export/, importers/   다른 형식으로 내보내기(text, html, markdown, docx, odt)와 그 형식 읽어 HWPX 만들기
+  docir.py, office/     내보내기·가져오기의 중간 문서 모양(TXT·HTML·Markdown용, DOCX·ODT용)
   hwpx/
     xmlwriter.py        고정 접두사·결정적 출력용 XML 직렬화기
     namespaces.py       한글이 쓰는 네임스페이스와 루트 선언 순서
@@ -479,6 +491,8 @@ src/opendocs_hwp/
                         그림 효과·쪽 배경 그림, 문서 비교, 스타일 가져오기·내보내기
     templates.py, textwm.py
                         문서마당 서식(직접 만든 디자인)과 내 문서마당, 글자 워터마크
+    labels.py, formats.py, officeio.py
+                        라벨 문서, 열기·다른 형식으로 저장의 형식 목록, DOCX·ODT 연결
     static/             편집기 화면 (표준 JS 모듈, 빌드 도구 없음)
       js/model.js       문서 모델 편집 (위치, 삽입, 삭제, 직렬화)
       js/layout.js      조판: 줄 나눔, 쪽 나눔, 표·개체·주석 배치, 위치 계산
@@ -501,6 +515,8 @@ src/opendocs_hwp/
                         표 마당·자동 채우기·뒤집기·표로 차트, 개인 정보 보호, 문서 이력, 문서마당, 미리 보기, 글자 워터마크
       js/prefs.js, shortcuts.js, units.js
                         환경 설정, 단축키 바꾸기, 길이 단위
+      js/find.js, findlib.js, blocklib.js, blocktools.js, shapelib.js, drawlib.js, labels.js, pageops.js, fileformats.js
+                        찾기·바꾸기, 문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기, 파일 형식 고르기
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 ```
 
@@ -538,6 +554,8 @@ src/opendocs_hwp/
 그림 효과, 문서 비교, 스타일 가져오기·내보내기, 원고지·격자, 인쇄 옵션을,
 `tests/test_editor_table3*.py`·`test_editor_privacy*.py`·`test_editor_history*.py`·`test_editor_templates*.py`·`test_editor_preview_e2e.py`·
 `test_editor_textwm*.py`·`test_editor_prefs*.py`는 표 3차, 개인 정보 보호, 문서 이력, 문서마당, 미리 보기, 글자 워터마크, 환경 설정·단축키·보기 옵션을,
+`tests/test_editor_find2*.py`·`test_editor_drawlib*.py`·`test_editor_labels*.py`·`test_editor_pageops*.py`는 찾기 2차·문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기를,
+`tests/test_export_import*.py`·`test_office_export_import.py`는 TXT·HTML·Markdown과 DOCX·ODT 내보내기·열기를(`OPENDOCS_HWP_SOFFICE=1`이면 LibreOffice로 연 확인도),
 `tests/test_editor_ui_e2e.py`는 메뉴·리본(모든 명령이 배치되어 있는지)을, `tests/test_editor_perf.py`는 증분 조판이
 처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
