@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="table3.css">
 <link rel="stylesheet" href="preview.css">
 <link rel="stylesheet" href="drawlib.css">
+<link rel="stylesheet" href="doctabs.css">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -25,6 +26,7 @@
 <div id="ribbon" class="ribbon" aria-label="리본 메뉴"></div>
 <div id="doc-banner" class="doc-banner" role="status" hidden></div>
 <nav id="formatbar" class="toolbar formatbar" aria-label="서식 도구 모음"></nav>
+<div id="doctabs" class="doctabs" role="tablist" aria-label="열린 문서"></div>
 <div id="ruler" class="ruler" hidden aria-label="눈금자"></div>
 <div id="mainrow">
 <aside id="sidepane" hidden aria-label="개요, 쪽, 변경 내용 목록">
@@ -38,7 +40,22 @@
   <ul id="page-list" class="sp-list thumbs" hidden></ul>
   <ul id="changes-list" class="sp-list" hidden></ul>
 </aside>
-<main id="workspace" tabindex="-1"></main>
+<div id="panes">
+  <main id="workspace" tabindex="-1"></main>
+  <!-- 창 나누기 (js/split.js): a second view of the same document, filled by the editor -->
+  <section id="pane2" hidden aria-label="나눈 창">
+    <div class="p2-bar">
+      <span class="p2-title">나눈 창</span>
+      <select id="p2-zoom" title="나눈 창의 배율" aria-label="나눈 창의 배율">
+        <option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option>
+        <option value="125">125%</option><option value="150">150%</option><option value="200">200%</option>
+        <option value="page">쪽 맞춤</option><option value="fit">폭 맞춤</option><option value="custom" hidden></option>
+      </select>
+      <button type="button" id="p2-close" title="창 나누기 없음" aria-label="창 나누기 없음">×</button>
+    </div>
+    <div id="workspace2" tabindex="-1"></div>
+  </section>
+</div>
 </div>
 <button id="reading-exit" type="button" title="전체 화면 읽기를 끝냅니다 (Esc)">읽기 끝내기 (Esc)</button>
 <footer class="statusbar">

@@ -37,35 +37,48 @@ const clock = t => new Date(t * 1000).toLocaleString('ko-KR', { dateStyle: 'medi
 
 export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = INTERVAL }) {
   let enabled = true; // 환경 설정 > 파일 > 자동 저장
-  let last = null; // the editor.doc the server holds a copy of
   let busy = false;
   let timer = 0;
+  // Every document tab has its own copy on the server (keyed by its file, or by the session and id of a new document), and
+  // `tab.last` is the editor document the server holds a copy of: a tab is sent again only when it changed since.
+  const tabs = () => editor.tabsUi?.tabs || [];
+  const current = () => editor.tabsUi?.active || null;
 
   async function flush() {
-    const info = getInfo();
-    if (!info || !enabled || busy || editor.previewing || !editor.dirty || editor.doc === last) return false;
+    if (!enabled || busy) return false;
+    const ui = editor.tabsUi;
+    if (!ui) return false;
     busy = true;
-    const doc = editor.doc;
+    let any = false;
     try {
-      await call('POST', `/api/doc/${info.id}/autosave`, { payload: editor.snapshotState() });
-      last = doc;
-      const el = $('#st-autosave');
-      if (el) el.textContent = `자동 저장 ${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`;
-      return true;
-    } catch (err) {
-      return false; // best effort: the next round tries again
+      for (const tab of [...tabs()]) {
+        if (tab === ui.active && editor.previewing) continue; // (the merge preview shows a different document)
+        const s = ui.stateOf(tab);
+        if (!s || s.doc === tab.last) continue;
+        try {
+          await call('POST', `/api/doc/${tab.id}/autosave`, { payload: s.state });
+          tab.last = s.doc;
+          any = true;
+        } catch (err) { /* best effort: the next round tries again */ }
+      }
+      if (any) {
+        const el = $('#st-autosave');
+        if (el) el.textContent = `자동 저장 ${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`;
+      }
     } finally {
       busy = false;
     }
+    return any;
   }
 
-  async function clear() {
-    const info = getInfo();
-    last = null;
+  // The copy of a tab (the shown one by default) is dropped: the person threw its changes away, or saved them.
+  async function clear(tab = current()) {
+    if (tab) tab.last = null;
     const el = $('#st-autosave');
-    if (el) el.textContent = '';
-    if (!info) return;
-    try { await call('POST', `/api/doc/${info.id}/autosave/clear`, {}); } catch (err) { /* nothing stored */ }
+    if (el && tab === current()) el.textContent = '';
+    const id = tab ? tab.id : getInfo()?.id;
+    if (!id) return;
+    try { await call('POST', `/api/doc/${id}/autosave/clear`, {}); } catch (err) { /* nothing stored */ }
   }
 
   // Ask about a stored copy of the document that was just loaded. Resolves to true when it was recovered.
@@ -97,7 +110,7 @@ export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = IN
         try {
           const { payload } = await call('GET', `/api/doc/${info.id}/autosave/payload`);
           editor.restoreState(payload);
-          last = editor.doc;
+          if (current()) current().last = editor.doc;
           toast('저장하지 않은 내용을 복구했습니다. 확인한 뒤 저장하세요.');
           result = true;
         } catch (err) {
@@ -127,7 +140,7 @@ export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = IN
   window.addEventListener('pagehide', () => { flush(); });
   start();
 
-  const api = { flush, clear, check, start, configure, reset: () => { last = null; }, get interval() { return interval; }, get enabled() { return enabled; } };
+  const api = { flush, clear, check, start, configure, reset: () => { if (current()) current().last = null; }, get interval() { return interval; }, get enabled() { return enabled; } };
   editor.autosaveUi = api;
   return api;
 }

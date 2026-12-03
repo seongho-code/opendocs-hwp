@@ -14,7 +14,7 @@ from test_editor_e2e import Page, chrome, sample, server  # noqa: F401  (fixture
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
-MENU_LABELS = ["파일", "편집", "보기", "입력", "서식", "쪽", "보안", "검토", "도구", "표"]
+MENU_LABELS = ["파일", "편집", "보기", "입력", "서식", "쪽", "보안", "검토", "도구", "표", "창"]
 
 
 def open_page(chrome, server, tmp_path, name="ui.hwpx"):
@@ -152,7 +152,7 @@ def test_menu_bar_keyboard_navigation(server, chrome, tmp_path):
     assert active(chrome) == "menu-1"
     chrome.key("ArrowLeft")
     chrome.key("ArrowLeft")  # wraps around to the last menu
-    assert active(chrome) == "menu-9"
+    assert active(chrome) == "menu-10"
     chrome.key("ArrowRight")
     assert active(chrome) == "menu-0"
     # Down opens the menu with the first enabled item focused; disabled items are skipped

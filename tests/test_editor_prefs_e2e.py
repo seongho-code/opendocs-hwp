@@ -90,7 +90,7 @@ def test_settings_persist_across_reload_and_apply(server, chrome, tmp_path):
     stored = prefs(chrome)
     assert stored["version"] == 1
     assert stored["edit"]["face"] == "맑은 고딕" and stored["edit"]["size"] == 12 and stored["edit"]["undoSteps"] == 7
-    assert stored["file"] == {"autosave": True, "interval": 30, "backup": True, "recent": 4, "format": "hwp"}
+    assert stored["file"] == {"autosave": True, "interval": 30, "backup": True, "recent": 4, "format": "hwp", "newTab": True}
     assert stored["view"]["unit"] == "cm" and stored["view"]["zoom"] == "150" and stored["view"]["selColor"] == "#cc3300"
     # applied at once
     assert chrome.js("editor.zoom") == 1.5

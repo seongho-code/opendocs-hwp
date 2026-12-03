@@ -72,6 +72,7 @@ export class Finder {
     this.rects = null; // {layout, key, byPage}
     this.listOpen = false;
     this.build();
+    this.initial = this.saveState(); // a document that was never searched starts from this
   }
 
   build() {
@@ -157,6 +158,32 @@ export class Finder {
       c.addEventListener('input', () => { if (c.type === 'color' || c.type === 'number' || c.id === 'find-f-face') this.search(); });
     }
     this.bar.addEventListener('keydown', e => this.onKey(e));
+  }
+
+  // The state of the bar (what is typed and chosen, open or closed), kept per document tab (js/doctabs.js): `restoreState(undefined)`
+  // is the state of a document that was never searched. The matches are not kept: they are found again for the document
+  // that is shown (the cache is keyed by the document object).
+  saveState() {
+    const values = {};
+    for (const c of this.bar.querySelectorAll('input[id], select[id]')) values[c.id] = c.type === 'checkbox' ? c.checked : c.value;
+    return { open: this.isOpen, replace: !this.replaceRow.hidden, listOpen: this.listOpen, values };
+  }
+
+  restoreState(s) {
+    const state = s || this.initial;
+    if (this.editor.doc) this.fillStyles(); // (the 문단 스타일 choices of the document that is shown)
+    for (const c of this.bar.querySelectorAll('input[id], select[id]')) {
+      if (!(c.id in state.values)) continue;
+      if (c.type === 'checkbox') c.checked = !!state.values[c.id];
+      else c.value = state.values[c.id];
+    }
+    this.cache = null;
+    this.rects = null;
+    this.listOpen = !!state.listOpen;
+    this.results.hidden = !this.listOpen;
+    this.bar.hidden = !state.open;
+    this.replaceRow.hidden = !state.replace;
+    this.editor.overlayExtra = state.open ? i => this.overlay(i) : null;
   }
 
   onKey(e) {

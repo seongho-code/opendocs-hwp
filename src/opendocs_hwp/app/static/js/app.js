@@ -26,6 +26,8 @@ import { setupNumberingUi } from './numdlg.js';
 import { buildRibbon } from './ribbon.js';
 import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
+import { installTabs, setupTabsUi, registerTabHook } from './doctabs.js';
+import { installSplit, setupSplit } from './split.js';
 import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
 import { setupOutlineUi, gotoPageIndex } from './outline.js';
 import { setupTocUi } from './toc.js';
@@ -34,6 +36,8 @@ import { openDistributionDialog } from './distribution.js';
 import { openInsertFileDialog } from './insertfile.js';
 
 installView(Editor);
+installTabs(Editor);
+installSplit(Editor);
 installPrefs(Editor);
 installAutosave(Editor);
 installPageSetup(Editor);
@@ -108,6 +112,7 @@ registry.init({
   distribution: () => openDistributionDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }),
   call, info: () => state.info, newFromTemplate: req => newFromTemplate(req),
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
+  tabs: () => tabsUi, split: () => splitUi,
 });
 registry.app.faces = () => [...new Set([...getPrefs().fonts.first, ...(editor.doc?.charShapes || []).flatMap(cs => cs.faces || []).filter(Boolean), ...COMMON_FACES])];
 defineBuiltins(registry, registry.app);
@@ -136,7 +141,7 @@ function refreshStatus() {
   $('#st-prev').disabled = st.page <= 1;
   $('#st-next').disabled = st.page >= st.pages;
   const slider = $('#st-zoomslider');
-  if (document.activeElement !== slider) slider.value = String(Math.round(editor.zoom * 100));
+  if (document.activeElement !== slider) slider.value = String(Math.round(editor.activeZoom() * 100));
   $('#st-pos').textContent = `${st.section}구역 · ${st.para}문단 · ${st.line}줄 · ${st.col}칸${zones[st.zone] ? ` · ${zones[st.zone]}` : ''}`;
   $('#st-font').textContent = `${st.face} ${Number(st.size.toFixed(1))}pt`;
   $('#st-format').textContent = state.info.saveFormat === 'hwp' ? 'HWP 5.0' : 'HWPX';
@@ -144,7 +149,8 @@ function refreshStatus() {
   $('#doc-name').textContent = state.info.name;
   $('#doc-name').title = state.info.path || '저장하지 않은 새 문서';
   $('#doc-dirty').hidden = !dirty;
-  guardUnload(dirty);
+  tabsUi.refreshActive();
+  guardUnload(tabsUi.anyDirty()); // (a document in any tab with changes)
   document.title = `${dirty ? '* ' : ''}${state.info.name} - opendocs-hwp`;
   refreshFormat(st);
   const ts = editor.tableState();
@@ -287,10 +293,14 @@ window.ruler = ruler;
 // the zoom box, Ctrl+wheel and the view modes (js/view.js) all go through editor.setZoom: the ruler follows
 const setZoomPlain = editor.setZoom.bind(editor);
 editor.setZoom = z => {
+  if (editor.split?.view()) { editor.split.setZoomMode(String(Math.round(z * 100))); return; } // the focused pane is the second one of 창 나누기
+  return editor.setPrimaryZoom(z);
+};
+editor.setPrimaryZoom = z => {
   const r = setZoomPlain(z);
   ruler.refresh();
   const slider = $('#st-zoomslider');
-  if (document.activeElement !== slider) slider.value = String(Math.round(editor.zoom * 100));
+  if (document.activeElement !== slider) slider.value = String(Math.round(editor.activeZoom() * 100));
   return r;
 };
 
@@ -300,7 +310,7 @@ $('#st-next').addEventListener('click', () => { gotoPageIndex(editor, editor.sta
 $('#st-page').addEventListener('click', () => registry.run('edit.goto'));
 $('#st-zoomslider').addEventListener('input', e => viewUi.setMode(e.target.value));
 $('#st-zoomslider').addEventListener('change', () => editor.focus());
-const stepZoom = dir => viewUi.setMode(String(Math.max(25, Math.min(400, Math.round(editor.zoom * 100 / 5) * 5 + dir * 10))));
+const stepZoom = dir => viewUi.setMode(String(Math.max(25, Math.min(400, Math.round(editor.activeZoom() * 100 / 5) * 5 + dir * 10))));
 $('#st-zoom-out').addEventListener('click', () => { stepZoom(-1); editor.focus(); });
 $('#st-zoom-in').addEventListener('click', () => { stepZoom(1); editor.focus(); });
 $('#fmt-style').addEventListener('change', e => { editor.applyStyle(Number(e.target.value)); editor.focus(); });
@@ -448,9 +458,12 @@ function showBanner(text) {
   el.textContent = text || '';
 }
 
-function show(payload) {
-  state.info = { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null };
+// A document from the server is put in the editor: `tab` is its entry in the tab bar (js/doctabs.js, which has already made it the
+// shown one and set `state.info`). Everything of the document that was shown before is left behind in its own tab.
+function applyPayload(payload, tab) {
+  Object.assign(state.info, { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null });
   const lock = payload.distribution || null;  // 배포용 문서: read-only, with the restrictions the file declares
+  editor.resetForNewTab();
   editor.readOnly = !!lock;
   editor.noCopy = !!lock && !lock.copyAllowed;
   editor.noPrint = !!lock && !lock.printAllowed;
@@ -462,20 +475,42 @@ function show(payload) {
   editor.compareInfo = payload.compare || null;  // a 문서 비교 result: its formatting changes (js/compare.js)
   editor.load(payload.model);
   setupFormatBar();
-  history.replaceState(null, '', `${location.pathname}#doc=${payload.id}`);
   refreshStatus();
+  const zoom = getPrefs().view.zoom; // a document starts at the default zoom of 환경 설정, whatever the last one used
+  viewUi.setMode(zoom);
   viewUi.refit();
   autosaveUi.reset();
   editor.focus();
   return autosaveUi.check();
 }
 
+// A tab of the bar is put back (its model, history, caret and scroll are in the editor again).
+function afterRestore() {
+  setupFormatBar();
+  finder.isOpen && finder.refresh();
+  refreshStatus();
+  viewUi.refit();
+  editor.focus();
+}
+
+// The 환경 설정 choice 새 문서·열기: a new tab (the default) or the shown tab is replaced.
+const replaceMode = () => !getPrefs().file.newTab;
+const replaceNote = '저장하지 않은 내용이 있습니다. 버릴까요?';
+
+// A document the server made (opened, new, the result of 비교 / 메일 머지 / 이력 ...): in a tab of its own, or in place of
+// the shown one (환경 설정). Resolves to the autosave question of the new document.
+function show(payload, opts = {}) {
+  return tabsUi.open(payload, { replace: opts.replace ?? replaceMode() });
+}
+
+// Asked before a document replaces the shown one. With tabs (the default) the shown document stays in its tab: nothing is lost.
 function confirmDiscard() {
-  if (!editor.dirty) return true;
-  if (!confirm('저장하지 않은 내용이 있습니다. 버릴까요?')) return false;
+  if (!replaceMode() || !editor.dirty) return true;
+  if (!confirm(replaceNote)) return false;
   autosaveUi.clear(); // the person chose to throw the changes away: no recovery copy of them either
   return true;
 }
+const confirmOpenWith = message => () => tabsUi.confirmReplace(message, replaceMode());
 
 // The default font of a new document (환경 설정 > 편집); only what differs from the template is sent.
 function newBody() {
@@ -485,19 +520,26 @@ function newBody() {
 
 async function newDoc() {
   if (!confirmDiscard()) return;
-  try { show(await call('POST', '/api/new', newBody())); } catch (err) { toast(err.message, 'error'); }
+  try { await show(await call('POST', '/api/new', newBody())); } catch (err) { toast(err.message, 'error'); }
 }
 
 // 파일 > 새 문서 > 문서마당…: a new unsaved document made by the server from a template (js/templates.js)
 async function newFromTemplate(request) {
   if (!confirmDiscard()) return;
-  try { show(await call('POST', '/api/new', request)); } catch (err) { toast(err.message, 'error'); }
+  try { await show(await call('POST', '/api/new', request)); } catch (err) { toast(err.message, 'error'); }
 }
 
 async function openPath(path) {
   try {
     const payload = await call('POST', '/api/open', { path });
-    show(payload);
+    const known = tabsUi.find(payload.id);
+    if (known) { // the file is open already: its tab is shown, with the changes made in it
+      if (known !== tabsUi.active) await tabsUi.switchTo(known.id);
+      toast(`${known.info.name}은(는) 이미 열려 있습니다.`);
+      return;
+    }
+    if (!confirmDiscard()) { call('POST', `/api/doc/${payload.id}/close`, {}).catch(() => {}); return; }
+    await show(payload);
     toast(payload.path ? `${state.info.name}을(를) 열었습니다.` : `${path.split('/').pop()}을(를) 새 문서(${state.info.name})로 열었습니다. 아직 저장하지 않았습니다.`);
   } catch (err) {
     toast(err.message, 'error');
@@ -505,6 +547,7 @@ async function openPath(path) {
 }
 
 let saving = false;
+let afterSave = null; // resolves when the save that closing a tab asked for is over: (saved: boolean) => void
 // `opts`: {version: {description, author}} also keeps this state as a version of the 문서 이력, {privacy: true|false} writes or clears
 // the 개인 정보 보안 문서 bit of an .hwp file. Resolves to the server's answer (null when nothing was saved).
 async function save(path = null, opts = {}) {
@@ -514,6 +557,7 @@ async function save(path = null, opts = {}) {
   if (saving) return null;
   saving = true;
   const doc = editor.doc;
+  let saved = false;
   try {
     const body = { model: editor.serialize(), path };
     if (opts.privacy !== undefined) body.privacy = opts.privacy;
@@ -533,6 +577,7 @@ async function save(path = null, opts = {}) {
     state.info.privacy = res.privacy || null;
     if (!editor.readOnly && (res.privacy || document.getElementById('doc-banner').textContent.startsWith('개인 정보 보안'))) showBanner(privacyNotice(res.privacy));
     toast(`${res.name}에 저장했습니다.`);
+    saved = true;
     return res;
   } catch (err) {
     toast(err.message, 'error');
@@ -540,7 +585,23 @@ async function save(path = null, opts = {}) {
   } finally {
     saving = false;
     refreshStatus();
+    if (afterSave) { const done = afterSave; afterSave = null; done(saved); }
   }
+}
+
+// Saving the shown document before its tab closes: resolves to whether it was saved. A document without a file goes through
+// the 다른 이름으로 저장 dialog (and resolves false when that is cancelled).
+function saveForClose() {
+  if (state.info.path && !editor.readOnly) return save().then(res => !!res);
+  return new Promise(resolve => {
+    afterSave = resolve;
+    saveAs();
+  });
+}
+
+// Resolves when no save or export is running (switching tabs would otherwise write one document's answer into another).
+async function idle() {
+  while (saving || exporting) await new Promise(r => setTimeout(r, 15));
 }
 
 // 다른 이름으로 저장 in a format that is not HWPX/HWP (TXT, HTML, Markdown ...): an export. The open document keeps its file, name
@@ -561,6 +622,7 @@ async function exportAs(path, format, options) {
     return null;
   } finally {
     exporting = false;
+    if (afterSave) { const done = afterSave; afterSave = null; done(false); } // (an export is not a save: the tab stays)
   }
 }
 
@@ -701,6 +763,8 @@ $('#fd-ok').addEventListener('click', e => {
 $('#fd-format').addEventListener('change', () => formats.showOptions($('#fd-options'), $('#fd-note'), $('#fd-format').value, state.info?.name));
 dialog.addEventListener('close', () => {
   if (pickResolve) { const resolve = pickResolve; pickResolve = null; resolve(null); }
+  // the dialog was cancelled while a tab waits for its save before closing
+  setTimeout(() => { if (afterSave && !saving && !exporting) { const done = afterSave; afterSave = null; done(false); } }, 0);
   editor.focus();
 });
 
@@ -758,7 +822,7 @@ function guardUnload(on) {
   else window.removeEventListener('beforeunload', onBeforeUnload);
 }
 window.addEventListener('pagehide', () => guardUnload(false));
-window.addEventListener('pageshow', () => guardUnload(editor.dirty));
+window.addEventListener('pageshow', () => guardUnload(tabsUi.anyDirty()));
 
 // --------------------------------------------------------------- pictures --
 
@@ -798,11 +862,11 @@ setupMarksUi({ editor, toast, $ });
 setupMergeUi({
   editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
   pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
-  confirmOpen: () => !editor.dirty || confirm('메일 머지 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+  confirmOpen: confirmOpenWith('메일 머지 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 setupLabelsUi({
   editor, registry, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o),
-  confirmOpen: () => !editor.dirty || confirm('라벨 문서를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+  confirmOpen: confirmOpenWith('라벨 문서를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 const memoUi = setupMemoUi({ editor, toast, $ });
 setupBoilerplateUi({ editor, toast });
@@ -814,12 +878,12 @@ setupTrackUi({ editor, toast, $ });
 const outlineUi = setupOutlineUi({ editor, $ });
 setupCompareUi({
   editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o), outline: outlineUi,
-  confirmOpen: () => !editor.dirty || confirm('비교 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+  confirmOpen: confirmOpenWith('비교 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 setupPrivacyUi({ editor, toast, call, getInfo: () => state.info, save: (path, opts) => save(path, opts) });
 setupHistoryUi({
   editor, toast, call, getInfo: () => state.info, show: payload => show(payload), save: (path, opts) => save(path, opts), outline: outlineUi,
-  confirmOpen: () => !editor.dirty || confirm('새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+  confirmOpen: confirmOpenWith('새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 setupStyleIoUi({ editor, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o) });
 setupTocUi({ editor, toast, $ });
@@ -831,6 +895,27 @@ setupDocInfoUi({ editor, $, name: () => state.info?.name || '' });
 const viewUi = setupViewUi({ editor, $, toast });
 const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
 window.autosaveUi = autosaveUi;
+
+// 문서 탭 (js/doctabs.js) and 창 나누기 (js/split.js)
+const splitUi = setupSplit({ editor, $, toast });
+window.splitUi = splitUi;
+registerTabHook({ name: 'find', save: () => finder.saveState(), restore: saved => finder.restoreState(saved) });
+registerTabHook({ name: 'view', save: () => viewUi.save(), restore: saved => viewUi.restore(saved) });
+const tabsUi = setupTabsUi({
+  editor, $, token,
+  host: {
+    state, call, toast: (m, k) => toast(m, k),
+    apply: (payload, tab) => applyPayload(payload, tab),
+    afterRestore: () => afterRestore(),
+    getBanner: () => (document.getElementById('doc-banner').hidden ? '' : document.getElementById('doc-banner').textContent),
+    setBanner: text => showBanner(text),
+    idle, saveForClose,
+    discardAutosave: tab => autosaveUi.clear(tab),
+    newBlank: async openNow => { await openNow(await call('POST', '/api/new', newBody()), { replace: false }); },
+  },
+});
+window.tabsUi = tabsUi;
+window.appApi = { openPath, newDoc, save, saveAs, show, guarding: () => guarding }; // (tests and debugging)
 
 // 환경 설정 (js/prefs.js): applied now and again whenever a setting changes
 const prefsHooks = {
@@ -856,13 +941,18 @@ async function start() {
   await document.fonts?.ready;
   const m = /doc=([\w-]+)/.exec(location.hash);
   try {
-    show(m ? await call('GET', `/api/doc/${m[1]}`) : await call('POST', '/api/new', newBody()));
+    // the tabs of this window come back from the server's session (GET /api/docs); the one in the address is shown
+    const first = await tabsUi.restore(m ? m[1] : null);
+    if (m && first !== m[1] && first) toast(`${m[1]}: 열려 있지 않은 문서입니다.`, 'error');
+    if (first) await tabsUi.show(tabsUi.find(first));
+    else if (m) throw new Error('no such document');
+    else await show(await call('POST', '/api/new', newBody()));
   } catch (err) {
-    toast(err.message, 'error');
-    try { show(await call('POST', '/api/new', newBody())); } catch (e2) { /* nothing more to do */ }
+    if (m) toast(`${m[1]}: ${err.message}`, 'error');
+    else toast(err.message, 'error');
+    try { await show(await call('POST', '/api/new', newBody())); } catch (e2) { /* nothing more to do */ }
   }
   const view = getPrefs().view;
-  if (view.zoom !== '100') viewUi.setMode(view.zoom);
   if (view.ruler && !registry.app.rulerOn) registry.run('view.ruler');
   document.body.classList.add('ready');
 }

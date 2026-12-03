@@ -396,6 +396,7 @@ export class Editor {
   }
 
   scrollToCaret() {
+    if (this.split?.scrollToCaret()) return; // the caret is in the second pane of 창 나누기: that pane scrolls
     const box = this.caretBox();
     if (!box) return;
     const sc = this.scroller;
@@ -440,17 +441,17 @@ export class Editor {
 
   // --------------------------------------------------------- hit testing --
 
-  hit(clientX, clientY) {
-    const pagesRect = this.pagesEl.getBoundingClientRect();
+  // The position under a point of the window. `els` and `s` are the page elements and the scale of the pane that was
+  // clicked (the second pane of 창 나누기 passes its own, js/split.js).
+  hit(clientX, clientY, els = this.pageEls, s = this.scale()) {
     let best = null;
-    for (let i = 0; i < this.pageEls.length; i++) {
-      const r = this.pageEls[i].getBoundingClientRect();
+    for (let i = 0; i < els.length; i++) {
+      const r = els[i].getBoundingClientRect();
       const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
       if (!best || dy < best.dy) best = { i, r, dy };
       if (dy === 0) break;
     }
-    if (!best || !pagesRect) return null;
-    const s = this.scale();
+    if (!best) return null;
     const x = (clientX - best.r.left) / s;
     const y = (Math.min(Math.max(clientY, best.r.top), best.r.bottom) - best.r.top) / s;
     return this.hitPage(best.i, x, y);
@@ -629,7 +630,8 @@ export class Editor {
   pageMove(dir, extend) {
     const box = caretRect(this.layout, this.sel.focus);
     if (!box) return;
-    const step = this.scroller.clientHeight / this.scale() * 0.9;
+    const view = this.split?.view() || { scroller: this.scroller, scale: this.scale() }; // (the focused pane of 창 나누기)
+    const step = view.scroller.clientHeight / view.scale * 0.9;
     let pageIndex = box.pageIndex;
     let y = box.y + dir * step;
     const pages = this.layout.pages;
@@ -638,7 +640,7 @@ export class Editor {
     const pos = this.hitPage(pageIndex, this.goalX ?? box.x, Math.max(Math.min(y, pages[pageIndex].height), 0), box.rec.zone);
     if (pos) {
       this.move(this.clampZone(pos), extend);
-      this.scroller.scrollTop += dir * this.scroller.clientHeight * 0.9;
+      view.scroller.scrollTop += dir * view.scroller.clientHeight * 0.9;
     }
   }
 

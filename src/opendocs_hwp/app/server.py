@@ -52,6 +52,8 @@ API (JSON):
     GET  /api/doc/<id>/autosave                       → {"exists", "usable", "savedAt", ...}
     GET  /api/doc/<id>/autosave/payload               → the stored payload (when usable)
     POST /api/doc/<id>/autosave/clear                 → delete the stored copy
+    POST /api/doc/<id>/close                          → {"closed": id}: the browser closed the document's tab; the server forgets it
+                                                        (GET /api/docs lists the ones still open: the browser restores its tabs from it)
 
 A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 """
@@ -267,6 +269,12 @@ class Session:
             return self.docs[doc_id]
         except KeyError:
             raise ApiError("no such document", HTTPStatus.NOT_FOUND) from None
+
+    def close(self, doc: OpenDocument) -> None:
+        """Forget a document the browser closed (its tab). A stored recovery copy stays: the browser clears it itself
+        when the person chose to throw the changes away."""
+        with self._lock:
+            self.docs.pop(doc.id, None)
 
     def open(self, path: str) -> OpenDocument:
         if "\x00" in path:
@@ -1539,6 +1547,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(session.styles_export(doc, self._body()))
             elif len(rest) >= 1 and rest[0] == "autosave":
                 self._autosave(session, doc, method, rest[1:])
+            elif method == "POST" and rest == ["close"]:
+                session.close(doc)
+                self._json({"closed": doc.id})
             elif method == "POST" and rest == ["bin"]:
                 with doc.lock:
                     try:
