@@ -2312,14 +2312,39 @@ function groupLines(lines) {
 // first used (they are only needed for the occasional selection or search).
 export function indexLines(layout) {
   if (layout.lineIndex) return layout.lineIndex;
-  const byPara = new Map();
   const recs = layout.pages.map((page, pageIndex) => pageRecords(page, pageIndex, layout.env));
-  for (const { byPara: m } of recs) {
-    for (const [key, list] of m) {
-      const hit = byPara.get(key);
-      if (hit) hit.push(...list); else byPara.set(key, list.length === 1 ? [list[0]] : list.slice());
+  // The lines of one paragraph: asked for one at a time (the caret, a few paragraphs of a selection) they are looked up
+  // in the pages' own indexes (a keystroke in a document of 17 000 paragraphs must not merge all of them);
+  // a caller that asks for many (select all, find) gets the merged index at once.
+  const merged = new Map();
+  let full = false;
+  const mergeAll = () => {
+    full = true;
+    merged.clear();
+    for (const { byPara: m } of recs) {
+      for (const [key, list] of m) {
+        const hit = merged.get(key);
+        if (hit) hit.push(...list); else merged.set(key, list.length === 1 ? [list[0]] : list.slice());
+      }
     }
-  }
+  };
+  const byPara = {
+    get(key) {
+      if (full) return merged.get(key);
+      let hit = merged.get(key);
+      if (hit === undefined) {
+        hit = null;
+        for (const r of recs) {
+          const list = r.byPara.get(key);
+          if (list) hit = hit ? hit.concat(list) : list.length === 1 ? [list[0]] : list.slice();
+        }
+        merged.set(key, hit);
+        if (merged.size > 64) mergeAll();
+      }
+      return hit || undefined;
+    },
+    has(key) { return this.get(key) !== undefined; },
+  };
   let cells = null;
   let all = null;
   layout.lineIndex = {

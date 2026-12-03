@@ -191,12 +191,22 @@ function context() {
 }
 
 // Width of `ch` at font size 100 (any unit), for the face/bold/italic combination.
+let lastFace = null;
+let lastBold = false;
+let lastItalic = false;
+let lastTable = null;
+
 export function width100(face, bold, italic, ch) {
-  const key = `${bold ? 'b' : ''}${italic ? 'i' : ''}|${face}`;
-  let table = widthCache.get(key);
-  if (!table) {
-    table = new Map();
-    widthCache.set(key, table);
+  // (a line of text asks for the same face thousands of times in a row: no key string per character)
+  let table = lastTable;
+  if (face !== lastFace || bold !== lastBold || italic !== lastItalic || !table) {
+    const key = `${bold ? 'b' : ''}${italic ? 'i' : ''}|${face}`;
+    table = widthCache.get(key);
+    if (!table) {
+      table = new Map();
+      widthCache.set(key, table);
+    }
+    lastFace = face; lastBold = bold; lastItalic = italic; lastTable = table;
   }
   let w = table.get(ch);
   if (w === undefined) {
@@ -287,6 +297,7 @@ export function clearFontCache() {
   ksCache.clear();
   scaleCache.clear();
   widthCache.clear();
+  lastTable = null;
   weightCache.clear();
   installedCache.clear();
 }
