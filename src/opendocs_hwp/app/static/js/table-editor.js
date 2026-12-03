@@ -14,6 +14,7 @@ const LINE = { type: 'SOLID', width: 0.12, color: '#000000' };
 const sideKey = s => `${s.type}/${s.width}/${s.color}`;
 const NO_DIAG = { slash: false, backSlash: false };
 const diagKey = d => `${d?.slash ? 1 : 0}${d?.backSlash ? 1 : 0}`;
+const imageKey = img => (img ? `#img:${img.src}/${img.mode}/${img.bright || 0}/${img.contrast || 0}/${img.effect || 'REAL_PIC'}` : '');
 const fillKey = (sides, fill, diag) => `${SIDES.map(k => sideKey(sides[k])).join('|')}#${fill || ''}#${diagKey(diag)}`;
 
 const methods = {
@@ -111,14 +112,16 @@ const methods = {
     for (const k of SIDES) sides[k] = { type: 'NONE', width: 0.1, color: '#000000', ...base.sides[k], ...(change.sides?.[k] || {}) };
     const fill = 'fill' in change ? change.fill : base.fill ?? null;
     const diag = { ...NO_DIAG, ...(base.diag || {}), ...(change.diag || {}) };
-    const want = fillKey(sides, fill, diag);
+    // a picture fill stays unless the change sets another fill or picture (the file's own picture fills are kept)
+    const image = 'image' in change ? change.image : 'fill' in change ? null : base.image ?? null;
+    const want = fillKey(sides, fill, diag) + imageKey(image);
     let max = 0;
     for (const e of Object.values(table)) {
       max = Math.max(max, e.id);
-      if (!e.gradient && !e.image && fillKey(e.sides, e.fill, e.diag) === want) return e.id;
+      if (!e.gradient && fillKey(e.sides, e.fill, e.diag) + imageKey(e.image) === want) return e.id;
     }
     const id = max + 1;
-    table[id] = { id, base: baseId, sides, fill, diag };
+    table[id] = { id, base: baseId, sides, fill, diag, ...(image ? { image: { ...image } } : {}) };
     return id;
   },
 

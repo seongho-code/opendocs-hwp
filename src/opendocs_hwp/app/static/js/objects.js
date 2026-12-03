@@ -12,6 +12,7 @@
 import * as M from './model.js';
 import { flatten, indexLines, matApply } from './layout.js';
 import { CAPTION_SIDES } from './objects2.js';
+import { pictureRows } from './picfxdlg.js';
 
 export const MM = 7200 / 25.4; // HWPUNIT per mm
 const MIN_SIZE = 150; // HWPUNIT
@@ -113,6 +114,7 @@ export function patchItem(old, patch) {
     else item.m = m;
   }
   if ('crop' in patch) item.crop = patch.crop;
+  if (patch.pic) Object.assign(item, patch.pic); // adjustments and effects of a picture (picfxdlg.js)
   if ('shadow' in patch) {
     const sh = { ...item.shape };
     if (patch.shadow) sh.shadow = patch.shadow;
@@ -709,6 +711,7 @@ export function openObjectDialog(editor, item) {
     }
   }
   const extras = styled ? dialogHooks.map(hook => hook(editor, item, rows)).filter(Boolean) : [];
+  const picUi = item.kind === 'picture' && 'bright' in item ? pictureRows(editor, item, rows) : null;
   const dlg = h('dialog', { id: 'object-dialog', class: 'fmt-dialog' });
   const form = h('form', { method: 'dialog' }, h('h2', { text: item.kind === 'picture' ? '그림 속성' : '개체 속성' }),
     h('div', { class: 'grid' }, ...rows),
@@ -738,6 +741,7 @@ export function openObjectDialog(editor, item) {
     sync();
   });
   sync();
+  picUi?.wire(q);
 
   form.addEventListener('submit', ev => {
     ev.preventDefault();
@@ -782,6 +786,7 @@ export function openObjectDialog(editor, item) {
         }
       }
       for (const x of extras) Object.assign(patch, x.read(q));
+      if (picUi) Object.assign(patch, picUi.read(q));
       if (Object.keys(patch).length) editor.setObject(item.c, patch);
       const angle = Math.round(Number(q('od-angle').value) || 0);
       const turn = {};

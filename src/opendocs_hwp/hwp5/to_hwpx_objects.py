@@ -351,13 +351,14 @@ def picture_body(self, el: Element, comp: Comp, rec) -> None:
         line = line_shape(color, width, lattr)
         line.attrs["alpha"] = alpha
         el.append(line)
+        alpha = 0  # a bordered picture's byte is the border's transparency
     el.sub("hp:imgRect", children=[Element(f"hc:pt{k}", {"x": coords[2 * k], "y": coords[2 * k + 1]}) for k in range(4)])
     el.sub("hp:imgClip", {"left": clip[0], "right": clip[2], "top": clip[1], "bottom": clip[3]})
     el.sub("hp:inMargin", dict(zip(("left", "right", "top", "bottom"), margin)))
     el.sub("hp:imgDim", {"dimwidth": dim[0], "dimheight": dim[1]})
     effects_names = ["REAL_PIC", "GRAY_SCALE", "BLACK_WHITE", "PATTERN8x8"]
     el.sub("hc:img", {"binaryItemIDRef": self.head.bin_ref(bin_id), "bright": bright, "contrast": contrast,
-                      "effect": effects_names[effect] if effect < len(effects_names) else "REAL_PIC", "alpha": 0})
+                      "effect": effects_names[effect] if effect < len(effects_names) else "REAL_PIC", "alpha": alpha})
     el.append(effects_el)
 
 

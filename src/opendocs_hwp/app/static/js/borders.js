@@ -9,6 +9,7 @@
 
 import { h, select, number, row, open } from './dlgkit.js';
 import * as M from './model.js';
+import { EFFECT_NAMES, WATERMARK, isWatermark } from './picfx.js';
 
 export const LINE_TYPES = [['NONE', '없음'], ['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점 쇄선'],
   ['DASH_DOT_DOT', '이점 쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선'], ['DOUBLE_SLIM', '이중선'],
@@ -88,8 +89,93 @@ export function readBorder(dlg, p, withFill = true) {
 export function borderFillFor(editor, baseId, value) {
   const table = editor.doc.borderFills;
   const base = table[baseId] ? baseId : Number(Object.keys(table)[0]) || 1;
-  return editor.borderFillWith(base, { sides: value.sides, fill: value.fill });
+  const change = { sides: value.sides, fill: value.fill };
+  if ('image' in value) change.image = value.image;
+  return editor.borderFillWith(base, change);
 }
+
+// -------------------------------------------------------- picture fill --
+
+export const FILL_MODES = [['TILE', '바둑판식으로 배열'], ['TILE_HORZ_TOP', '위쪽 가로로 반복'], ['TILE_HORZ_BOTTOM', '아래쪽 가로로 반복'],
+  ['TILE_VERT_LEFT', '왼쪽 세로로 반복'], ['TILE_VERT_RIGHT', '오른쪽 세로로 반복'], ['TOTAL', '크기에 맞추어'], ['ZOOM', '확대하여 채우기'],
+  ['CENTER', '가운데로'], ['CENTER_TOP', '가운데 위로'], ['CENTER_BOTTOM', '가운데 아래로'], ['LEFT_CENTER', '왼쪽 가운데로'],
+  ['LEFT_TOP', '왼쪽 위로'], ['LEFT_BOTTOM', '왼쪽 아래로'], ['RIGHT_CENTER', '오른쪽 가운데로'], ['RIGHT_TOP', '오른쪽 위로'],
+  ['RIGHT_BOTTOM', '오른쪽 아래로']];
+const WATERMARK_CHOICE = 'WATERMARK';
+
+// A picture fill with the watermark look: the picture faded by 밝기/대비 (효과 = 워터마크).
+export const watermarkImage = (img, extra = {}) => ({ ...img, effect: 'REAL_PIC', bright: WATERMARK.bright, contrast: WATERMARK.contrast, ...extra });
+
+// The rows of the 배경 그림 tab. `pic` is the picture of the fill now ({src, mode, bright, contrast, effect, dim} or null).
+// `read(dlg)` gives the picture to use (or null for none) after the user's choices.
+export function pictureFillPanel(editor, pic) {
+  const state = { pic: pic ? { ...pic } : null };
+  const effectNow = !pic ? 'REAL_PIC' : isWatermark(pic) ? WATERMARK_CHOICE : pic.effect || 'REAL_PIC';
+  const effects = [...EFFECT_NAMES.slice(0, 3), [WATERMARK_CHOICE, '워터마크 효과']];
+  if (pic?.effect === 'PATTERN8x8') effects.push(['PATTERN8x8', '8x8 패턴']);
+  const name = h('span', { id: 'pb-pic-name', class: 'hint', text: pic ? '문서의 그림' : '그림 없음' });
+  const file = h('input', { id: 'pb-pic-file', type: 'file', accept: 'image/png,image/jpeg,image/gif,image/bmp' });
+  const rows = [
+    row('배경 그림', file, name),
+    row('', h('label', { class: 'inline' }, h('input', { id: 'pb-pic-none', type: 'checkbox', checked: !pic }), ' 그림 없음')),
+    row('채우기', select('pb-pic-mode', FILL_MODES, pic?.mode || 'CENTER')),
+    row('그림 효과', select('pb-pic-effect', effects, effectNow)),
+    row('밝기 (%)', number('pb-pic-bright', pic?.bright ?? 0, { min: -100, max: 100 }),
+      h('label', { class: 'inline' }, '대비 (%)', number('pb-pic-contrast', pic?.contrast ?? 0, { min: -100, max: 100 }))),
+  ];
+  const wire = dlg => {
+    const q = id => dlg.querySelector(`#${id}`);
+    const sync = () => {
+      const none = q('pb-pic-none').checked;
+      for (const id of ['pb-pic-mode', 'pb-pic-effect', 'pb-pic-bright', 'pb-pic-contrast']) q(id).disabled = none || !state.pic;
+    };
+    q('pb-pic-effect').addEventListener('change', () => {
+      if (q('pb-pic-effect').value === WATERMARK_CHOICE) {
+        q('pb-pic-bright').value = String(WATERMARK.bright);
+        q('pb-pic-contrast').value = String(WATERMARK.contrast);
+      }
+    });
+    q('pb-pic-none').addEventListener('change', sync);
+    q('pb-pic-file').addEventListener('change', async () => {
+      const f = q('pb-pic-file').files?.[0];
+      if (!f) return;
+      try {
+        const info = await editor.uploadImage(f);
+        state.pic = { ...(state.pic || { mode: 'CENTER', bright: 0, contrast: 0, effect: 'REAL_PIC' }), src: info.id, dim: [info.width, info.height] };
+        q('pb-pic-none').checked = false;
+        q('pb-pic-name').textContent = f.name;
+        sync();
+      } catch (err) {
+        q('pb-pic-name').textContent = `올릴 수 없습니다: ${err.message}`;
+      }
+    });
+    sync();
+  };
+  const read = dlg => {
+    const q = id => dlg.querySelector(`#${id}`);
+    if (q('pb-pic-none').checked || !state.pic) return null;
+    const sel = q('pb-pic-effect').value;
+    const clamp = v => Math.max(-100, Math.min(100, Math.round(Number(v) || 0)));
+    return { ...state.pic, mode: q('pb-pic-mode').value, effect: sel === WATERMARK_CHOICE ? 'REAL_PIC' : sel,
+      bright: clamp(q('pb-pic-bright').value), contrast: clamp(q('pb-pic-contrast').value) };
+  };
+  // show another picture (the entry for 홀수쪽/짝수쪽)
+  const show = (dlg, next) => {
+    const q = id => dlg.querySelector(`#${id}`);
+    state.pic = next ? { ...next } : null;
+    q('pb-pic-none').checked = !next;
+    q('pb-pic-name').textContent = next ? '문서의 그림' : '그림 없음';
+    q('pb-pic-mode').value = next?.mode || 'CENTER';
+    q('pb-pic-effect').value = !next ? 'REAL_PIC' : isWatermark(next) ? WATERMARK_CHOICE : next.effect || 'REAL_PIC';
+    q('pb-pic-bright').value = String(next?.bright ?? 0);
+    q('pb-pic-contrast').value = String(next?.contrast ?? 0);
+    for (const id of ['pb-pic-mode', 'pb-pic-effect', 'pb-pic-bright', 'pb-pic-contrast']) q(id).disabled = !next;
+  };
+  return { rows, wire, read, show, state };
+}
+
+export const sameImage = (a, b) => (!a && !b) || (!!a && !!b && a.src === b.src && a.mode === b.mode && (a.bright || 0) === (b.bright || 0) &&
+  (a.contrast || 0) === (b.contrast || 0) && (a.effect || 'REAL_PIC') === (b.effect || 'REAL_PIC'));
 
 // -------------------------------------------------------- page border --
 
@@ -190,8 +276,11 @@ export function openPageBorderDialog(editor) {
   ];
   let shown = first;
   let init = initFor(first);
+  const imageOf = e => editor.doc.borderFills[e.borderFill]?.image || null;
+  const pictures = pictureFillPanel(editor, imageOf(first));
   const dlg = open(editor, {
-    id: 'pageborder-dialog', title: '쪽 테두리/배경', okLabel: '설정', tabs: [['테두리/배경', rows1], ['위치', rows2]],
+    id: 'pageborder-dialog', title: '쪽 테두리/배경', okLabel: '설정',
+    tabs: [['테두리/배경', rows1], ['위치', rows2], ['배경 그림', pictures.rows]],
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const which = q('pb-apply').value;
@@ -201,7 +290,10 @@ export function openPageBorderDialog(editor) {
         return mm(shown.offset[i]) === v ? shown.offset[i] : toUnits(v);
       });
       if (off.some(v => !Number.isFinite(v) || v < 0 || v > 60000)) return '간격은 0에서 200 mm 사이여야 합니다.';
-      const bf = sameBorder(value, init) && editor.doc.borderFills[shown.borderFill] ? shown.borderFill : borderFillFor(editor, shown.borderFill, value);
+      const image = pictures.read(d);
+      value.image = image;
+      const bf = sameBorder(value, init) && sameImage(image, imageOf(shown)) && editor.doc.borderFills[shown.borderFill] ? shown.borderFill
+        : borderFillFor(editor, shown.borderFill, value);
       const entry = { borderFill: bf, textBorder: q('pb-pos').value, headerInside: q('pb-header').checked,
         footerInside: q('pb-footer').checked, fillArea: q('pb-area').value, offset: off };
       editor.setPageBorder(which, entry, { all: q('pb-scope').value === 'all', showFirst: q('pb-first').checked });
@@ -209,11 +301,13 @@ export function openPageBorderDialog(editor) {
     },
   });
   panel.wire(dlg);
+  pictures.wire(dlg);
   // choosing 홀수쪽/짝수쪽 shows what those pages have now
   dlg.querySelector('#pb-apply').addEventListener('change', e => {
     const q = id => dlg.querySelector(`#${id}`);
     shown = effectiveEntry(editor.doc, sec, e.target.value) || shown;
     init = initFor(shown);
+    pictures.show(dlg, imageOf(shown));
     for (const [k] of SIDE_LABELS) {
       q(`pb-${k}-type`).value = init.sides[k].type;
       q(`pb-${k}-width`).value = String(init.sides[k].width);
@@ -228,4 +322,57 @@ export function openPageBorderDialog(editor) {
     ['left', 'right', 'top', 'bottom'].forEach((k, i) => { q(`pb-off-${k}`).value = String(mm(shown.offset[i])); });
   });
   return dlg;
+}
+
+// ------------------------------------------------------------ 워터마크 --
+//
+// 쪽 > 워터마크…: a picture chosen from a file becomes the background picture of the pages (쪽 테두리/배경 > 배경 그림),
+// centred, with the watermark look (밝기 70, 대비 -70). It keeps the border lines and background colour the page has.
+
+const WATERMARK_AREA = 'PAPER';
+
+export function hasWatermark(editor) {
+  const sec = editor.doc.sections[editor.pageSection()];
+  const e = sec && effectiveEntry(editor.doc, sec, 'BOTH');
+  return !!(e && editor.doc.borderFills[e.borderFill]?.image);
+}
+
+// Make `info` ({id, width, height}: an uploaded image) the page watermark of the caret's section.
+export function setWatermark(editor, info) {
+  const sec = editor.doc.sections[editor.pageSection()];
+  const first = effectiveEntry(editor.doc, sec, 'BOTH') || { ...DEFAULT_ENTRY, borderFill: Number(Object.keys(editor.doc.borderFills)[0]) || 1 };
+  const image = watermarkImage({ src: info.id, mode: 'CENTER', dim: [info.width, info.height] });
+  const bf = editor.borderFillWith(first.borderFill, { image });
+  editor.setPageBorder('BOTH', { ...first, borderFill: bf, fillArea: first.fillArea || WATERMARK_AREA, offset: [...first.offset] });
+  return bf;
+}
+
+// Take the picture of the page background away (the lines and colour stay).
+export function clearWatermark(editor) {
+  const sec = editor.doc.sections[editor.pageSection()];
+  const first = effectiveEntry(editor.doc, sec, 'BOTH');
+  if (!first || !editor.doc.borderFills[first.borderFill]?.image) return false;
+  const bf = editor.borderFillWith(first.borderFill, { image: null });
+  editor.setPageBorder('BOTH', { ...first, borderFill: bf, offset: [...first.offset] });
+  return true;
+}
+
+// Ask for an image file, upload it and make it the watermark.
+export function openWatermark(editor, { toast = () => {} } = {}) {
+  document.getElementById('wm-file')?.remove();
+  const input = h('input', { id: 'wm-file', type: 'file', accept: 'image/png,image/jpeg,image/gif,image/bmp', hidden: true });
+  document.body.append(input);
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0];
+    input.remove();
+    if (!f) return;
+    try {
+      setWatermark(editor, await editor.uploadImage(f));
+      toast('쪽 배경에 워터마크 그림을 넣었습니다.');
+    } catch (err) {
+      toast(`워터마크를 넣을 수 없습니다: ${err.message}`, 'error');
+    }
+  });
+  input.click();
+  return input;
 }

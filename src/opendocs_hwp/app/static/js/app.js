@@ -705,6 +705,7 @@ async function uploadImage(blob) {
   if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
   return data;
 }
+editor.uploadImage = uploadImage; // (쪽 테두리/배경의 배경 그림, 워터마크)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
 const numberingUi = setupNumberingUi({ editor, upload: uploadImage, toast });

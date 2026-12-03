@@ -35,7 +35,7 @@ export const MENUS = [
     { label: '개체', items: ['format.object', 'format.select', 'format.group', 'format.ungroup', '-',
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
   { label: '쪽', items: [
-    'page.setup', 'page.border', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
+    'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
     'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
     'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'file.recover'] },

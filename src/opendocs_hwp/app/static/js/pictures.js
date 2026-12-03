@@ -192,7 +192,7 @@ const methods = {
       zOrder: this.nextZ(doc), outMargin: [0, 0, 0, 0], angle: 0, flipH: false, flipV: false, cur: [width, height],
       imgDim: [Math.max(1, info.width) * PX_PER_IMAGE_PIXEL, Math.max(1, info.height) * PX_PER_IMAGE_PIXEL],
       crop: [0, 0, Math.max(1, info.width) * PX_PER_IMAGE_PIXEL, Math.max(1, info.height) * PX_PER_IMAGE_PIXEL],
-      orig: [width, height], m: [1, 0, 0, 0, 1, 0],
+      orig: [width, height], m: [1, 0, 0, 0, 1, 0], bright: 0, contrast: 0, effect: 'REAL_PIC', alpha: 0, fx: {},
       pos: { vertRelTo: 'PARA', vertAlign: 'TOP', horzRelTo: 'COLUMN', horzAlign: 'LEFT', vertOffset: 0, horzOffset: 0,
         flowWithText: true, textWrap: 'SQUARE' },
     };
