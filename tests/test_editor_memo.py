@@ -410,3 +410,31 @@ def test_files_with_dutmal_and_compose_from_hancom(server, tmp_path, name, kind)
     status, saved, _ = request(server, "POST", f"/api/doc/{again['id']}/save", {"model": again["model"], "path": str(out)})
     assert status == 200, saved
     assert [it[kind] for it in of_kind(check(out, False), kind)] == [it[kind] for it in of_kind(back, kind)]
+
+
+# -- HWP 5.0 does not get new memos (한글 rejected the guessed layout) -------------------------------
+
+
+def test_hwp5_refuses_new_memos_with_a_message(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(memo, "WRITE_HWP5", False)
+    path = make_file(tmp_path, True)
+    doc = open_doc(server, path)
+    before = path.read_bytes()
+    status, body, _ = request(server, "POST", f"/api/doc/{doc['id']}/save",
+                              {"model": with_items(doc["model"], memo_items())})
+    assert status == 400 and "메모는 HWP 5.0" in str(body) and path.read_bytes() == before
+    # the adapter is as before: the same save without the memo works
+    save(server, doc, with_items(doc["model"], [{"t": "다음", "cs": 0}]))
+
+
+def test_hwpx_memo_to_hwp_conversion_is_refused_and_hwpx_keeps_memos(server, tmp_path, monkeypatch):
+    path = make_file(tmp_path, False)
+    doc = open_doc(server, path)
+    save(server, doc, with_items(doc["model"], memo_items()))
+    assert len(memos(check(path, False))) == 1
+    monkeypatch.setattr(memo, "WRITE_HWP5", False)
+    from opendocs_hwp.hwp5.records import HwpError
+    from opendocs_hwp.hwp5.writer import hwpx_to_hwp
+
+    with pytest.raises(HwpError, match="메모"):
+        hwpx_to_hwp(path.read_bytes())

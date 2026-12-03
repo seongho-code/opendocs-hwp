@@ -494,33 +494,20 @@ class Section:
     # -- section and column definitions --
 
     def column_def(self, d: bytes) -> Element:
-        attr, gap = struct.unpack_from("<HH", d, 4) if len(d) >= 8 else (4, 0)
-        count = max(attr >> 2 & 0xFF, 1)
-        same = bool(attr >> 12 & 1)
-        rest = d[8:]
-        widths: list[int] = []
-        gaps: list[int] = []
-        if not same:
-            size = len(rest) - 8
-            if size >= 4 * count:
-                pairs = struct.unpack_from(f"<{2 * count}H", rest)
-                widths, gaps = list(pairs[0::2]), list(pairs[1::2])
-            elif size >= 2 * count:
-                widths = list(struct.unpack_from(f"<{count}H", rest))
-                gaps = [gap] * (count - 1) + [0]
-            else:
-                same = True
+        f = R.parse_column_def(d)
+        attr, count, same, gap = f["attr"], f["count"], f["same"], f["gap"]
+        widths = [w for w, _g in f["pairs"]]
+        gaps = [g for _w, g in f["pairs"]]
         el = Element("hp:colPr", {"id": "", "type": pick(["NEWSPAPER", "BALANCED_NEWSPAPER", "PARALLEL"], attr & 3, "column type"),
                                   "layout": pick(["LEFT", "RIGHT", "MIRROR"], attr >> 10 & 3, "column layout"),
                                   "colCount": count, "sameSz": 1 if same else 0, "sameGap": gap})
         for w, g in zip(widths, gaps):
             el.sub("hp:colSz", {"width": w, "gap": g})
-        if len(rest) >= 8:
-            _a2, ltype, lwidth, lcolor = struct.unpack_from("<HBBI", rest, len(rest) - 8)
-            if ltype:
-                el.sub("hp:colLine", {"type": pick(BORDER_TYPES, ltype, "column line type"),
-                                      "width": WIDTHS[lwidth] if lwidth < len(WIDTHS) else WIDTHS[0],
-                                      "color": colorhex(lcolor, "#000000")})
+        ltype, lwidth, lcolor = f["line"]
+        if ltype:
+            el.sub("hp:colLine", {"type": pick(BORDER_TYPES, ltype, "column line type"),
+                                  "width": WIDTHS[lwidth] if lwidth < len(WIDTHS) else WIDTHS[0],
+                                  "color": colorhex(lcolor, "#000000")})
         return el
 
     def section_def(self, node: Node) -> Element:

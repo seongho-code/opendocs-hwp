@@ -138,17 +138,16 @@ def hwp5_data(cols: dict, old: bytes | None = None) -> bytes:
     attr = COLUMN_TYPES.index(c["type"]) | (c["count"] << 2) | (COLUMN_LAYOUTS.index(c["layout"]) << 10)
     attr |= (1 if c["same"] else 0) << 12
     high = 0
-    if old is not None and len(old) >= 8:
+    if old is not None and len(old) >= 6:
         attr |= struct.unpack_from("<H", old, 4)[0] & 0xE000  # bits 13-15
-        rest = old[8:]
-        if len(rest) >= 8:
-            high = struct.unpack_from("<H", rest, len(rest) - 8)[0]
-    data = _cid("cold") + struct.pack("<HH", attr, c["gap"] if c["same"] else 0)
-    if not c["same"]:
-        data += b"".join(struct.pack("<HH", w, g) for w, g in zip(c["widths"], c["gaps"]))
+        high = R.parse_column_def(old)["attr2"]
+    same = c["same"] or c["count"] < 2
+    if same:
+        attr |= 1 << 12
     line = c["line"]
-    data += struct.pack("<HBBI", high, BORDER_TYPES.index(line["type"]) if line else 0,
-                        LINE_WIDTHS.index(line["width"]) if line else 0, color(line["color"]) if line else 0)
+    return R.build_column_def(attr, same, c["gap"] if same else 0, high, list(zip(c["widths"], c["gaps"])),
+                              (BORDER_TYPES.index(line["type"]) if line else 0,
+                               LINE_WIDTHS.index(line["width"]) if line else 0, color(line["color"]) if line else 0))
     return data
 
 

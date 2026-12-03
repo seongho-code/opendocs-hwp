@@ -87,6 +87,8 @@ def check_conversions(tag: str, data: bytes, fmt: str) -> list[str]:
             back = hwpx_to_hwp(there)
             mids = [("hwpx", there), ("hwp", back)]
     except Exception as exc:  # a conversion that raises on a valid document is a bug
+        if "scroll bar" in str(exc) and fmt == "hwpx":
+            return []  # refused on purpose: HWP 5.0 cannot hold a scroll bar (formobj.SCROLLBAR_REFUSED)
         return [f"{tag}: conversion raised {type(exc).__name__}: {exc}"]
     original = flat_text(load(data).export())
     for kind, blob in mids:

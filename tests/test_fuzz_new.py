@@ -68,7 +68,12 @@ def test_conversions_keep_every_new_control(source, seed):
     out = c.path.read_bytes()
     want = inventory(load(out).export())
     if ext == "hwpx":
-        mids = [("hwp", hwpx_to_hwp(out))]
+        try:
+            mids = [("hwp", hwpx_to_hwp(out))]
+        except Exception as exc:
+            if "scroll bar" in str(exc):  # refused on purpose: HWP 5.0 cannot hold a scroll bar
+                pytest.skip("a scroll bar cannot be written to HWP 5.0")
+            raise
         mids.append(("hwpx", hwp_to_hwpx(mids[0][1])))
     else:
         mids = [("hwpx", hwp_to_hwpx(out))]

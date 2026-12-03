@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import struct
 
-from ..hwp5.shape_ext import (CONNECT_TYPES, SHADOW_TYPES, TEXTART_ALIGNS, TEXTART_SHAPES, TEXTART_STYLES,
+from ..hwp5.shape_ext import (CONNECT_TYPES, TEXTART_ALIAS, SHADOW_TYPES, TEXTART_ALIGNS, TEXTART_SHAPES, TEXTART_STYLES,
                               TEXTART_TYPES, textart_corners)
 from ..hwpx.xmlwriter import Element
 from .common import EditError
@@ -242,8 +242,9 @@ def hwpx_geometry(el: Element, spec: dict) -> None:
         w, h = spec["orig"]
         for k, (x, y) in enumerate(ta["pts"] or textart_corners(ta["textShape"], w, h)):
             el.sub(f"hc:pt{k}", {"x": x, "y": y})
-        el.sub("hp:textartPr", {"fontName": ta["fontName"], "fontStyle": ta["fontStyle"], "fontType": ta["fontType"],
-                                "textShape": ta["textShape"], "lineSpacing": ta["lineSpacing"],
+        el.sub("hp:textartPr", {"fontName": ta["fontName"], "fontStyle": ta["fontStyle"], "fontType": "HFT" if ta["fontType"] == "HTF" else ta["fontType"],
+                                # OWPML knows only the 55 names of 한글; our own presets (PLAIN ...) are drawn sheared
+                                "textShape": TEXTART_ALIAS.get(ta["textShape"], ta["textShape"]), "lineSpacing": ta["lineSpacing"],
                                 "charSpacing": ta["charSpacing"], "align": ta["align"]})
 
 
