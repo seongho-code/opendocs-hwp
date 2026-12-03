@@ -17,6 +17,7 @@ import * as M from './model.js';
 import { defineMasterCommands } from './masterpage.js';
 import { defineNoteCommands } from './noteshape.js';
 import { defineMemoCommands } from './cmd-memo.js';
+import { defineFieldCommands } from './cmd-fields.js';
 
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
@@ -226,6 +227,7 @@ export function defineBuiltins(registry, app) {
 
   defineNumberingCommands(registry, app);
   defineMemoCommands(registry, app); // 메모, 덧말, 글자 겹치기, 상용구
+  defineFieldCommands(registry, app); // 필드 입력, 상호 참조, 찾아보기, 계산식
 
   // buttons whose module keeps aria-pressed itself
   for (const id of ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon', 'insert.curve',

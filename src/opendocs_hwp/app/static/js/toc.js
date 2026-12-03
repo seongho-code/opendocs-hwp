@@ -34,8 +34,8 @@ function bookmarkItems(doc) {
   return out;
 }
 
-const nextNumber = (doc, re, group = 1) => 1 + Math.max(0, ...bookmarkItems(doc).map(b => Number((re.exec(b.it.name || '') || [])[group]) || 0));
-const newBookmark = (cs, name) => { const tmp = M.newTmp(); return { tmp, c: `~${tmp}`, cs, kind: 'bookmark', name }; };
+export const nextNumber = (doc, re, group = 1) => 1 + Math.max(0, ...bookmarkItems(doc).map(b => Number((re.exec(b.it.name || '') || [])[group]) || 0));
+export const newBookmark = (cs, name) => { const tmp = M.newTmp(); return { tmp, c: `~${tmp}`, cs, kind: 'bookmark', name }; };
 
 // Entries of a kind: [{list, para, level, text, number}] with the paragraph (`p`) a bookmark has to go into.
 function entriesOf(editor, kind, maxLevel) {
@@ -61,7 +61,7 @@ function entriesOf(editor, kind, maxLevel) {
 }
 
 // The tab definition id with one RIGHT item at `pos` and a dot leader (made when missing).
-function ensureTab(doc, pos, leader) {
+export function ensureTab(doc, pos, leader) {
   const defs = doc.tabDefs || (doc.tabDefs = []);
   let k = defs.findIndex(t => !t.autoLeft && !t.autoRight && t.tabs?.length === 1 && t.tabs[0].pos === pos &&
     t.tabs[0].type === 'RIGHT' && t.tabs[0].leader === leader);
@@ -79,7 +79,7 @@ function entryShape(editor, doc, base, width, leader) {
     heading: { type: 'NONE', id: 0, level: 0 } });
 }
 
-function bodyWidth(editor, si) {
+export function bodyWidth(editor, si) {
   return Math.round(geometry(editor.doc.sections[si]).body.w);
 }
 
@@ -161,7 +161,7 @@ export function findBlocks(doc) {
 }
 
 // An editor-like view (doc, env, layout) of `doc`, for reading headings and pages out of a document that is not shown.
-function viewOf(editor, doc) {
+export function viewOf(editor, doc) {
   if (doc === editor.doc) return editor;
   const env = makeEnv(doc, { binUrl: editor.binUrl });
   return { doc, env, layout: layoutDocument(doc, env), binUrl: editor.binUrl };

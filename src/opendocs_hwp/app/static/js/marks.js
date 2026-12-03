@@ -14,6 +14,7 @@
 import * as M from './model.js';
 import { caretRect } from './layout.js';
 import { charGroups, recentChars, rememberChars, DATE_FORMATS, formatDate } from './charmap.js';
+import { DATE_PATTERNS, formatPattern, FIELD_LABEL, COMPUTED } from './docfields.js';
 
 export const LINK_COLOR = '#0000FF';
 export const GUIDE_COLOR = '#FF0000';
@@ -505,7 +506,7 @@ function markerList(doc) {
   let out = markerCache.get(doc);
   if (out) return out;
   out = [];
-  const TYPES = { HYPERLINK: ['하이퍼링크', 'link'], CLICK_HERE: ['누름틀', 'click'] };
+  const TYPES = { HYPERLINK: ['하이퍼링크', 'link'], CLICK_HERE: ['누름틀', 'click'], ...Object.fromEntries(COMPUTED.map(t => [t, [FIELD_LABEL[t], 'click']])) };
   for (const [list, info] of M.indexOf(doc).lists) {
     info.paragraphs.forEach((p, para) => {
       const ends = new Map(M.fieldSpans(p).map(s => [s.ei, s.begin.fieldType]));
@@ -515,6 +516,7 @@ function markerList(doc) {
           const at = { list, para, off };
           if (it.kind === 'bookmark') out.push({ ...at, label: `책갈피 ${it.name || ''}`, cls: 'bookmark' });
           else if (it.kind === 'comment') out.push({ ...at, label: '숨은 설명', cls: 'comment' });
+          else if (it.kind === 'indexMark') out.push({ ...at, label: `찾아보기 ${it.first || ''}${it.second ? ` / ${it.second}` : ''}`, cls: 'bookmark' });
           else if (it.kind === 'fieldBegin' && TYPES[it.fieldType]) out.push({ ...at, label: `${TYPES[it.fieldType][0]} 시작`, cls: TYPES[it.fieldType][1] });
           else if (it.kind === 'fieldEnd' && TYPES[ends.get(i)]) out.push({ ...at, label: `${TYPES[ends.get(i)][0]} 끝`, cls: TYPES[ends.get(i)][1] });
         }
@@ -748,10 +750,18 @@ export function setupMarksUi({ editor, toast, $ }) {
     const list = h('select', { id: 'dt-list', size: String(Math.min(DATE_FORMATS.length, 10)), class: 'dt-list' });
     DATE_FORMATS.forEach((f, i) => list.append(h('option', { value: String(i), text: formatDate(f, now) })));
     list.value = '0';
+    // 날짜 코드: the date as a field (docfields.js) that is made again when the file is opened and by 필드 새로 고침
+    const asField = h('input', { id: 'dt-field', type: 'checkbox' });
     openForm(editor, {
       id: 'date-dialog', title: '날짜/시간 넣기', okLabel: '넣기',
-      body: h('div', { class: 'grid' }, h('div', { class: 'row list' }, h('span', { class: 'lbl', text: '모양' }), list)),
-      ok: () => { editor.insertSpecial(formatDate(DATE_FORMATS[Number(list.value)], new Date())); return null; },
+      body: h('div', { class: 'grid' }, h('div', { class: 'row list' }, h('span', { class: 'lbl', text: '모양' }), list),
+        row('날짜 필드로 넣기 (열 때 바뀜)', asField)),
+      ok: () => {
+        const at = Number(list.value);
+        if (asField.checked) return editor.insertComputedField({ fieldType: 'DATE', command: DATE_PATTERNS[at], text: formatPattern(DATE_PATTERNS[at], new Date()) });
+        editor.insertSpecial(formatDate(DATE_FORMATS[at], new Date()));
+        return null;
+      },
     });
     list.focus();
     list.addEventListener('dblclick', () => document.getElementById('date-dialog-ok')?.click());

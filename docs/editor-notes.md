@@ -1077,3 +1077,44 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - 개체 속성 대화상자에서 글자 모양(`charShape`)·테두리 종류·위치·글 어울림은 고치지 않습니다. 새 개체는 글자처럼 취급(`treatAsChar`)으로만 만듭니다.
 - 한글 뷰어에서의 표시는 확인하지 않았습니다. 시험: `tests/test_editor_forms.py`(속성 문자열 왕복, 레코드, 두 형식의 읽기·저장·거부, 변환, 선택적으로 hwpxlib 시험 파일은
   `OPENDOCS_HWP_FORM_SAMPLES`), `tests/test_editor_forms_e2e.py`(Chrome: 그리기, 눌러서 바꾸기, 라디오 그룹, 입력·콤보, 메뉴, 대화상자, 저장).
+
+## 필드: 상호 참조, 문서 필드, 계산식, 찾아보기
+
+태그: [스펙] 공개 스펙에 있음, [관찰] 한글이 저장한 시험 파일에서 확인, [추정] 위 둘로 확인하지 못해 이 편집기가 정한 것.
+
+### 모델
+- 필드는 모두 같은 `fieldBegin`/`fieldEnd` 쌍입니다. 새 종류는 `fieldType`이 `CROSSREF`(`%xrf`), `FORMULA`(`%fmu`), `DATE`(`%dte`), `DOC_DATE`(`%ddt`), `PATH`(`%pat`),
+  `SUMMERY`(`%smr`), `USER_INFO`(`%usr`)이고 명령 문자열을 `command`에 담습니다(길이 2000 이하, 서버가 종류별로 접두사를 검사: FORMULA는 `=`, SUMMERY·USER_INFO는 `$`,
+  CROSSREF는 `Crossref:set:`). 이전에는 `%smr`가 알 수 없는 필드였고 이제 `SUMMERY`로 읽습니다.
+- 찾아보기 표시는 `kind: "indexMark"`(HWPX `hp:indexmark`, HWP5 `idxm`)에 `first`, `second`(각 255자 이하)가 있습니다. 새 컨트롤은 기존 규약(`tmp` → `created` → `~tmp`)을 따릅니다.
+- 글 자리 규칙: 계산하는 필드(위 7종 중 `idxm` 제외)의 보이는 글은 필드 안의 보통 글이고, 저장할 때 그 글이 그대로 저장됩니다.
+
+### 파일 모양
+- HWPX [스펙+추정]: `hp:fieldBegin type="…"`에 `Prop`=8, `Command`(`xml:space="preserve"`) 매개변수, 끝은 `hp:fieldEnd beginIDRef`. 찾아보기는 `hp:indexmark` 아래 `hp:firstKey`, `hp:secondKey`.
+- HWP5 [스펙]: `CTRL_HEADER` = 컨트롤 id + 속성 u32 + 속성 바이트 + 명령(WORD 길이 + WCHAR) + 인스턴스 id + 0, 끝은 글자 제어 코드 4. `idxm`은 id + 첫째 키(WORD 길이 + WCHAR) + 둘째 키 + 더미 WORD,
+  본문에는 제어 코드 22. 쓰기(`hwp5/writer.py`)는 더미 WORD를 붙이도록 고쳤습니다.
+- [관찰] 한글이 저장한 명령은 `basic_필드.hwp`의 `%smr`에서 `$author`(속성 8) 하나만 봤습니다. 나머지 종류의 명령 문법은 모두 [추정]입니다.
+
+### 명령 문법 [추정]
+- 문서 필드: SUMMERY `$title $author …`, USER_INFO `$user_name …`, PATH `$name $path`, DATE `yyyy-MM-dd`(15가지 날짜 모양 목록), DOC_DATE `created:` 또는 `modified:` + 날짜 모양.
+- 계산식: `=식;모양`. 모양은 `#,##0.00`(쉼표 + 소수점 자리), `G`(자동, 최대 6자리). 식은 `A1`, 범위 `A1:B3`, `ABOVE LEFT BELOW RIGHT`, 사칙·`^`·`%`·비교, 함수
+  SUM AVG PRODUCT MIN MAX COUNT ABS INT TRUNC ROUND ROUNDUP ROUNDDOWN SQRT MOD POW EXP LN LOG SIGN CEILING FLOOR PI IF AND OR NOT(인자 구분은 `,` 또는 `;`).
+  빈 칸·글 칸은 0으로 세지 않고 건너뜁니다. 오류는 글 `#0으로 나눔`, `#순환 참조`, `#수식 오류…`로 빨갛게 보입니다.
+- 상호 참조: `Crossref:set:<길이>:Kind:wstring:<n>:<종류> Target:wstring:<n>:<책갈피> Show:wstring:<n>:<page|number|text|pos>`(누름틀과 같은 `이름:wstring:길이:값` 목록). 표·그림·수식·각주·미주·제목은
+  보이지 않는 책갈피 `_Ref<n>`을 붙여 가리킵니다(차례의 `_Toc<n>`과 같은 방식).
+- 찾아보기: 만든 곳을 표시하는 책갈피 `_IdxBlock<n>_<옵션>` / `_IdxEnd<n>` [추정].
+
+### 편집기
+- 계산하는 필드는 조판 뒤에 다시 계산합니다(`docfields.js` settleFields, 최대 3번 반복, 같은 되돌리기 단계 안에서 문서를 바꿔 끼움). 열 때는 계산한 값이 문서를 "고침" 상태로 만들지 않습니다
+  (`editor.saved`를 맞춤). F9(`field.refresh`)은 한 되돌리기 단계로 모두 새로 만듭니다. 필드 한가운데서 Enter는 필드 뒤에서 줄을 나눕니다(서버가 시작과 끝을 한 문단에 요구).
+- 입력 > 필드 입력(`insert.field`), 상호 참조(`insert.xref`: ⌘/Ctrl+클릭으로 대상으로 이동, 대상이 없으면 `오류! 참조 대상을 찾을 수 없습니다.`를 빨갛게),
+  찾아보기 표시(`insert.indexmark`: 선택한 글이 첫째 키 기본값), 찾아보기 만들기(`insert.index`, 새로 고침 `insert.indexrefresh`: 차례처럼 보통 문단으로 만들고 ㄱ·ABC·숫자 묶음 머리글,
+  둘째 키 들여쓰기, 쪽 번호와 연속 쪽 묶음 `3–5`, 채움 모양 선택). 표 > 계산식(`table.formula`, 표 안에서만). 날짜/시간 넣기는 그대로 글을 넣고 "날짜 필드로 넣기" 확인란만 추가했습니다.
+  표 > 블록 합계·평균·곱은 그대로(필드 없이 숫자만 씀).
+- 새 명령은 메뉴에만 있고 리본 버튼은 없습니다(`noRibbon`).
+
+### 한계
+- 한글에서 위 새 필드를 열어 보지 않았고(뷰어 확인 안 함) 명령 문법이 한글과 같은지는 알 수 없습니다. 한글이 쓴 `CROSSREF`·`FORMULA`는 모양이 다르면 글만 보이고 새로 계산하지 않습니다.
+- 계산식은 같은 표 안의 칸만 읽고 한글의 모든 함수(통계·재무)는 없습니다. 상호 참조는 쪽 번호·번호·내용·위/아래만, 바깥 문서 참조는 없습니다.
+- 찾아보기 표시는 본문(머리글·각주 제외)만 모읍니다.
+- 시험: `tests/test_editor_docfields.py`(서버, 두 형식, 변환), `tests/test_formula_engine.py` + `tests/formula_check.mjs`(node), `tests/test_editor_docfields_e2e.py`(Chrome: 대화상자, 실시간 갱신, 되돌리기, 저장).

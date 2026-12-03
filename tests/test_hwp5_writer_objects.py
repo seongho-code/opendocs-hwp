@@ -160,7 +160,7 @@ def test_bookmark_and_hidden_comment_and_index_mark():
     assert bokm.data == b"mkob" and recs[k + 1].data == (
         struct.pack("<HhHHHH", 0x021B, 1, 0, 0x4000, 1, 6) + "abc123".encode("utf-16-le"))
     (_, idxm), = find(f, "idxm")
-    assert idxm.data == b"mxdi" + wstr("ABC") + wstr("DEF") and len(idxm.data) == 20
+    assert idxm.data == b"mxdi" + wstr("ABC") + wstr("DEF") + b"\x00\x00" and len(idxm.data) == 22
     (k, tcmt), = find(f, "tcmt")
     assert tcmt.data == b"tmct"
     assert recs[k + 1].tag == R.TAG_LIST_HEADER and len(recs[k + 1].data) == 16

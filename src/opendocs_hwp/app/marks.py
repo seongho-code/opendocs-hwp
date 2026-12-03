@@ -40,13 +40,22 @@ from . import memo as MEMO
 HP = "{%s}" % ns.HP
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
-MARK_KINDS = {"fieldBegin", "fieldEnd", "bookmark", "comment"}
-NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE", "MEMO")
+MARK_KINDS = {"fieldBegin", "fieldEnd", "bookmark", "comment", "indexMark"}
+#: Computed fields (한글's 문서 필드, 계산식, 상호 참조): the text between begin and end is the value shown, the
+#: ``command`` says how it is made (js/docfields.js, js/formula.js, js/xref.js). [추정] except ``$author`` of
+#: 문서 요약, which basic_필드.hwp has.
+GENERIC_FIELDS = ("CROSSREF", "DATE", "DOC_DATE", "PATH", "SUMMERY", "USER_INFO", "FORMULA")
+NEW_FIELD_TYPES = ("HYPERLINK", "CLICK_HERE", "MEMO") + GENERIC_FIELDS
+COMMAND_MAX = 2000
+INDEX_KEY_MAX = 255
+#: The ``Prop`` parameter / "other property" byte of a computed field: 8 as in the 문서 요약 field of
+#: basic_필드.hwp. [추정] for the other kinds.
+GENERIC_PROP = 8
 FIELD_DIRTY = 1 << 15
 ID_BASE = 1_000_000_000
 LINK_SCHEMES = {"http", "https", "ftp", "mailto"}
 #: ``fieldid`` attribute 한글 writes for a field type (observed in HWPX files).
-FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811", "MEMO": ""}  # a memo uses its own id
+FIELD_IDS_HWPX = {"HYPERLINK": "627600491", "CLICK_HERE": "627272811", "MEMO": "", **{t: "" for t in GENERIC_FIELDS}}
 DEFAULT_LINK_FLAGS = ";1;0;0;"
 NAME_MAX = 255
 TARGET_MAX = 2000
@@ -160,6 +169,22 @@ def check_target(target: object) -> str:
     return target
 
 
+def check_command(ftype: str, command: object) -> str:
+    """The command string of a computed field: its length and the start every command of its kind has."""
+    command = _clean(command, "field command", 1, COMMAND_MAX, strip=False)
+    if ftype == "FORMULA" and not command.startswith("="):
+        raise EditError("bad formula: it has to start with =")
+    if ftype in ("SUMMERY", "USER_INFO") and not command.startswith("$"):
+        raise EditError(f"bad {ftype} command: it has to start with $")
+    if ftype == "CROSSREF" and not command.startswith("Crossref:set:"):
+        raise EditError("bad cross reference command")
+    return command
+
+
+def check_index_key(value: object, what: str, low: int) -> str:
+    return _clean(value if value is not None else "", what, low, INDEX_KEY_MAX)
+
+
 def check_field_name(name: object) -> str:
     return _clean(name or "", "field name", 0, NAME_MAX)
 
@@ -175,6 +200,9 @@ def check_item(it: dict) -> None:
             check_target(it.get("target"))
         elif ftype == "MEMO":
             MEMO.check_item(it)
+        elif ftype in GENERIC_FIELDS:
+            check_command(ftype, it.get("command"))
+            check_field_name(it.get("name"))
         else:
             _clean(it.get("guide", ""), "guide text", 0, TEXT_MAX, strip=False)
             _clean(it.get("memo", ""), "memo", 0, TEXT_MAX, strip=False)
@@ -186,6 +214,9 @@ def check_item(it: dict) -> None:
             raise EditError("a field end needs the tmp id of its field begin")
     elif kind == "bookmark":
         check_bookmark_name(it.get("name"))
+    elif kind == "indexMark":
+        check_index_key(it.get("first"), "index key", 1)
+        check_index_key(it.get("second"), "second index key", 0)
     elif kind == "comment":
         lists = it.get("lists")
         if not (isinstance(lists, list) and len(lists) == 1 and isinstance(lists[0], dict) and lists[0].get("paragraphs")):
@@ -247,12 +278,12 @@ def check_model(model: dict, names: dict[str, str]) -> None:
 def _edit_fields(it: dict, ftype: str | None) -> tuple[str, ...]:
     """The editor fields an existing control may carry besides the ones the file has."""
     return {"CLICK_HERE": ("dirty", "guide", "memo", "name"), "HYPERLINK": ("target",), "BOOKMARK": ("name",),
-            "MEMO": MEMO.FIELDS}.get(
+            "MEMO": MEMO.FIELDS, **{t: ("command",) for t in GENERIC_FIELDS}}.get(
         ftype or "", ())
 
 
 def _refuse_extras(it: dict, allowed: tuple[str, ...]) -> None:
-    for key in ("dirty", "guide", "memo", "target", "author", "date"):
+    for key in ("dirty", "guide", "memo", "target", "author", "date", "command", "first", "second"):
         if key in it and key not in allowed:
             raise EditError(f"{it.get('c')} cannot carry {key}")
 
@@ -338,6 +369,7 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     ftype = it["fieldType"]
     click = ftype == "CLICK_HERE"
     memo = ftype == "MEMO"
+    generic = ftype in GENERIC_FIELDS
     attrs = {"id": str(fid), "type": ftype, "name": it.get("name") or "", "editable": "1" if click or memo else "0",
              "dirty": "1" if it.get("dirty") else "0", "zorder": "-1", "fieldid": FIELD_IDS_HWPX[ftype] or str(fid)}
     if click:
@@ -350,7 +382,10 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
         p.text = text
         return p
 
-    if memo:
+    if generic:
+        add("Prop", str(GENERIC_PROP), False)
+        add("Command", it["command"]).set(XML_SPACE, "preserve")
+    elif memo:
         add("Prop", "0", False)
         add("Command", "")
         add("Author", it.get("author", ""))
@@ -385,6 +420,10 @@ def build_hwpx(ad, it: dict) -> ET.Element:
     refs = _hwpx_known(ad)
     if kind == "bookmark":
         ET.SubElement(ctrl, HP + "bookmark", {"name": it["name"]})
+    elif kind == "indexMark":
+        mark = ET.SubElement(ctrl, HP + "indexmark")
+        ET.SubElement(mark, HP + "firstKey").text = it["first"]
+        ET.SubElement(mark, HP + "secondKey").text = it.get("second") or ""
     elif kind == "comment":
         holder = ET.SubElement(ctrl, HP + "hiddenComment")
         _hwpx_sub(ad, holder, it["lists"][0], "TOP", 0, 0)
@@ -417,6 +456,20 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
             bm.set("name", new)
             return True
         return False
+    mark = el if el.tag == HP + "indexmark" else el.find(HP + "indexmark")
+    if mark is not None:
+        _refuse_extras(it, ("first", "second"))
+        changed = False
+        for key, tag, low in (("first", "firstKey", 1), ("second", "secondKey", 0)):
+            sub = mark.find(HP + tag)
+            now = (sub.text or "") if sub is not None else ""
+            new = _wanted(it, key, now, lambda v, low=low, key=key: check_index_key(v, "index key", low))
+            if new is not None:
+                if sub is None:
+                    sub = ET.SubElement(mark, HP + tag)
+                sub.text = new
+                changed = True
+        return changed
     field = el if el.tag == HP + "fieldBegin" else el.find(HP + "fieldBegin")
     if field is None:
         _refuse_extras(it, ())
@@ -446,6 +499,12 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
         new_name = _wanted(it, "name", field.get("name", ""), check_field_name)
         if new_name is not None:
             field.set("name", new_name)
+            changed = True
+    elif ftype in GENERIC_FIELDS:
+        new = _wanted(it, "command", command, lambda v, t=ftype: check_command(t, v))
+        if new is not None:
+            _set_param(field, "Command", new)
+            _param(field, "Command").set(XML_SPACE, "preserve")
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_hwpx(field)
@@ -491,6 +550,22 @@ def _hwp5_state(ad) -> dict:
             visit(roots)
         ad._marks = {"id": top, "begin": {}}
     return ad._marks
+
+
+#: HWP 5.0 control id -> field type of the computed fields (the ids of hwp5/writer.py FIELD_IDS).
+HWP5_GENERIC = {"%smr": "SUMMERY", "%usr": "USER_INFO", "%dte": "DATE", "%ddt": "DOC_DATE", "%pat": "PATH",
+                "%fmu": "FORMULA", "%xrf": "CROSSREF"}
+
+
+def hwp5_index_keys(data: bytes) -> tuple[str, str]:
+    """(first key, second key) of an ``idxm`` CTRL_HEADER (spec table 149)."""
+    try:
+        (n1,) = struct.unpack_from("<H", data, 4)
+        first = data[6: 6 + 2 * n1].decode("utf-16-le", "replace")
+        (n2,) = struct.unpack_from("<H", data, 6 + 2 * n1)
+        return first, data[8 + 2 * n1: 8 + 2 * n1 + 2 * n2].decode("utf-16-le", "replace")
+    except struct.error:
+        return "", ""
 
 
 def hwp5_command(data: bytes) -> str:
@@ -554,6 +629,10 @@ def build_hwp5(ad, it: dict, level: int):
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, cid))
         node.children.append(Node(R.Record(R.TAG_CTRL_DATA, level + 1, SectionWriter.param_set(it["name"]))))
         raw = _ctrl_chars(22, cid)
+    elif kind == "indexMark":
+        cid = _cid("idxm")
+        node = Node(R.Record(R.TAG_CTRL_HEADER, level, cid + _wstr(it["first"]) + _wstr(it.get("second") or "") + b"\x00\x00"))
+        raw = _ctrl_chars(22, cid)
     elif kind == "comment":
         cid = _cid("tcmt")
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, cid))
@@ -564,11 +643,13 @@ def build_hwp5(ad, it: dict, level: int):
         cid = _cid(FIELD_IDS[ftype])
         click = ftype == "CLICK_HERE"
         attr = (1 if click else 0) | (FIELD_DIRTY if it.get("dirty") else 0)
-        prop = 9 if click else 0
+        prop = 9 if click else GENERIC_PROP if ftype in GENERIC_FIELDS else 0
         memo = ftype == "MEMO"
         if memo:
             attr, prop = 1, 0
             command = MEMO.command(it.get("author", ""), it.get("date", ""))
+        elif ftype in GENERIC_FIELDS:
+            command = it["command"]
         else:
             command = click_command(it.get("guide", ""), it.get("memo", "")) if click else link_command(it["target"])
         state["id"] += 1
@@ -609,10 +690,21 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
             _set_hwp5_name(node, new)
             return True
         return False
+    if cid == "idxm":
+        _refuse_extras(it, ("first", "second"))
+        first, second = hwp5_index_keys(data)
+        new_first = _wanted(it, "first", first, lambda v: check_index_key(v, "index key", 1))
+        new_second = _wanted(it, "second", second, lambda v: check_index_key(v, "index key", 0))
+        if new_first is not None or new_second is not None:
+            tail = data[4 + 2 + 2 * len(first.encode("utf-16-le")) // 2 + 2 + 2 * len(second.encode("utf-16-le")) // 2:]
+            node.rec.data = (data[:4] + _wstr(first if new_first is None else new_first)
+                             + _wstr(second if new_second is None else new_second) + (tail or b"\x00\x00"))
+            return True
+        return False
     if not cid.startswith("%") or len(data) < 11:
         _refuse_extras(it, ())
         return False
-    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO"}.get(cid)
+    ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", **HWP5_GENERIC}.get(cid)
     _refuse_extras(it, _edit_fields(it, ftype))
     command = hwp5_command(data)
     (attr,) = struct.unpack_from("<I", data, 4)
@@ -631,6 +723,11 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         new_name = _wanted(it, "name", hwp5_name(node) or "", check_field_name)
         if new_name is not None:
             _set_hwp5_name(node, new_name)
+            changed = True
+    elif ftype in GENERIC_FIELDS:
+        new = _wanted(it, "command", command, lambda v, t=ftype: check_command(t, v))
+        if new is not None:
+            data = _with_command(data, new)
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_command(command)

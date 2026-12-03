@@ -735,7 +735,7 @@ class SectionWriter:
         elif name == "indexmark":
             keys = [c.find(HP + k) for k in ("firstKey", "secondKey")]
             first, second = ((k.text or "") if k is not None else "" for k in keys)
-            para.control(22, _cid("idxm"), [_rec(R.TAG_CTRL_HEADER, 0, _cid("idxm") + _wstr(first) + _wstr(second))])
+            para.control(22, _cid("idxm"), [_rec(R.TAG_CTRL_HEADER, 0, _cid("idxm") + _wstr(first) + _wstr(second) + b"\x00\x00")])
         elif name == "hiddenComment":
             para.control(15, _cid("tcmt"), self.hidden_comment(c))
         elif name == "newNum":
