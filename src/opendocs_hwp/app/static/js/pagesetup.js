@@ -83,7 +83,7 @@ const methods = {
   // 구역 나누기: the text after the caret becomes a new section that starts on a new page. Only in the body.
   breakSection() {
     const info = M.indexOf(this.doc).lists.get(this.sel.focus.list);
-    if (!info || info.parent) return false;
+    if (!info || info.parent || info.zone !== 'body') return false;
     const { doc, pos } = this.withoutSelection(false);
     const si = M.indexOf(doc).lists.get(pos.list).sec;
     const sec = doc.sections[si];
@@ -135,7 +135,7 @@ const methods = {
   // Only paragraphs of a section's own body can hold them (the server refuses other places).
   canPlacePageControl() {
     const info = M.indexOf(this.doc).lists.get(this.sel.focus.list);
-    return !!info && !info.parent;
+    return !!info && !info.parent && info.zone === 'body';
   },
 
   // Put a `newNum` / `pageHiding` control at the caret (replacing the one of that kind already in the paragraph).

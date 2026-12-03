@@ -67,3 +67,8 @@ dialog[data-mode="save"] .files.recent-list { display: none; }
 dialog.fmt-dialog .ro { color: var(--text); }
 dialog.fmt-dialog textarea { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
 dialog.fmt-dialog .row input[type="checkbox"] { justify-self: start; }
+
+/* 바탕쪽 edit mode (js/masterpage.js) */
+#master-banner { display: flex; align-items: center; gap: 12px; padding: 4px 12px; background: #fff4d6; border-bottom: 1px solid #e6cf8a; font-size: 13px; }
+#master-banner[hidden] { display: none; }
+#master-banner button { margin-left: auto; padding: 2px 10px; }

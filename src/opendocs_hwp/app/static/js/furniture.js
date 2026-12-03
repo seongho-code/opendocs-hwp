@@ -9,7 +9,7 @@ import { geometry } from './layout.js';
 
 // Controls that lead the first paragraph of a section: new ones go after them.
 const LEAD = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'newNum', 'pageHiding', 'pageOddEven']);
-const NOTE_ZONES = new Set(['header', 'footer', 'footnote', 'endnote']);
+const NOTE_ZONES = new Set(['header', 'footer', 'footnote', 'endnote', 'master']);
 const NOTE_AREA_KINDS = new Set(['header', 'footer', 'footnote', 'endnote']);
 export const PAGE_TYPES = [['BOTH', '양쪽'], ['ODD', '홀수쪽'], ['EVEN', '짝수쪽']];
 export const NUMBER_POSITIONS = [
@@ -17,10 +17,17 @@ export const NUMBER_POSITIONS = [
   ['BOTTOM_LEFT', '왼쪽 아래'], ['BOTTOM_CENTER', '가운데 아래'], ['BOTTOM_RIGHT', '오른쪽 아래'],
   ['OUTSIDE_TOP', '바깥쪽 위'], ['OUTSIDE_BOTTOM', '바깥쪽 아래'], ['INSIDE_TOP', '안쪽 위'], ['INSIDE_BOTTOM', '안쪽 아래'],
 ];
+// Every number shape the layout can write (layout.js formatNumber); 십각형 원 (DECAGON_CIRCLE*) is kept by the
+// model but drawn as plain digits, so the dialog does not offer it.
 export const NUMBER_FORMATS = [
-  ['DIGIT', '1 2 3'], ['ROMAN_CAPITAL', 'Ⅰ Ⅱ Ⅲ'], ['ROMAN_SMALL', 'ⅰ ⅱ ⅲ'], ['LATIN_CAPITAL', 'A B C'],
-  ['LATIN_SMALL', 'a b c'], ['CIRCLED_DIGIT', '① ② ③'], ['HANGUL_SYLLABLE', '가 나 다'],
+  ['DIGIT', '1 2 3'], ['CIRCLED_DIGIT', '① ② ③'], ['ROMAN_CAPITAL', 'I II III'], ['ROMAN_SMALL', 'i ii iii'],
+  ['LATIN_CAPITAL', 'A B C'], ['LATIN_SMALL', 'a b c'], ['CIRCLED_LATIN_CAPITAL', 'Ⓐ Ⓑ Ⓒ'],
+  ['CIRCLED_LATIN_SMALL', 'ⓐ ⓑ ⓒ'], ['HANGUL_SYLLABLE', '가 나 다'], ['CIRCLED_HANGUL_SYLLABLE', '㉮ ㉯ ㉰'],
+  ['HANGUL_JAMO', 'ㄱ ㄴ ㄷ'], ['CIRCLED_HANGUL_JAMO', '㉠ ㉡ ㉢'], ['HANGUL_PHONETIC', '일 이 삼'],
+  ['IDEOGRAPH', '一 二 三'], ['CIRCLED_IDEOGRAPH', '㊀ ㊁ ㊂'],
 ];
+// The options with the current value kept even when it is not one of them.
+export const withCurrent = (options, value) => (options.some(o => o[0] === value) ? options : [...options, [value, value]]);
 
 const sectionList = sec => `s${sec}`;
 
@@ -206,6 +213,16 @@ const methods = {
     return true;
   },
 
+  // 구역의 시작 쪽 번호 (`sections[k].pageStart`): the number the first page of section `si` gets; 0 continues the
+  // numbering of the section before. Returns false when nothing changes.
+  setPageStart(si, n) {
+    const sec = this.doc.sections[si];
+    if (!sec || (sec.pageStart || 0) === n) return false;
+    const sections = this.doc.sections.map((s, i) => (i === si ? { ...s, pageStart: n } : s));
+    this.commit({ ...this.doc, sections }, this.sel);
+    return true;
+  },
+
   removePageNumber() {
     const sec = this.focusSection();
     const list = sectionList(sec);
@@ -254,6 +271,14 @@ const methods = {
       number, format: mAuto?.format || 'DIGIT', prefix: mAuto?.prefix || '', suffix: mAuto ? mAuto.suffix || '' : ')',
       sup: !!mAuto?.sup,
     };
+    // the 각주/미주 모양 of the section decides the number's look (SYMBOL / USER_CHAR are laid out by the shape only)
+    const shape = doc.sections[M.indexOf(doc).lists.get(pos.list)?.sec ?? 0]?.noteShapes?.[kind];
+    if (shape) {
+      auto.format = ['SYMBOL', 'USER_CHAR'].includes(shape.format) ? 'DIGIT' : shape.format;
+      auto.prefix = shape.prefix || '';
+      auto.suffix = shape.suffix || '';
+      auto.sup = !!shape.sup;
+    }
     const item = {
       tmp, c: `~${tmp}`, cs: M.shapeAt(p, pos.off), kind, number,
       lists: [{ tmp: M.newTmp(), vAlign: 'TOP', paragraphs: [{
@@ -307,12 +332,16 @@ export function setupFurnitureUi({ editor, ask, toast, $ }) {
   const pageNumber = async () => {
     const cur = editor.furnitureState().pageNumber;
     const side = cur && cur.sideChar ? 'dash' : 'none';
+    const si = editor.focusSection();
     const r = await ask('쪽 번호 매기기', [
       { name: 'pos', label: '번호 위치', type: 'choice', value: cur?.pos || 'BOTTOM_CENTER', options: NUMBER_POSITIONS },
-      { name: 'format', label: '번호 모양', type: 'choice', value: cur?.format || 'DIGIT', options: NUMBER_FORMATS },
+      { name: 'format', label: '번호 모양', type: 'choice', value: cur?.format || 'DIGIT', options: withCurrent(NUMBER_FORMATS, cur?.format || 'DIGIT') },
       { name: 'side', label: '줄표 넣기', type: 'choice', value: side, options: [['none', '넣지 않음'], ['dash', '- 1 -']] },
+      { name: 'start', label: `${si + 1}구역의 시작 쪽 번호 (0: 앞 구역에 이어서)`, type: 'number', value: editor.doc.sections[si].pageStart || 0, min: 0, max: 65535 },
     ], '넣기');
-    if (r) editor.setPageNumber({ pos: r.pos, format: r.format, sideChar: r.side === 'dash' ? '-' : '' });
+    if (!r) return;
+    editor.setPageNumber({ pos: r.pos, format: r.format, sideChar: r.side === 'dash' ? '-' : '' });
+    editor.setPageStart(si, Math.max(0, Math.min(65535, Math.round(Number(r.start) || 0))));
   };
   const buttons = {
     '#fb-header': header('header'),

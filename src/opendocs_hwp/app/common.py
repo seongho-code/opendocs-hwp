@@ -294,6 +294,12 @@ def check_unique_keys(model: dict) -> None:
 
     for sec in model["sections"]:
         visit_list(sec["paragraphs"])
+        for mp in sec.get("masterPages") or ():
+            if mp.get("key"):
+                if mp["key"] in seen:
+                    raise EditError(f"master page {mp['key']} appears twice")
+                seen.add(mp["key"])
+            visit_list(mp.get("paragraphs") or [])
 
 
 # -- character and paragraph shapes made in the editor ------------------------

@@ -375,8 +375,10 @@ function renderPageBorder(e, ctx) {
 export function renderPage(page, env, { binUrl }) {
   const ctx = { defs: '', n: 0, prefix: `p${page.index}_`, binUrl };
   let s = `<rect class="paper" x="0" y="0" width="${page.width}" height="${page.height}" fill="#fff"/>`;
+  let dimmed = false;
   for (const e of flatten(page, env)) {
     switch (e.k) {
+      case 'dimStart': s += '<g class="dim" opacity="0.35">'; dimmed = true; break;
       case 'pageBorder': s += renderPageBorder(e, ctx); break;
       case 'cell': s += renderCell(e, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
@@ -402,11 +404,13 @@ export function renderPage(page, env, { binUrl }) {
         for (const x of e.xs) s += border(e.line, x, e.y0, x, e.y1);
         break;
       case 'rule':
-        s += `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
+        s += e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
+          : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
         break;
       default: break;
     }
   }
+  if (dimmed) s += '</g>';
   return ctx.defs ? `<defs>${ctx.defs}</defs>${s}` : s;
 }
 

@@ -20,6 +20,11 @@ from .to_hwpx_head import Head, Rd, char_of, colorhex, fill_brush, pick
 from .writer import (ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, FIELD_IDS, H_ALIGN, NUM_FORMATS,
                      WIDTHS)
 
+def note_format(code: int) -> str:
+    """The OWPML name of a note number shape (0x80 and 0x81 are only for notes [스펙 표 134])."""
+    return {0x80: "SYMBOL", 0x81: "USER_CHAR"}.get(code) or pick(NUM_FORMATS, code, "number format")
+
+
 FIELD_DIRTY = 1 << 15
 FIELD_TYPES = {v: k for k, v in reversed(list(FIELD_IDS.items()))}
 FIELD_TYPES["%smr"] = "SUMMERY"
@@ -391,7 +396,7 @@ class Section:
         attr, number, user, prefix, suffix = rd.u32(), rd.u16(), rd.u16(), rd.u16(), rd.u16()
         fmt = attr >> 4 & 0xFF
         el = Element("hp:autoNum", {"num": number, "numType": pick(NUMBER_KINDS, attr & 15, "auto number type")})
-        el.sub("hp:autoNumFormat", {"type": pick(NUM_FORMATS, fmt, "number format"), "userChar": char_of(user),
+        el.sub("hp:autoNumFormat", {"type": note_format(fmt), "userChar": char_of(user),
                                     "prefixChar": char_of(prefix), "suffixChar": char_of(suffix),
                                     "supscript": attr >> 12 & 1})
         return el
@@ -559,7 +564,7 @@ class Section:
         ltype, lwidth, lcolor = rd.u8(), rd.u8(), rd.u32()
         places = ["END_OF_DOCUMENT", "END_OF_SECTION"] if endnote else ["EACH_COLUMN", "MERGED_COLUMN", "RIGHT_MOST_COLUMN"]
         el = Element(tag)
-        el.sub("hp:autoNumFormat", {"type": pick(NUM_FORMATS, attr & 0xFF, "number format"), "userChar": char_of(user),
+        el.sub("hp:autoNumFormat", {"type": note_format(attr & 0xFF), "userChar": char_of(user),
                                     "prefixChar": char_of(prefix), "suffixChar": char_of(suffix),
                                     "supscript": attr >> 12 & 1})
         el.sub("hp:noteLine", {"length": length, "type": pick(BORDER_TYPES, ltype, "note line type"),

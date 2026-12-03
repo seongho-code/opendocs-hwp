@@ -10,6 +10,7 @@ import { RIBBON_TABS, FORMAT_ROW } from './cmd-layout.js';
 // The predicates of the contextual tabs, evaluated on every registry refresh.
 export const CONTEXTS = {
   table: ctx => !!ctx.ts?.inTable,
+  master: ctx => !!ctx.editor.masterEdit,
   object: ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.() || ctx.editor.groupState?.()),
 };
 

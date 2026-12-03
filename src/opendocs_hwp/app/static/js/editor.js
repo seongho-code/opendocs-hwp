@@ -2,7 +2,7 @@
 // clipboard. The document is immutable; every edit makes a new one.
 
 import * as M from './model.js';
-import { makeEnv, layoutDocument, flatten, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
+import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installTables2 } from './table-ops.js';
@@ -12,6 +12,8 @@ import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
 import { installDraw3 } from './draw3.js';
 import { installFurniture } from './furniture.js';
+import { installMasterPages } from './masterpage.js';
+import { installNoteShapes } from './noteshape.js';
 import { installEquations } from './equation.js';
 import { installCharts } from './chart.js';
 import { installMarks } from './marks.js';
@@ -170,7 +172,9 @@ export class Editor {
   // -------------------------------------------------------------- layout --
 
   update({ scroll = true } = {}) {
+    this.syncMasterEdit?.(); // 바탕쪽 편집 follows the caret (js/masterpage.js)
     this.env = makeEnv(this.doc, { binUrl: this.binUrl, trackView: this.trackView || 'all' });
+    this.env.masterEdit = this.masterEdit || null; // 바탕쪽 편집 (js/masterpage.js)
     this.layout = layoutDocument(this.doc, this.env, this.layout);
     this.syncPages();
     this.paintPages();
@@ -227,7 +231,7 @@ export class Editor {
   }
 
   signature(page) {
-    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), oid(this.doc.sections[page.si]?.pageBorder), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey];
+    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), oid(this.doc.sections[page.si]?.pageBorder), oid(this.doc.sections[page.si]?.noteShapes), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey];
     for (const e of page.items) parts.push(`${e.k}${oid(e.L || e.T || e.O || e.R)}:${e.li ?? ''}:${e.r0 ?? ''}-${e.r1 ?? ''}:${e.repeat ?? ''}@${Math.round(e.x)},${Math.round(e.y)}`);
     for (const n of page.notes) parts.push(`n${oid(n.R)}`);
     return parts.join('|');
@@ -244,13 +248,14 @@ export class Editor {
       if (!page || !el) continue;
       // a page that a layout kept as it was (same object, same numbering of the notes) is already drawn
       const d = el.__drawn;
-      if (d && d.page === page && d.labels === labels && d.scale === s) continue;
-      const sig = this.signature(page);
+      const pk = pageKey(page, this.env);
+      if (d && d.page === page && d.labels === labels && d.scale === s && d.pk === pk) continue;
+      const sig = this.signature(page) + pk;
       if (d && d.sig === sig) {
-        el.__drawn = { page, labels, scale: s, sig };
+        el.__drawn = { page, labels, scale: s, sig, pk };
         continue;
       }
-      el.__drawn = { page, labels, scale: s, sig };
+      el.__drawn = { page, labels, scale: s, sig, pk };
       el.firstElementChild.innerHTML = renderPage(page, this.env, { binUrl: this.binUrl }) + renderGuides(page);
       this.drawn.add(i);
     }
@@ -432,7 +437,8 @@ export class Editor {
   hitPage(pageIndex, x, y, zone = null) {
     const page = this.layout.pages[pageIndex];
     const flat = flatten(page, this.env);
-    const lines = flat.filter(e => e.k === 'line' && (!zone || e.zone === zone));
+    if (!zone && this.masterEdit) zone = 'master';
+    const lines = flat.filter(e => e.k === 'line' && e.zone !== 'masterView' && (!zone || e.zone === zone));
     let pick = null;
     for (const e of lines) {
       if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + Math.max(e.line.height, e.line.ascent + e.line.descent)) {
@@ -1357,3 +1363,5 @@ installMarks(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
+installNoteShapes(Editor);
+installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

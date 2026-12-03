@@ -68,6 +68,36 @@ export function formatNumber(n, fmt) {
   }
 }
 
+// ----------------------------------------------------------- note shapes --
+
+// 각주/미주 모양 of a section (`sections[k].noteShapes.footnote|endnote`, app/notes.py); null: the file has none.
+export const noteShapeOf = (doc, si, kind) => doc.sections[si]?.noteShapes?.[kind] || null;
+
+const NOTE_SYMBOLS = ['*', '†', '‡', '§']; // [추정] 한글's four symbols, repeated after the fourth
+
+// The number of a note as its shape writes it (no prefix/suffix).
+export function noteNumber(n, shape) {
+  if (!shape) return String(n);
+  if (shape.format === 'SYMBOL') return NOTE_SYMBOLS[(n - 1) % 4].repeat(Math.floor((n - 1) / 4) + 1);
+  if (shape.format === 'USER_CHAR') return (shape.userChar || '*').repeat(Math.min(n, 10));
+  return formatNumber(n, shape.format);
+}
+
+// The spaces of the note area (above the separator, below it, between notes); the old constants without a shape.
+export function noteGaps(doc, si, kind) {
+  const s = noteShapeOf(doc, si, kind);
+  return { above: s?.above ?? NOTE_GAP_ABOVE, below: s?.below ?? NOTE_GAP_BELOW, between: s?.between ?? NOTE_BETWEEN };
+}
+
+// The separator line above the notes: {w, line}; line null draws the default black one. A negative length is a
+// preset of 한글, taken as a third of the width like its default [추정]; 0 draws none.
+export function noteRule(doc, si, kind, bodyW) {
+  const s = noteShapeOf(doc, si, kind);
+  if (!s) return { w: bodyW / 3, line: null };
+  const len = s.lineLength > 0 ? Math.min(s.lineLength, bodyW) : s.lineLength === 0 ? 0 : bodyW / 3;
+  return { w: len, line: len ? { type: s.lineType, width: Number.parseFloat(s.lineWidth) || 0.12, color: s.lineColor } : null };
+}
+
 // ------------------------------------------------------------ environment --
 
 // Per document version: shapes, paragraph numbers, note numbers.
@@ -79,6 +109,10 @@ export function makeEnv(doc, { binUrl = () => '', trackView = 'all' } = {}) {
     trackView,
     prefixes: new Map(), // paragraph object → {text, cs}
     labels: new Map(), // control key → text shown for it (note numbers, auto numbers)
+    noteNo: new Map(), // note control key → its number
+    autoSup: new Map(), // auto number control key → superscript by the note shape
+    pageNotes: false, // some section numbers its footnotes per page (labels follow the layout)
+    sectionEndnotes: false, // some section puts its endnotes at its end
     cs(id) {
       if (typeof id === 'string') {
         let sh = virtual.get(id);
@@ -165,14 +199,27 @@ function numberingPass(doc, env) {
           if (it.numType === 'FOOTNOTE') footnotes = n;
           else if (it.numType === 'ENDNOTE') endnotes = n;
           else if (it.numType in objects) objects[it.numType] = n;
-        } else if (it.kind === 'footnote') { footnotes += 1; env.labels.set(it.c, String(footnotes)); }
-        else if (it.kind === 'endnote') { endnotes += 1; env.labels.set(it.c, String(endnotes)); }
-        else if (it.kind === 'autoNum') {
+        } else if (it.kind === 'footnote') {
+          footnotes += 1;
+          env.noteNo.set(it.c, footnotes);
+          env.labels.set(it.c, noteNumber(footnotes, sec.noteShapes?.footnote));
+        } else if (it.kind === 'endnote') {
+          endnotes += 1;
+          env.noteNo.set(it.c, endnotes);
+          env.labels.set(it.c, noteNumber(endnotes, sec.noteShapes?.endnote));
+        } else if (it.kind === 'autoNum') {
           let n = it.number || 1;
-          if ((it.numType === 'FOOTNOTE' || it.numType === 'ENDNOTE') && note) n = Number(env.labels.get(note)) || n;
+          const inNote = (it.numType === 'FOOTNOTE' || it.numType === 'ENDNOTE') && note;
+          if (inNote) n = env.noteNo.get(note) || n;
           else if (it.numType in objects) { objects[it.numType] += 1; n = objects[it.numType]; }
-          const label = it.numType === 'PAGE' ? '1' : formatNumber(n, it.format);
-          env.labels.set(it.c, `${it.prefix || ''}${label}${it.suffix || ''}`);
+          const shape = inNote ? sec.noteShapes?.[it.numType === 'FOOTNOTE' ? 'footnote' : 'endnote'] : null;
+          if (shape) {
+            env.labels.set(it.c, `${shape.prefix || ''}${noteNumber(n, shape)}${shape.suffix || ''}`);
+            env.autoSup.set(it.c, !!shape.sup);
+          } else {
+            const label = it.numType === 'PAGE' ? '1' : formatNumber(n, it.format);
+            env.labels.set(it.c, `${it.prefix || ''}${label}${it.suffix || ''}`);
+          }
         }
         if (it.lists) {
           const isNote = it.kind === 'footnote' || it.kind === 'endnote';
@@ -181,7 +228,20 @@ function numberingPass(doc, env) {
       }
     }
   };
-  for (const sec of doc.sections) visit(sec.paragraphs, sec, counters, null);
+  doc.sections.forEach((sec, idx) => {
+    const fs = sec.noteShapes?.footnote;
+    const es = sec.noteShapes?.endnote;
+    // the first section starts at its start number; later ones continue, or start over (구역마다/쪽마다 새로)
+    if (fs) {
+      if (idx === 0 || fs.numbering !== 'CONTINUOUS') footnotes = (fs.start || 1) - 1;
+      if (fs.numbering === 'ON_PAGE') env.pageNotes = true;
+    }
+    if (es) {
+      if (idx === 0 || es.numbering !== 'CONTINUOUS') endnotes = (es.start || 1) - 1;
+      if (es.place === 'END_OF_SECTION') env.sectionEndnotes = true;
+    }
+    visit(sec.paragraphs, sec, counters, null);
+  });
 }
 
 // ----------------------------------------------------------- characters --
@@ -277,7 +337,7 @@ function atomsOf(p, env, width) {
       }
     } else if (it.kind === 'footnote' || it.kind === 'endnote' || it.kind === 'autoNum') {
       const label = env.labels.get(it.c) || '';
-      const sup = it.kind !== 'autoNum' || it.sup;
+      const sup = it.kind !== 'autoNum' || (env.autoSup.get(it.c) ?? it.sup);
       const lshape = sup ? { ...shape, sup: true } : shape;
       a.type = 'label';
       a.label = label;
@@ -681,7 +741,7 @@ export function layoutParagraph(p, width, env, obs = null) {
   let labels = '';
   for (const it of p.items) {
     if ('t' in it) continue;
-    if (env.labels.has(it.c)) labels += env.labels.get(it.c) + ',';
+    if (env.labels.has(it.c)) labels += env.labels.get(it.c) + (env.autoSup.get(it.c) ? '^,' : ',');
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
   const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
@@ -1043,9 +1103,12 @@ function pickFurniture(active, number) {
 // pages after it are taken over. The result is exactly what a full layout gives (tests/test_editor_perf.py checks it).
 // The old layout is consumed: its pages are edited in place.
 
+// The master pages are laid out when a page is drawn (flatten), never while the body flows: the shell ignores them
+// (pageKey notices a changed master page instead).
+const shellKeys = o => Object.keys(o).filter(k => k !== 'masterPages');
 const sameShell = (a, b) => {
-  const ka = Object.keys(a);
-  if (ka.length !== Object.keys(b).length) return false;
+  const ka = shellKeys(a);
+  if (ka.length !== shellKeys(b).length) return false;
   for (const k of ka) if (k !== 'paragraphs' && a[k] !== b[k]) return false;
   return true;
 };
@@ -1063,6 +1126,7 @@ function planIncremental(doc, env, prev) {
   const ck = prev?.ck;
   if (!ck || ck.useStored !== options.useStored || ck.secs.length !== doc.sections.length) return null;
   const pe = prev.env;
+  if (env.pageNotes || env.sectionEndnotes) return null; // numbers / places that follow the layout: lay out everything
   if (pe.shapesKey !== env.shapesKey || pe.labelsKey !== env.labelsKey || !samePrefixes(pe.prefixes, env.prefixes)) return null;
   let k0 = -1;
   let last = -1;
@@ -1094,6 +1158,48 @@ function planIncremental(doc, env, prev) {
 }
 
 export function layoutDocument(doc, env, prev = null) {
+  let L = layoutCore(doc, env, prev);
+  // footnotes numbered per page (쪽마다 새로): the numbers follow the pages, so lay out again with them
+  for (let pass = 0; env.pageNotes && pass < 2 && relabelPageNotes(L); pass++) L = layoutCore(doc, env, null);
+  noteLastPages(L);
+  return L;
+}
+
+function relabelPageNotes(L) {
+  const { env, doc } = L;
+  let changed = false;
+  const set = (key, text) => { if (env.labels.get(key) !== text) { env.labels.set(key, text); changed = true; } };
+  for (const page of L.pages) {
+    const shape = noteShapeOf(doc, page.si, 'footnote');
+    if (shape?.numbering !== 'ON_PAGE') continue;
+    let n = (shape.start || 1) - 1;
+    for (const note of page.notes) {
+      n += 1;
+      env.noteNo.set(note.item.c, n);
+      set(note.item.c, noteNumber(n, shape));
+      for (const p of note.item.lists?.[0]?.paragraphs || []) {
+        for (const it of p.items) {
+          if (!('t' in it) && it.kind === 'autoNum' && it.numType === 'FOOTNOTE') set(it.c, `${shape.prefix || ''}${noteNumber(n, shape)}${shape.suffix || ''}`);
+        }
+      }
+    }
+  }
+  if (changed) env.labelsKey = [...env.labels.values()].join(',');
+  return changed;
+}
+
+// 바탕쪽 of 마지막 쪽: the last page of every section (the display list of a page depends on it).
+function noteLastPages(L) {
+  const last = new Map();
+  for (const p of L.pages) last.set(p.si, p);
+  const old = L.env.lastPages;
+  L.env.lastPages = last;
+  const first = L.env.masterEdit ? firstMasterPage(L) : -1;
+  L.env.masterFirst = first;
+  if (old) for (const [si, p] of last) if (old.get(si) !== p && hasExtended(L.doc, si)) { delete p.flat; delete p.idx; }
+}
+
+function layoutCore(doc, env, prev = null) {
   const plan = prev ? planIncremental(doc, env, prev) : null;
   if (plan?.same) return { ...prev, env, doc };
   const ckSecs = [];
@@ -1301,27 +1407,30 @@ export function layoutDocument(doc, env, prev = null) {
     } : null;
   };
 
+  const noteGapsHere = () => noteGaps(doc, page.si, 'footnote');
   const noteHeight = (line, L) => {
+    const gaps = noteGapsHere();
     let h = 0;
     for (const b of line.boxes) {
       if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
       const lst = b.item.lists?.[0];
       if (!lst) continue;
       const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env);
-      h += R.height + NOTE_BETWEEN;
+      h += R.height + gaps.between;
     }
-    if (h && !page.notes.length) h += NOTE_GAP_ABOVE + NOTE_GAP_BELOW;
+    if (h && !page.notes.length) h += gaps.above + gaps.below;
     return h;
   };
   const addNotes = line => {
+    const gaps = noteGapsHere();
     for (const b of line.boxes) {
       if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
       const lst = b.item.lists?.[0];
       if (!lst) continue;
       const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env);
-      if (!page.notes.length) page.notesH += NOTE_GAP_ABOVE + NOTE_GAP_BELOW;
+      if (!page.notes.length) page.notesH += gaps.above + gaps.below;
       page.notes.push({ item: b.item, R });
-      page.notesH += R.height + NOTE_BETWEEN;
+      page.notesH += R.height + gaps.between;
     }
   };
 
@@ -1618,6 +1727,34 @@ export function layoutDocument(doc, env, prev = null) {
     }
   };
 
+  const endnotesOf = sec => {
+    const out = [];
+    const collect = paragraphs => {
+      for (const p of paragraphs) for (const it of p.items) {
+        if ('t' in it) continue;
+        if (it.kind === 'endnote') out.push(it);
+        if (it.lists && it.kind !== 'endnote') for (const l of it.lists) collect(l.paragraphs);
+      }
+    };
+    collect(sec.paragraphs);
+    return out;
+  };
+  // The endnotes of `list` after the text so far, under a separator line, with the spaces of section `sk`'s shape.
+  const flowEndnotes = (list, sk) => {
+    if (!list.length) return;
+    const gaps = noteGaps(doc, sk, 'endnote');
+    setCols(columnsOf(null, g));
+    y += gaps.above;
+    if (y > bottom()) newPage();
+    const rule = noteRule(doc, sk, 'endnote', g.body.w);
+    if (rule.w) page.items.push({ k: 'rule', x: g.body.x, y, w: rule.w, line: rule.line });
+    y += gaps.below;
+    for (const it of list) {
+      if (it.lists?.[0]) flow(`${it.c}:0`, it.lists[0].paragraphs, 'endnote');
+      y += gaps.between;
+    }
+  };
+
   if (plan) pages = prev.pages;
   doc.sections.forEach((sec, k) => {
     if (spliced) return;
@@ -1649,6 +1786,8 @@ export function layoutDocument(doc, env, prev = null) {
     ckSecs.push({ sec, paras: sec.paragraphs, snaps: rec.snaps, rec });
     flow(`s${k}`, sec.paragraphs, 'body', rec);
     ckSecs[ckSecs.length - 1].snaps = rec.snaps;
+    // 미주 위치 '구역의 끝': this section's endnotes follow its text
+    if (!spliced && noteShapeOf(doc, k, 'endnote')?.place === 'END_OF_SECTION') flowEndnotes(endnotesOf(sec), k);
   });
   if (spliced) {
     // the sections after the one the flow got back in step in are the old ones
@@ -1659,29 +1798,64 @@ export function layoutDocument(doc, env, prev = null) {
     ckFinal = snapshot();
   }
 
-  // endnotes follow the text of the last section
+  // the other endnotes follow the text of the last section
   const endnotes = [];
-  const collect = paragraphs => {
-    for (const p of paragraphs) for (const it of p.items) {
-      if ('t' in it) continue;
-      if (it.kind === 'endnote') endnotes.push(it);
-      if (it.lists && it.kind !== 'endnote') for (const l of it.lists) collect(l.paragraphs);
-    }
-  };
-  for (const sec of doc.sections) collect(sec.paragraphs);
-  if (endnotes.length) {
-    setCols(columnsOf(null, g));
-    y += NOTE_GAP_ABOVE;
-    if (y > bottom()) newPage();
-    page.items.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
-    y += NOTE_GAP_BELOW;
-    for (const it of endnotes) {
-      if (it.lists?.[0]) flow(`${it.c}:0`, it.lists[0].paragraphs, 'endnote');
-      y += NOTE_BETWEEN;
-    }
-  }
+  doc.sections.forEach((sec, k) => {
+    if (noteShapeOf(doc, k, 'endnote')?.place !== 'END_OF_SECTION') endnotes.push(...endnotesOf(sec));
+  });
+  flowEndnotes(endnotes, doc.sections.length - 1);
   for (const c of ckSecs) delete c.rec;
   return { pages, env, doc, ck: { useStored: options.useStored, secs: ckSecs, final: ckFinal } };
+}
+
+// ----------------------------------------------------------- master pages --
+
+// The section whose master pages a section shows: its own, or the nearest section before it that has any
+// (한글's "앞 구역 바탕쪽 사용": a section without master pages of its own).
+export function masterOwner(doc, si) {
+  for (let k = si; k >= 0; k--) if (doc.sections[k]?.masterPages?.length) return k;
+  return -1;
+}
+
+function hasExtended(doc, si) {
+  const o = masterOwner(doc, si);
+  return o >= 0 && doc.sections[o].masterPages.some(m => m.type === 'LAST_PAGE' || m.type === 'OPTIONAL_PAGE');
+}
+
+// The master pages drawn on `page`: [{mp, si, k}]. 양쪽/홀수/짝수 first (홀수/짝수 over 양쪽), then 마지막 쪽 or
+// 임의 쪽 [추정: it replaces the page's own master page unless it asks for 겹침 (pageDuplicate)].
+export function mastersOn(doc, page, env) {
+  const o = masterOwner(doc, page.si);
+  if (o < 0) return [];
+  const mps = doc.sections[o].masterPages;
+  const at = type => mps.findIndex(m => m.type === type);
+  const side = page.number % 2 === 0 ? 'EVEN' : 'ODD';
+  let base = at(side);
+  if (base < 0) base = at('BOTH');
+  let special = mps.findIndex(m => m.type === 'OPTIONAL_PAGE' && m.pageNumber === page.number);
+  if (special < 0 && env.lastPages?.get(page.si) === page) special = at('LAST_PAGE');
+  const pick = k => ({ mp: mps[k], si: o, k });
+  if (special >= 0) return mps[special].pageDuplicate && base >= 0 ? [pick(base), pick(special)] : [pick(special)];
+  return base >= 0 ? [pick(base)] : [];
+}
+
+// Edit mode: the first page that shows the master page being edited (the caret lives there).
+function firstMasterPage(L) {
+  const m = L.env.masterEdit;
+  for (const p of L.pages) if (mastersOn(L.doc, p, L.env).some(e => e.si === m.si && e.k === m.k)) return p.index;
+  return -1;
+}
+
+// What besides the document makes the display list of a page differ (a cached list is used only for the same key).
+const midMap = new WeakMap();
+let midCount = 0;
+const mid = o => { let n = midMap.get(o); if (!n) { n = ++midCount; midMap.set(o, n); } return n; };
+export function pageKey(page, env) {
+  let k = '';
+  for (const m of mastersOn(env.doc, page, env)) k += `M${mid(m.mp)}`;
+  if (env.masterEdit) k += `E${env.masterEdit.si}:${env.masterEdit.k}:${env.masterFirst === page.index ? 1 : 0}`;
+  if (hasExtended(env.doc, page.si)) k += env.lastPages?.get(page.si) === page ? 'L' : '';
+  return k;
 }
 
 // ---------------------------------------------------------- display list --
@@ -1693,11 +1867,31 @@ export function layoutDocument(doc, env, prev = null) {
 //   {k:'text', x, y, text, cs, anchor}
 //   {k:'rule', x, y, w}
 export function flatten(page, env) {
-  if (page.flat) return page.flat;
+  const key = pageKey(page, env);
+  if (page.flat && page.flatKey === key) return page.flat;
+  page.flatKey = key;
+  delete page.idx;
   const out = [];
   const hide = page.hide || {};
   const bg = pageBorder(page, env, hide);
   if (bg) out.push(bg);
+  // 바탕쪽 behind the body (in front of it when the page asks for it); 감추기 바탕쪽 leaves it out
+  const masterFront = [];
+  const masterOut = [];
+  if (!hide.masterPage) {
+    for (const { mp, si, k } of mastersOn(env.doc, page, env)) {
+      const g0 = page.g;
+      const R = placeList(`m${si}:${k}`, mp.paragraphs, g0.body.w, env);
+      const editing = env.masterEdit && env.masterEdit.si === si && env.masterEdit.k === k && env.masterFirst === page.index;
+      zGroups = [];
+      curSerial = 0;
+      const mine = [];
+      emitList(R, g0.body.x, g0.body.y, mine, env, 0, editing ? 'master' : 'masterView', g0.body.x, g0.body.x + g0.body.w, page);
+      (mp.pageFront ? masterFront : masterOut).push(...zOrdered(mine, zGroups));
+    }
+  }
+  out.push(...masterOut);
+  if (env.masterEdit) out.push({ k: 'dimStart' });
   const behind = page.items.filter(e => e.behind);
   const front = page.items.filter(e => !e.behind);
   zGroups = [];
@@ -1717,12 +1911,14 @@ export function flatten(page, env) {
   // footnotes at the bottom of the body
   curSerial = 0;
   if (page.notes.length) {
-    let y = g.body.y + g.body.h - page.notesH + NOTE_GAP_ABOVE;
-    out.push({ k: 'rule', x: g.body.x, y, w: g.body.w / 3 });
-    y += NOTE_GAP_BELOW;
+    const gaps = noteGaps(env.doc, page.si, 'footnote');
+    const rule = noteRule(env.doc, page.si, 'footnote', g.body.w);
+    let y = g.body.y + g.body.h - page.notesH + gaps.above;
+    if (rule.w) out.push({ k: 'rule', x: g.body.x, y, w: rule.w, line: rule.line });
+    y += gaps.below;
     for (const n of page.notes) {
       emitList(n.R, g.body.x, y, out, env, 0, 'footnote', g.body.x, g.body.x + g.body.w, page);
-      y += n.R.height + NOTE_BETWEEN;
+      y += n.R.height + gaps.between;
     }
   }
   // page number
@@ -1745,7 +1941,9 @@ export function flatten(page, env) {
     out.push({ k: 'text', x, y, text, cs, anchor });
   }
   // z-order first: it moves entries by the indices recorded while drawing; the boxes go in after
-  page.flat = addParaBoxes(zOrdered(out, zGroups), env);
+  const ordered = zOrdered(out, zGroups);
+  if (masterFront.length) ordered.push(...masterFront);
+  page.flat = addParaBoxes(ordered, env);
   return page.flat;
 }
 
@@ -1939,7 +2137,7 @@ function pageRecords(page, pageIndex, env) {
   const lines = [];
   const cells = [];
   for (const e of flatten(page, env)) {
-    if (e.k === 'line') lines.push({ ...e, pageIndex });
+    if (e.k === 'line') { if (e.zone !== 'masterView') lines.push({ ...e, pageIndex }); }
     else if (e.k === 'cell') cells.push({ ...e, pageIndex });
   }
   page.idx = { pageIndex, lines, cells, byPara: groupLines(lines) };

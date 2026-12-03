@@ -227,6 +227,29 @@ def _check_section(
     if first_run is None or first_run.find(HP + "secPr") is None:
         report.error(name, "first paragraph does not start with a run containing hp:secPr")
 
+    _check_refs(name, root, index, report, manifest_ids)
+
+
+_MASTER_TYPES = ("BOTH", "EVEN", "ODD", "LAST_PAGE", "OPTIONAL_PAGE")
+
+
+def _check_master(name: str, root: ET.Element, index: _HeaderIndex, report: _Report, manifest_ids: set[str]) -> None:
+    """A master page part: ``hm:masterPage`` with a type and one ``hp:subList`` of paragraphs [OWPML]."""
+    if root.tag != "{%s}masterPage" % ns.HM:
+        report.error(name, f"root element is {root.tag}, expected hm:masterPage")
+        return
+    if root.get("type") not in _MASTER_TYPES:
+        report.error(name, f"master page type {root.get('type')!r} is unknown")
+    subs = root.findall(HP + "subList")
+    if len(subs) != 1:
+        report.error(name, f"master page has {len(subs)} hp:subList, expected 1")
+        return
+    if not subs[0].findall(HP + "p"):
+        report.error(name, "master page has no paragraphs")
+    _check_refs(name, root, index, report, manifest_ids)
+
+
+def _check_refs(name: str, root: ET.Element, index: _HeaderIndex, report: _Report, manifest_ids: set[str]) -> None:
     for el in root.iter():
         tag = _local(el.tag)
         if tag == "p":
@@ -327,6 +350,8 @@ def validate_hwpx(source: Source) -> list[Issue]:
                     report.error("META-INF/container.xml", f"rootfile {path} is not in the package")
 
         sections: list[str] = []
+        masters: list[str] = []
+        masterpage_ids: set[str] = set()
         manifest_ids: set[str] = set()
         hpf = _parse(zf, "Contents/content.hpf", report) if "Contents/content.hpf" in names else None
         if hpf is not None:
@@ -340,14 +365,17 @@ def validate_hwpx(source: Source) -> list[Issue]:
                 idref = ref.get("idref")
                 if idref not in items:
                     report.error("Contents/content.hpf", f"spine itemref {idref} is not in the manifest")
-                elif idref != "header" and not idref.startswith("masterpage") and "xml" in media[idref]:
+                elif idref.startswith("masterpage") and idref != "header":
+                    masters.append(items[idref])
+                    masterpage_ids.add(idref)
+                elif idref != "header" and "xml" in media[idref]:
                     # The spine can also list scripts (Scripts/headerScripts, JavaScript).
                     sections.append(items[idref])
             if not sections:
                 report.error("Contents/content.hpf", "spine lists no section")
 
         # Well-formedness of every other XML part.
-        parsed_below = {"META-INF/container.xml", "Contents/content.hpf", "Contents/header.xml", *sections}
+        parsed_below = {"META-INF/container.xml", "Contents/content.hpf", "Contents/header.xml", *sections, *masters}
         for name in sorted(names):
             if name.endswith((".xml", ".hpf", ".rdf")) and name not in parsed_below:
                 _parse(zf, name, report)
@@ -363,5 +391,18 @@ def validate_hwpx(source: Source) -> list[Issue]:
                 if root is not None:
                     _check_root_namespaces(zf, name, report)
                     _check_section(name, root, index, report, manifest_ids)
+            for name in masters:
+                root = _parse(zf, name, report) if name in names else None
+                if root is not None:
+                    _check_master(name, root, index, report, manifest_ids)
+            used = set()
+            for name in sections:
+                root = _parse(zf, name, report) if name in names else None
+                if root is not None:
+                    used |= {ref.get("idRef") for ref in root.iter(HP + "masterPage")}
+            for item_id in sorted(i for i in masterpage_ids if i not in used):
+                report.warning("Contents/content.hpf", f"master page {item_id} is not used by any section")
+            for ref_id in sorted(i for i in used if i not in masterpage_ids):
+                report.error("Contents/content.hpf", f"hp:masterPage idRef={ref_id} is not a master page in the manifest")
 
     return report.issues

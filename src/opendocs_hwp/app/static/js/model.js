@@ -41,7 +41,10 @@ export function stampLines(doc) {
       for (const it of p.items) if (it.lists) for (const l of it.lists) list(l.paragraphs);
     }
   };
-  for (const sec of doc.sections) list(sec.paragraphs);
+  for (const sec of doc.sections) {
+    list(sec.paragraphs);
+    for (const mp of sec.masterPages || []) list(mp.paragraphs);
+  }
   return doc;
 }
 
@@ -240,7 +243,14 @@ export function indexOf(doc) {
       });
     });
   };
-  doc.sections.forEach((s, i) => visit(`s${i}`, s.paragraphs, null, 'body', i));
+  doc.sections.forEach((s, i) => {
+    visit(`s${i}`, s.paragraphs, null, 'body', i);
+    // 바탕쪽: the paragraph lists of a section's master pages are lists of their own, `m<section>:<k>`
+    (s.masterPages || []).forEach((mp, k) => {
+      visit(`m${i}:${k}`, mp.paragraphs, null, 'master', i);
+      lists.get(`m${i}:${k}`).master = { sec: i, k };
+    });
+  });
   idx = { lists, ctrls };
   indexCache.set(doc, idx);
   return idx;
@@ -261,6 +271,14 @@ export function withList(doc, list, paragraphs) {
   const idx = indexOf(doc);
   const info = idx.lists.get(list);
   if (!info) throw new Error(`no list ${list}`);
+  if (info.master) {
+    const sections = doc.sections.slice();
+    const sec = sections[info.sec];
+    const masterPages = sec.masterPages.slice();
+    masterPages[info.master.k] = { ...masterPages[info.master.k], paragraphs };
+    sections[info.sec] = { ...sec, masterPages };
+    return { ...doc, sections };
+  }
   if (!info.parent) {
     const sections = doc.sections.slice();
     sections[info.sec] = { ...sections[info.sec], paragraphs };
@@ -407,7 +425,12 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     }
     return out;
   };
-  return { ...doc, sections: doc.sections.map(section) };
+  const withMasters = s => {
+    const out = section(s);
+    if (s.masterPages) out.masterPages = s.masterPages.map(list);
+    return out;
+  };
+  return { ...doc, sections: doc.sections.map(withMasters) };
 }
 
 // -- click-here fields (items of kind "fieldBegin" with fieldType CLICK_HERE carry
