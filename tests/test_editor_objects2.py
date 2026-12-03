@@ -465,7 +465,7 @@ def test_a_new_polygon(server, tmp_path, hwp):
 
 def test_a_captioned_new_shape_has_bit_29_in_the_hwp_common_attribute(server, tmp_path):
     """[관찰] every captioned object 한글 saved has bit 29 set in its CTRL_HEADER attribute, none without a caption has (the
-    viewer refused rebuilt captioned tables that lacked it [추정])."""
+    viewer refused rebuilt captioned tables that lacked it [관찰: 한글 뷰어])."""
     from opendocs_hwp.hwp5.document import HwpFile
 
     path = make_file(tmp_path, True)
