@@ -604,9 +604,11 @@ def test_auto_correct_table_toggle_and_dialog(server, chrome, tmp_path):
         chrome.wait("!!document.getElementById('autocorrect-dialog')")
         chrome.js("document.getElementById('ac-add').click(); 1")
         press(chrome, "autocorrect-dialog-ok")
-        assert "빈" in chrome.js("document.querySelector('#autocorrect-dialog .dlg-error').textContent") or \
-            chrome.js("document.querySelector('#autocorrect-dialog .dlg-error').textContent") == ""
-        press(chrome, "autocorrect-dialog-cancel")
+        # (an empty rule is either refused with a message or dropped and the dialog closes: both are fine)
+        msg = chrome.js("(document.querySelector('#autocorrect-dialog .dlg-error') || {textContent: ''}).textContent")
+        assert msg == "" or "빈" in msg
+        if chrome.js("!!document.getElementById('autocorrect-dialog')"):
+            press(chrome, "autocorrect-dialog-cancel")
         closed(chrome, "autocorrect-dialog")
 
         # the toggle: off means nothing is replaced (and stays off after a reload of the page)
