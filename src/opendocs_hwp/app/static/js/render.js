@@ -1,7 +1,7 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, boldWorks, shownChar, shownText } from './fonts.js';
+import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
@@ -20,7 +20,8 @@ const OBJECT_LABEL = { equation: '수식', ole: 'OLE 개체', shape: '그리기 
 export function fontStyle(shape, lang, size) {
   const face = shape.faces[lang] || shape.faces[0] || '';
   let s = `font-family:${esc(fontStack(face))};font-size:${r1(size)}px`;
-  if (shape.bold) s += ';font-weight:bold';
+  const wt = fontWeight(face, shape.bold);
+  if (wt) s += `;font-weight:${wt}`;
   if (shape.italic) s += ';font-style:italic';
   return s;
 }
@@ -203,7 +204,7 @@ function renderLine(e, env, page, ctx) {
     // 글자 위치 (raised/lowered in % of the size) and the paragraph's 세로 정렬
     y -= size * (shape.offset?.[b.lang] ?? 0) / 100;
     y += vAlignShift(e.L?.ps?.vAlign, line.text, size);
-    const ratio = (shape.ratio?.[b.lang] ?? 100) / 100 * (b.sq || 1);
+    const ratio = (shape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(shape.faces[b.lang] || shape.faces[0] || '', b.lang) * (b.sq || 1);
     const style = fontStyle(shape, b.lang, size);
     s += renderRun({ shape, lang: b.lang, size, text, xs, boxes: boxes.slice(k, m), y, baseline, ratio, style, x1, x2, ox,
       fill: textFill(shape, b.lang, size) });

@@ -8,7 +8,7 @@
 
 import * as M from './model.js';
 import { flatten, MM } from './layout.js';
-import { fontStack } from './fonts.js';
+import { fontStack, fontWeight } from './fonts.js';
 import { h, row, number, select, open as openDialog } from './dlgkit.js';
 
 const r1 = v => Math.round(v * 10) / 10;
@@ -50,7 +50,8 @@ function textAt(shape, x, y, str, { color, anchor = 'start', size = shape.size }
   if (!str) return '';
   const face = shape.faces?.[0] || '';
   let style = `font-family:${esc(fontStack(face))};font-size:${r1(size)}px`;
-  if (shape.bold) style += ';font-weight:bold';
+  const wt = fontWeight(face, shape.bold);
+  if (wt) style += `;font-weight:${wt}`;
   if (shape.italic) style += ';font-style:italic';
   return `<text x="${r1(x)}" y="${r1(y)}" text-anchor="${anchor}" style="${style}" fill="${color}">${esc(str)}</text>`;
 }
