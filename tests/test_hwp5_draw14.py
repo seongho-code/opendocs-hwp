@@ -175,3 +175,24 @@ def test_gradient_fill_is_a_byte_and_five_int32():
     assert d[4] == 1 and struct.unpack_from("<5i", d, 5) == (90, 0, 0, 50, 2)
     assert struct.unpack_from("<II", d, 25) == (0x0000FF, 0xFF0000)  # COLORREF: red, blue
     assert struct.unpack_from("<I", d, 33)[0] == 1 and d[37] == 50  # extra size 1: the blur centre
+
+
+# -- form objects ----------------------------------------------------------------------------
+
+
+def test_combo_box_gets_the_selected_text_property():
+    from opendocs_hwp.hwp5 import formobj as FO
+
+    f = FO.Form("comboBox")
+    f.attrs["selectedValue"] = "busan"
+    f.items = [("서울", "seoul"), ("부산", "busan")]
+    rec = FO.parse_record(FO.new_record(f))
+    names = [p.name for p in dict((p.name, p) for p in rec.props)["ComboBoxSet"].value]
+    assert names[:5] == ["ListBoxRows", "ListBoxWidth", "EditEnable", "SelectedValue", "Text"] and "ItemCount" in names
+    form = FO.form_from_props("comboBox", rec.props)
+    assert form.items == f.items and form.attrs["selectedValue"] == "busan"
+    # a change of the selection updates the text; an untouched object keeps its bytes
+    form.attrs["selectedValue"] = "seoul"
+    props = FO.props_from_form(form, rec.props)
+    combo = dict((p.name, p) for p in props)["ComboBoxSet"].value
+    assert FO.from_units(next(p for p in combo if p.name == "Text").value) == "서울"

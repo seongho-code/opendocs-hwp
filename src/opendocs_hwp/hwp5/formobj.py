@@ -361,6 +361,19 @@ def props_from_form(form: Form, old: list[Prop] | None = None) -> list[Prop]:
         for i, (t, v) in enumerate(form.items):
             items.append(Prop(f"ItemText{i}", "wstring", to_units(t)))
             items.append(Prop(f"ItemValue{i}", "wstring", to_units(v)))
+    if kind == "comboBox":
+        # [추정] the combo box shows the property ``Text`` like the edit box does (its ``EditSet`` has one, and 한글 drew the
+        # combo's name in red italics when it was missing); it is the display text of the selected item
+        selected = form.attrs.get("selectedValue", "")
+        if before is None or before.items != form.items or before.attrs.get("selectedValue") != selected:
+            items = target(SET_OF_KIND[kind])
+            text = next((t for t, v in form.items if v == selected), selected)
+            cur = find(items, "Text")
+            if cur is not None:
+                cur.type, cur.value = "wstring", to_units(text)
+            else:
+                pos = next((k + 1 for k, p in enumerate(items) if p.name == "SelectedValue"), len(items))
+                items.insert(pos, Prop("Text", "wstring", to_units(text)))
     return props
 
 

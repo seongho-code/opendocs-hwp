@@ -1,8 +1,9 @@
 """Shape shadows, connect lines and text art (글맵시) in HWP 5.0 records and their HWPX elements.
 
-Nothing here is in the public spec text and none of our sample files has a connect line, a text art or a shape with a
-shadow, so every layout below is [추정] (a guess from the HWPX attributes and from how other tools describe the
-format); the records have to be checked in the Hancom viewer. Shared by the writer, the HWP 5.0 -> HWPX converter and
+None of this is in the public spec text. The connect line and text art layouts, the text art shape numbers and the
+shadow's transparency byte are taken from the read/write code of hwplib (Apache-2.0, layouts only) [관찰]; our earlier
+guesses were wrong and 한글 did not draw the connect lines, mis-drew the text art or failed to open it. The shadow
+kinds (SHADOW_TYPES) are still [추정]. Shared by the writer, the HWP 5.0 -> HWPX converter and
 the editor (app/shapes3.py).
 """
 
