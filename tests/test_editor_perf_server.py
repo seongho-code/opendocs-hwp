@@ -131,7 +131,7 @@ def test_xml_escaping_fast_path_is_the_slow_path():
 
     def slow_text(v):
         v = slow_illegal.sub("", v)
-        return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 
     def slow_attr(v):
         v = slow_illegal.sub("", v)
