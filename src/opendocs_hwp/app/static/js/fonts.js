@@ -34,7 +34,64 @@ const ALIASES = {
   '돋움체': ['DotumChe'], '굴림': ['Gulim'], '굴림체': ['GulimChe'], '궁서': ['Gungsuh'], '궁서체': ['GungsuhChe'],
   '나눔고딕': ['NanumGothic'], '나눔명조': ['NanumMyeongjo', 'Nanum Myeongjo'], '나눔바른고딕': ['NanumBarunGothic'],
   '휴먼명조': ['HYMyeongJo'], '신명조': ['HYSinMyeongJo-Medium'], '견명조': ['HYGyeonMyeongJo'],
+  'HY견고딕': ['HYGothic-Extra'], 'HY헤드라인M': ['HYHeadLine-Medium', 'HYHeadLine M'], 'HY그래픽M': ['HYGraphic-Medium'],
+  'HY중고딕': ['HYGothic-Medium'], 'HY신명조': ['HYSinMyeongJo-Medium'], 'HY견명조': ['HYGyeonMyeongJo'],
 };
+
+// Substitutes for fonts that are rarely installed (HY, 휴먼, 한양, 양재, 문체부 ...): the first pattern that matches
+// the face name gives the family list to try after the face itself and the CSS weight that makes the substitute look
+// about as heavy as the original. [추정] The weights are chosen by eye against the preview pictures 한글 stores:
+// the HY 견고딕/헤드라인/그래픽 and 양재 display fonts are drawn very heavy, 중고딕/휴먼고딕 medium.
+// The weight is used only when the face itself is not installed (an installed font is drawn as it is).
+const SANS_HEAVY = ['Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'NanumBarunGothic', 'Malgun Gothic'];
+const PROFILES = [
+  [/견고딕|헤드라인|그래픽|gothic-?extra|headline|graphic|튼튼|블럭|블록|제목\s*돋|제목돋/i, { names: SANS_HEAVY, weight: 800, sans: true }],
+  [/중고딕|휴먼\s*(고딕|굵은)|gothic-?medium|human-?gothic|양재|한양.*고딕|문체부.*(돋|고딕)/i, { names: SANS_HEAVY, weight: 500, sans: true }],
+  [/견명조|gyeonmyeong|제목\s*바탕|제목바탕/i, { names: ['Nanum Myeongjo', 'NanumMyeongjo', 'AppleMyungjo', 'Noto Serif KR'], weight: 700 }],
+  [/휴먼\s*(명조|옛체|엽서)|신명조|한양.*명조|sinmyeong|myeongjo|문체부.*(바탕|궁체)/i, { names: ['AppleMyungjo', 'Nanum Myeongjo', 'NanumMyeongjo', 'Noto Serif KR'], weight: null }],
+  [/맑은\s*고딕|malgun/i, { names: ['Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'NanumBarunGothic'], weight: null, sans: true }],
+  [/나눔\s*고딕|나눔\s*바른|나눔\s*스퀘어|nanum.*(gothic|square)/i, { names: ['NanumGothic', 'Nanum Gothic', 'NanumBarunGothic', 'Apple SD Gothic Neo'], weight: null, sans: true }],
+  [/noto\s*sans|source\s*han\s*sans|본고딕|산돌|pretendard/i, { names: ['Noto Sans KR', 'Noto Sans CJK KR', 'Source Han Sans K', 'Apple SD Gothic Neo'], weight: null, sans: true }],
+  [/noto\s*serif|source\s*han\s*serif|본명조/i, { names: ['Noto Serif KR', 'Noto Serif CJK KR', 'Source Han Serif K', 'AppleMyungjo'], weight: null }],
+];
+function profileOf(face) {
+  if (!face) return null;
+  for (const [re, p] of PROFILES) if (re.test(face)) return p;
+  return null;
+}
+
+// Whether a family is installed: a text drawn with it differs from the generic family it would fall back to.
+const installedCache = new Map();
+export function isInstalled(name) {
+  let r = installedCache.get(name);
+  if (r !== undefined) return r;
+  r = false;
+  try {
+    const c = context();
+    const T = '가힣AWi한gM';
+    const w = f => { c.font = `100px ${f}`; return c.measureText(T).width; };
+    const q = `"${name.replace(/["\\]/g, '')}"`;
+    r = (w(`${q}, monospace`) !== w('monospace') || w(`${q}, serif`) !== w('serif')) && !drawsBoxes(name);
+  } catch {
+    r = false;
+  }
+  installedCache.set(name, r);
+  return r;
+}
+
+// The CSS font-weight to draw `face` with: bold stays 'bold' (or heavier when the substitute for a heavy face is
+// asked), a substituted heavy face gets its profile weight; null = the browser default.
+const weightCache = new Map();
+export function fontWeight(face, bold) {
+  const key = `${bold ? 1 : 0}|${face}`;
+  let w = weightCache.get(key);
+  if (w !== undefined) return w;
+  const p = profileOf(face);
+  const own = p && p.weight && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n)) ? p.weight : null;
+  w = bold ? (own && own > 700 ? own : 'bold') : own;
+  weightCache.set(key, w);
+  return w;
+}
 const SERIF = /바탕|명조|궁서|batang|myeong|mincho|serif|times|georgia|garamond|song|신명|견명|book/i;
 const SERIF_FALLBACK = ['AppleMyungjo', 'Nanum Myeongjo', 'NanumMyeongjo', 'Noto Serif KR', 'Noto Serif CJK KR',
   'Batang', 'serif'];
@@ -99,8 +156,10 @@ export function fontStack(face) {
   if (s) return s;
   const names = [];
   if (face) names.push(...[face, ...(ALIASES[face] || [])].filter(n => !drawsBoxes(n)));
-  const fallback = SERIF.test(face || '') ? SERIF_FALLBACK : SANS_FALLBACK;
-  s = [...names.map(n => `"${n.replace(/["\\]/g, '')}"`), ...fallback.map(n => (n.includes(' ') ? `"${n}"` : n))].join(', ');
+  const p = profileOf(face);
+  if (p) names.push(...p.names.filter(n => !drawsBoxes(n)));
+  const fallback = p ? (p.sans ? SANS_FALLBACK : SERIF_FALLBACK) : SERIF.test(face || '') ? SERIF_FALLBACK : SANS_FALLBACK;
+  s = [...[...new Set(names)].map(n => `"${n.replace(/["\\]/g, '')}"`), ...fallback.map(n => (n.includes(' ') ? `"${n}"` : n))].join(', ');
   stackCache.set(face, s);
   return s;
 }
@@ -127,7 +186,8 @@ export function width100(face, bold, italic, ch) {
   let w = table.get(ch);
   if (w === undefined) {
     const c = context();
-    c.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}100px ${fontStack(face)}`;
+    const wt = fontWeight(face, bold);
+    c.font = `${italic ? 'italic ' : ''}${wt ? wt + ' ' : ''}100px ${fontStack(face)}`;
     w = c.measureText(ch).width;
     table.set(ch, w);
   }
@@ -165,6 +225,33 @@ export function boldWorks(face) {
   return ok;
 }
 
+// A Korean face is drawn with a em-wide syllable box in 한글 (and in Batang, Gulim, Malgun, the HY fonts ...).
+// [관찰] Apple SD Gothic Neo, the usual substitute on macOS, has syllables only 0.865 em wide: a 16 pt title in 맑은 고딕
+// came out 15% narrower than in the preview picture 한글 stores. When `face` is not installed, hangul and hanja
+// glyphs are therefore stretched (up to 12%) so that a syllable is about 0.98 em wide; layout and drawing use the same
+// factor (`glyphScale`). 1 for an installed face and for other scripts.
+const scaleCache = new Map();
+export function glyphScale(face, lang) {
+  if (lang !== 0 && lang !== 2) return 1;
+  const key = `${lang}|${face}`;
+  let k = scaleCache.get(key);
+  if (k !== undefined) return k;
+  k = 1;
+  try {
+    if (face && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n))) {
+      const m = width100(face, false, false, lang === 0 ? '가' : '中') / 100;
+      if (m > 0.5 && m < 0.97) k = Math.min(1.12, 0.98 / m);
+    }
+  } catch {
+    k = 1;
+  }
+  scaleCache.set(key, k);
+  return k;
+}
+
 export function clearFontCache() {
+  scaleCache.clear();
   widthCache.clear();
+  weightCache.clear();
+  installedCache.clear();
 }

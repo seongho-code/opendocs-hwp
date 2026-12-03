@@ -4,7 +4,7 @@
 // layoutDocument(doc, env) returns pages; flatten(page) turns a page into an
 // absolute display list used both for drawing and for hit testing.
 
-import { width100, langOf, isCJK, shownChar } from './fonts.js';
+import { width100, glyphScale, langOf, isCJK, shownChar } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, trackShapeId, trackShape } from './trackmodel.js';
@@ -263,12 +263,19 @@ export function drawSize(shape, lang) {
 
 function charWidth(ch, shape, lang) {
   const size = drawSize(shape, lang);
-  const ratio = (shape.ratio?.[lang] ?? 100) / 100;
+  const face = faceOf(shape, lang);
+  const ratio = (shape.ratio?.[lang] ?? 100) / 100 * glyphScale(face, lang);
   const spacing = (shape.spacing?.[lang] ?? 0) / 100;
   if (ch === '­') return 0;
   if (ch === ' ') return size / 2;
   const glyph = ch === ' ' ? ' ' : shownChar(ch);
-  return width100(faceOf(shape, lang), shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
+  return width100(face, shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
+}
+
+// The 자간 part of a character's advance (the rest is the glyph's own width, which a squeezed line scales).
+function charSpacing(ch, shape, lang) {
+  if (ch === '­' || ch === ' ') return 0;
+  return (shape.spacing?.[lang] ?? 0) / 100 * shape.size;
 }
 
 export function textWidth(text, shape) {
@@ -314,6 +321,7 @@ function atomsOf(p, env, width) {
         else if (ch === '\n') a.type = 'br';
         else {
           a.w = charWidth(ch, shape, lang);
+          a.sp = charSpacing(ch, shape, lang);
           a.space = ch === ' ';
           a.cjk = isCJK(code);
         }
@@ -503,16 +511,41 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
     }
     let text = 0;
     for (let m = i; m < end; m++) text += widths[m - i];
-    // our fonts are wider than the document's: squeeze the line into its stored width
+    // our fonts are wider than the document's: squeeze the line into its stored width. The glyphs (and their
+    // advances) are scaled and the 자간 is kept, so heavy titles with a negative 자간 do not overlap; a line that
+    // would need less than 60% falls back to scaling everything. Justified lines are not squeezed more than needed:
+    // they end up exactly as wide as the room, and `align` then has nothing to distribute.
     const room = avail - preW;
+    let sq = 1;
     if (text > room + 0.5 && text > 0) {
-      const f = Math.max(room / text, 0.6);
-      for (let m = 0; m < widths.length; m++) widths[m] *= f;
+      let glyph = 0;
+      let fixed = 0;
+      for (let m = i; m < end; m++) {
+        const at = atoms[m];
+        if (at.type === 'ch') {
+          glyph += widths[m - i] - (at.sp || 0);
+          fixed += at.sp || 0;
+        } else {
+          fixed += widths[m - i];
+        }
+      }
+      if (glyph > 0 && (room - fixed) / glyph >= 0.6) {
+        sq = (room - fixed) / glyph;
+        for (let m = i; m < j; m++) {
+          const at = atoms[m];
+          if (at.type === 'ch') widths[m - i] = (widths[m - i] - (at.sp || 0)) * sq + (at.sp || 0);
+        }
+      } else {
+        sq = Math.max(room / text, 0.6);
+        for (let m = 0; m < widths.length; m++) widths[m] *= sq;
+      }
     }
     const boxes = [];
     let bx = x0 + preW;
     for (let m = i; m < j; m++) {
-      boxes.push({ ...atoms[m], x: bx, w: widths[m - i] });
+      const box = { ...atoms[m], x: bx, w: widths[m - i] };
+      if (sq !== 1 && box.type === 'ch') box.sq = sq;
+      boxes.push(box);
       bx += widths[m - i];
     }
     const next = segs[k + 1];

@@ -274,3 +274,38 @@ def test_symbol_font_codes_are_shown_as_symbols(server, chrome, tmp_path):
               F.shownChar('가'), F.shownText('선택\\uf0fe 확인')];
     })()""")
     assert got == ["☑", "■", "•", "", "가", "선택☑ 확인"]
+
+
+def heavy_title_boxes(chrome, edited: bool):
+    """Layout of the first paragraph with a 120 pt heavy face and 자간 -10%, stored lines or reflowed."""
+    return chrome.js(f"""(async () => {{
+      const L = await import('/js/layout.js');
+      const M = await import('/js/model.js');
+      const doc = editor.doc;
+      const base = doc.charShapes[0];
+      const id = doc.charShapes.length;
+      doc.charShapes.push({{...base, id, size: 12000, bold: true, faces: Array(7).fill('HY견고딕'),
+                            spacing: Array(7).fill(-10), ratio: Array(7).fill(100)}});
+      const p0 = doc.sections[0].paragraphs[0];  // (a copy: a paragraph's layout is cached by the object)
+      const p = {{...p0, items: p0.items.map(it => ('t' in it ? {{...it, cs: id}} : it))}};
+      if (!{str(edited).lower()}) p.lineSig = M.paraSig(p);
+      const env = L.makeEnv(doc);
+      const r = L.layoutParagraph(p, 42520, env);
+      return r.lines.map(line => ({{stored: !!line.stored, avail: line.avail, x0: line.x0,
+        right: Math.max(...line.boxes.filter(b => b.type === 'ch').map(b => b.x + b.w)) - line.x0,
+        sq: Math.min(...line.boxes.filter(b => b.type === 'ch').map(b => b.sq || 1))}}));
+    }})()""")
+
+
+def test_stored_line_is_squeezed_into_its_width(server, chrome, tmp_path):
+    """A heavy title (wide substitute font, negative 자간) of an unedited paragraph is compressed to the stored
+    line width, with the glyphs scaled; an edited paragraph is not compressed but breaks normally."""
+    path = stored_document(tmp_path / "heavy.hwpx", "hwpx")
+    Page(chrome, server, path)
+    stored = heavy_title_boxes(chrome, edited=False)
+    assert [l["stored"] for l in stored] == [True, True, True]
+    assert all(l["right"] <= l["avail"] + 1 for l in stored)
+    assert any(l["sq"] < 1 for l in stored) and all(l["sq"] >= 0.6 for l in stored)
+    Page(chrome, server, path)
+    free = heavy_title_boxes(chrome, edited=True)
+    assert all(not l["stored"] and l["sq"] == 1 for l in free)
