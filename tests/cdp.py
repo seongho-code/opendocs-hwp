@@ -152,7 +152,14 @@ class Chrome:
         mid = self.counter
         self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
         while True:
-            msg = json.loads(self.ws.recv())
+            try:
+                msg = json.loads(self.ws.recv())
+            except TimeoutError:
+                # a page that does not answer: say where its script is when the debugger was on (an endless loop of the
+                # app), else it is a machine too busy to run the page (the message says which)
+                where = f"; the page's script is at\n{self.hang_stack()}" if getattr(self, "watching", False) else \
+                    " (no debugger: call watch_hangs() before to see where a stuck page is)"
+                raise CDPError(f"{method}: no answer in 30 s{where}") from None
             if msg.get("id") == mid:
                 if "error" in msg:
                     raise CDPError(f"{method}: {msg['error']}")
@@ -169,6 +176,7 @@ class Chrome:
     def watch_hangs(self) -> None:
         """Turn the debugger on, so that :meth:`hang_stack` can interrupt a page that is stuck in a loop."""
         self.call("Debugger.enable")
+        self.watching = True
 
     def hang_stack(self, wait: float = 10.0) -> str:
         """The JavaScript stack of a page that stopped answering (an endless loop), one frame per line.

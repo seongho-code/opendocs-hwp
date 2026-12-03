@@ -228,16 +228,28 @@ def line_list(segs: list[tuple], offsets: dict[int, int]) -> list[dict] | None:
 
 
 def merged_items(items: list[dict]) -> list[dict]:
-    """Join neighbouring text runs of the same shape; drop empty ones."""
+    """Join neighbouring text runs of the same shape; drop empty ones. (Linear: a paragraph read from a file can have a
+    million one-character runs, and joining them two at a time is quadratic.)"""
     out: list[dict] = []
+    parts: list[str] = []  # the text of the run that ``out[-1]`` is being joined into
+
+    def close() -> None:
+        if len(parts) > 1:
+            out[-1] = {"t": "".join(parts), "cs": out[-1]["cs"]}
+        parts.clear()
+
     for it in items:
         if "t" in it:
             if not it["t"]:
                 continue
             if out and "t" in out[-1] and out[-1]["cs"] == it["cs"]:
-                out[-1] = {"t": out[-1]["t"] + it["t"], "cs": it["cs"]}
+                if not parts:
+                    parts.append(out[-1]["t"])
+                parts.append(it["t"])
                 continue
+        close()
         out.append(it)
+    close()
     return out
 
 

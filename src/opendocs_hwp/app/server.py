@@ -1386,6 +1386,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("not found", HTTPStatus.NOT_FOUND)
         except ApiError as exc:
             self._json({"error": str(exc)}, exc.status)
+        except OSError as exc:  # a path the file system refuses (too long, no permission ...) is the request's fault: a 400
+            self._json({"error": f"cannot use the file: {exc.strerror or exc}"}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # report instead of dropping the connection
             self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             if self.server.verbose:

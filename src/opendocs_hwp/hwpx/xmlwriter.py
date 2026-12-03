@@ -30,7 +30,8 @@ def clean_text(value: str) -> str:
 
 def escape_text(value: str) -> str:
     value = clean_text(value)
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # a raw CR would be read back as LF (XML end-of-line handling): write it as a character reference
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 
 
 def escape_attr(value: str) -> str:

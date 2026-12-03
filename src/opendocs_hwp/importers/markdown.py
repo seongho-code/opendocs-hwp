@@ -385,23 +385,37 @@ class InlineParser:
     def emphasis(nodes: list) -> list:
         nodes = list(nodes)
         i = 0
+        # Two guards against quadratic time on hostile text (as in CommonMark's reference parser): a closer that found no
+        # opener tells the next closer of the same kind where to stop looking ("bottoms"), and one pair of delimiter runs
+        # is nested at most 64 deep (more is not emphasis a person wrote; the rest stays as the characters).
+        bottoms: dict = {}
+        streak, last = 0, (None, None)
         while i < len(nodes):
             d = nodes[i]
             if not (isinstance(d, D) and d.can_close and d.n > 0):
                 i += 1
                 continue
             found = None
+            key = (d.ch, d.can_open, d.orig % 3)
+            stop = bottoms.get(key)
             for j in range(i - 1, -1, -1):
                 o = nodes[j]
                 if isinstance(o, D) and o.ch == d.ch and o.can_open and o.n > 0:
-                    if (o.can_close or d.can_open) and (o.orig + d.orig) % 3 == 0 and not (o.orig % 3 == 0 and d.orig % 3 == 0):
-                        continue
-                    found = j
+                    if not ((o.can_close or d.can_open) and (o.orig + d.orig) % 3 == 0 and not (o.orig % 3 == 0 and d.orig % 3 == 0)):
+                        found = j
+                        break
+                if o is stop:
                     break
             if found is None:
+                bottoms[key] = d
                 i += 1
                 continue
             o = nodes[found]
+            streak = streak + 1 if (o is last[0] and d is last[1]) else 1
+            last = (o, d)
+            if streak > 64:
+                i += 1
+                continue
             if d.ch == "~":
                 if o.n < 2 or d.n < 2:
                     i += 1

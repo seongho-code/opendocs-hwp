@@ -103,7 +103,8 @@ def _escape_text(value: str) -> str:
     if not _TEXT_SPECIAL.search(value):  # (most of a document: nothing to escape)
         return value
     value = _ILLEGAL_XML_CHARS.sub("", value)
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # a raw CR is read back as LF (XML end-of-line handling), so it is written as a character reference
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 
 
 def _escape_attr(value: str) -> str:

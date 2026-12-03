@@ -277,6 +277,8 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
            "firstSliceAng": _number(chart.get("firstSliceAng"), "first slice angle", 0, 360, True),
            "holeSize": _number(chart.get("holeSize"), "hole size", 10, 90, True),
            "bubbleScale": _number(chart.get("bubbleScale"), "bubble scale", 0, 300, True)}
+    if not out["legend"]:  # no legend: its overlay and font size have nowhere to go (a reread gives the defaults)
+        out["legendOverlay"], out["legendSize"] = False, None
     if old is not None and old.get("readonlyType"):
         for k in ("type", "style", "grouping", "is3d"):
             if out[k] != old.get(k):

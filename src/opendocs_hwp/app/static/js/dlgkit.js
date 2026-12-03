@@ -28,7 +28,9 @@ export function row(label, ...controls) {
 }
 
 // A closed dialog is removed and the editor gets the focus back at once, not when Chrome gets around to the 'close' event
-// (it dispatches that with the animation frame events: late on a busy or frameless page). Esc still goes by the event.
+// (it dispatches that with the animation frame events: late on a busy or frameless page). Esc closes the dialog natively,
+// right after a 'cancel' event: that is seen to at the next task (the dialog is gone if nobody called preventDefault), so
+// Esc does not wait for the late 'close' event either.
 export function retireWithClose(dlg, editor) {
   let retired = false;
   const retire = () => {
@@ -40,6 +42,7 @@ export function retireWithClose(dlg, editor) {
   const close = dlg.close.bind(dlg);
   dlg.close = (...args) => { close(...args); retire(); };
   dlg.addEventListener('close', retire);
+  dlg.addEventListener('cancel', () => setTimeout(() => { if (!dlg.open) retire(); }, 0));
 }
 
 // A modal dialog. `rows` fill one grid, or `tabs` ([[label, rows], ...]) several panels; `onApply(dlg)` may return
