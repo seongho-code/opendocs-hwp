@@ -133,7 +133,7 @@ export function valueScale(lo, hi, ax = {}, { zero = true, want = 5 } = {}) {
   let ticks = [];
   let minor = [];
   if (ax.log) {
-    const pos = Math.max(lo > 0 ? lo : 1e-9, 1e-12);
+    const pos = lo > 0 ? lo : Math.min(1, hi > 0 ? hi / 1000 : 1); // zero and below have no place on a log axis
     min = ax.min > 0 ? ax.min : 10 ** Math.floor(Math.log10(pos));
     max = ax.max > 0 ? ax.max : 10 ** Math.ceil(Math.log10(Math.max(hi, min * 10)));
     if (max <= min) max = min * 10;

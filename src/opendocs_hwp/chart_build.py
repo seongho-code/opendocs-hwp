@@ -313,7 +313,7 @@ def build_chart_xml(chart: dict) -> bytes:
                           crosses="max", between=between)
     title_xml = ""
     if chart["title"]:
-        title_xml = f'<c:title>{_rich(chart["title"], chart["titleSize"] or 14, True)}<c:overlay val="0"/></c:title>'
+        title_xml = f'<c:title>{_rich(chart["title"], chart["titleSize"], True)}<c:overlay val="0"/></c:title>'
     legend = chart["legend"]
     legend_xml = ""
     if legend:

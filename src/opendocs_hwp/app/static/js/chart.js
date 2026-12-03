@@ -332,7 +332,7 @@ export function openChartDialog(editor, item, type = 'col') {
     const wide = bubble() ? 2 : 1;
     let r;
     let col;
-    if (target.classList.contains('ch-name')) { r = -1; col = [...table.querySelectorAll('input.ch-name')].indexOf(target) * wide; }
+    if (target.classList.contains('ch-name')) { r = -1; col = [...table.querySelectorAll('input.ch-name')].indexOf(target) * wide; if (col === 0 && rows.length > 1 && rows[0][0].trim() === '') col = -1; } // an empty corner: the block has its own category column
     else if (target.classList.contains('ch-cat')) { r = [...table.querySelectorAll('input.ch-cat')].indexOf(target); col = -1; }
     else { r = Number(target.dataset.row); col = Number(target.dataset.col) * wide + (target.classList.contains('ch-size') ? 1 : 0); }
     const needRows = Math.min(MAX_ROWS, r + rows.length);

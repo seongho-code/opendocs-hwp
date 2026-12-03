@@ -79,6 +79,14 @@ class _Tree:
         parent.insert(index, e)
         return e
 
+    def clone(self, el: ET.Element) -> ET.Element:
+        """A deep copy that keeps the namespace declarations written on elements below the root."""
+        out = copy.deepcopy(el)
+        for a, b in zip(el.iter(), out.iter()):
+            if a in self.part.nested_namespaces:
+                self.part.nested_namespaces[b] = list(self.part.nested_namespaces[a])
+        return out
+
     def ensure(self, parent: ET.Element, local: str, ns: str = C_NS, **attrs: object) -> ET.Element:
         for c in parent:
             if _local(c.tag) == local and c.tag == "{%s}%s" % (ns, local):
@@ -492,6 +500,15 @@ def _title_role(chart_type: str, role: str) -> str:
 def apply_chart(xml: bytes, old: dict, new: dict) -> bytes:
     """The chart part with the editor's changes (see the module text). A kind change needs ``old["readonlyType"]`` false."""
     old, new = CH.normalize(old), CH.normalize(new)
+    # A model made by the editor says "not set" (None) where the file, read back, says what the application then does
+    # (a circle marker of size 5, a straight line, "General"). Those are the same chart: do not rewrite them.
+    for s, o in zip(new["series"], old["series"]):
+        for key in ("marker", "markerSize", "smooth"):
+            if s.get(key) is None and o.get(key) is not None:
+                s[key] = o[key]
+    for role, ax in new["axes"].items():
+        if ax.get("numFmt") is None and (old["axes"].get(role) or {}).get("numFmt") == "General":
+            ax["numFmt"] = "General"
     comparable_old, comparable_new = dict(old, readonlyType=False), dict(new, readonlyType=False)
     if comparable_old == comparable_new:
         return xml
@@ -516,7 +533,7 @@ def apply_chart(xml: bytes, old: dict, new: dict) -> bytes:
     added = set()
     while len(sers) < len(new["series"]):
         g, last = sers[-1]
-        s = copy.deepcopy(last)
+        s = t.clone(last)
         _remove(s, "dPt")
         for d in s.findall(C + "spPr"):  # the new series has its own colour: the palette, not the one it was copied from
             if _fill_has_color(d):

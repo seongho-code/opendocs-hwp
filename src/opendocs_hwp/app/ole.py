@@ -204,7 +204,9 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
             if not isinstance(pcs, list) or len(pcs) > CH.MAX_CATEGORIES * 4:
                 raise EditError("bad point colours")
             entry["pointColors"] = [_color(c, "point colour", word=False) for c in pcs]
-            if not any(entry["pointColors"]):
+            while entry["pointColors"] and entry["pointColors"][-1] is None:
+                entry["pointColors"].pop()
+            if not entry["pointColors"]:
                 del entry["pointColors"]
         if kind == "bubble":
             sizes = s.get("sizes", s["values"])
