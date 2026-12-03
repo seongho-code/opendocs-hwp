@@ -226,8 +226,19 @@ def make_distribution(hwp_bytes: bytes, *, password: str | None = None, no_print
     if not header.compressed:
         # [관찰] 한글's viewer shows an empty document for an uncompressed 배포용 문서 (the 한글 sample is compressed), so
         # the file is always written compressed: DocInfo, the sections, Scripts and DocHistory are deflated here.
+        # An embedded BinData item whose BIN_DATA record says "default" (compress bits 4-5 = 0) follows the file header, so
+        # it has to be deflated too, or the viewer shows a broken picture [관찰: 한글 뷰어, pictures of a distribution
+        # document made from an uncompressed file]. Items that state their own compression stay as they are.
+        follows: set[str] = set()
+        for rec in R.parse_records(cfb.read("DocInfo")):
+            if rec.tag == R.TAG_BIN_DATA and len(rec.data) >= 6:
+                attr, ident = struct.unpack_from("<HH", rec.data, 0)
+                if attr & 0xF in (1, 2) and not attr >> 4 & 3:
+                    (n,) = struct.unpack_from("<H", rec.data, 4)
+                    ext = rec.data[6: 6 + 2 * n].decode("utf-16-le", "replace")
+                    follows.add(f"BinData/BIN{ident:04X}.{ext}".lower())
         for name in cfb.streams():
-            if name == "DocInfo" or name.startswith(("Scripts/", "DocHistory/")):
+            if name == "DocInfo" or name.startswith(("Scripts/", "DocHistory/")) or name.lower() in follows:
                 cfb.write(name, R.compress(cfb.read(name)))
         header.flags |= R.FLAG_COMPRESSED
         uncompressed = True
