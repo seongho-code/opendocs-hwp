@@ -265,3 +265,27 @@ def test_a_very_deep_or_long_formula_is_a_formula_error_not_a_stack_overflow():
                          "console.log(F.evaluate('=(((1+2)*3))', {rows: 1, cols: 1, row: 0, col: 0, number: () => 0}));"],
                         capture_output=True, text=True, timeout=60)
     assert ok.stdout.strip() == "9", ok.stderr[-300:]
+
+
+@pytest.mark.parametrize("ext", ["hwp", "hwpx"])
+@pytest.mark.parametrize("bad", [[1, 2], "덧말", 5, None])
+def test_dutmal_or_compose_fields_that_are_not_an_object_are_a_400(ext, bad):
+    """A known 덧말 / 글자 겹침 whose ``dutmal`` / ``compose`` became a list or a string was a 500 (AttributeError)."""
+    from fuzz_lib import walk_items
+
+    _, data, _ = next(s for s in synthetic_sources() if s[0] == f"syn1.{ext}")
+    c = Client(data, ext, fresh_dir())
+    c.model["sections"][0]["paragraphs"][1]["items"] += [
+        {"tmp": "d1", "cs": 0, "kind": "dutmal", "inline": True,
+         "dutmal": {"main": "본말", "sub": "덧말", "pos": "TOP", "align": "CENTER", "ratio": 0, "option": 0, "style": 0}},
+        {"tmp": "k1", "cs": 0, "kind": "compose", "inline": True, "compose": {"text": "12", "frame": "SHAPE_CIRCLE"}}]
+    c.save()
+    before = c.path.read_bytes()
+    for kind in ("dutmal", "compose"):
+        model = json.loads(json.dumps(c.model))
+        [it] = [i for i in walk_items(model) if i.get("kind") == kind]
+        it[kind] = bad
+        with pytest.raises(ApiError):
+            c.session.save(c.doc, model, None)
+        assert c.path.read_bytes() == before
+    c.save()  # the session still works

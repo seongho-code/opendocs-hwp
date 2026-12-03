@@ -113,9 +113,13 @@ def check_new(it: dict) -> dict:
 def snapshot(it: dict) -> tuple:
     """What may change on a known control, as exported."""
     if it.get("kind") == "dutmal":
-        d = it.get("dutmal") or {}
+        d = it.get("dutmal")
+        if not isinstance(d, dict):
+            raise EditError("a dutmal needs its dutmal fields")
         return tuple(d.get(k) for k in DUTMAL_FIELDS)
-    c = it.get("compose") or {}
+    c = it.get("compose")
+    if not isinstance(c, dict):
+        raise EditError("a compose item needs its compose fields")
     return tuple(tuple(c[k]) if isinstance(c.get(k), list) else c.get(k) for k in COMPOSE_FIELDS)
 
 
