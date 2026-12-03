@@ -199,6 +199,35 @@ def test_units_in_dialogs_follow_the_setting(server, chrome, tmp_path):
     assert chrome.js("editor.status().pages") >= 1
 
 
+def test_default_save_format_and_recent_count(server, chrome, tmp_path, monkeypatch):
+    monkeypatch.setattr(server.session.store, "root", tmp_path / "cache")  # not the real recent list
+    fresh(chrome, server, make(tmp_path / "a.hwpx"))
+    assert set_prefs(chrome, format="hwp", recent="2") == ""
+    chrome.js("registry.app.newDoc(); 1")
+    chrome.wait("editor.fileName === '새 문서'")
+    chrome.js("registry.run('file.saveas'); 1")
+    chrome.wait("document.querySelector('#fd-format') && document.querySelector('#file-dialog')?.open || document.querySelector('dialog[open]')")
+    assert chrome.js("document.querySelector('#fd-format').value") == "hwp"
+    chrome.js("document.querySelector('#fd-cancel').click(); 1")
+    # a document that has a file keeps the format it has
+    page = Page(chrome, server, make(tmp_path / "b.hwpx"))
+    chrome.js("registry.run('file.saveas'); 1")
+    chrome.wait("!!document.querySelector('dialog[open]')")
+    assert chrome.js("document.querySelector('#fd-format').value") == "hwpx"
+    chrome.js("document.querySelector('#fd-cancel').click(); 1")
+    del page
+    # the open dialog lists at most the recent count the server was told
+    names = []
+    for k in range(4):
+        p = make(tmp_path / f"r{k}.hwpx")
+        server.session.store.remember(p)
+        names.append(p.name)
+    chrome.js("registry.run('file.open'); 1")
+    chrome.wait("document.querySelectorAll('#fd-recent li.recent').length > 0")
+    assert chrome.js("document.querySelectorAll('#fd-recent li.recent').length") == 2
+    chrome.js("document.querySelector('#fd-cancel').click(); 1")
+
+
 def test_autosave_follows_the_interval_and_the_switch(server, chrome, tmp_path):
     fresh(chrome, server, make(tmp_path / "a.hwpx"))
     assert set_prefs(chrome, interval="5") == ""

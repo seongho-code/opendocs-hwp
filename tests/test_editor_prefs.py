@@ -165,3 +165,18 @@ def test_empty_face_and_null_are_the_template(server):
     for body in ({"face": ""}, {"face": None}, {"size": None}):
         status, doc = new_model(server, body)
         assert status == 200 and doc["model"]["charShapes"][0]["faces"][0] == "함초롬바탕"
+
+
+def test_random_bodies_are_never_a_500(server):
+    import random
+
+    rng = random.Random(20261203)
+    values = [None, True, False, 0, 1, -1, 7, 20, 21, 1e308, 1e-9, "", "x", "맑은 고딕", "\x00", "a" * 500, [], [1], {}, {"a": 1}, 3.5, -0.0]
+    for _ in range(300):
+        body = {rng.choice(["backup", "recent", "face", "size", "other"]): rng.choice(values) for _ in range(rng.randint(0, 3))}
+        for path in ("/api/prefs", "/api/new"):
+            status, value, _ = request(server, "POST", path, body)
+            assert status in (200, 400), (path, body, status, value)
+            if status == 400:
+                assert "error" in value
+    assert request(server, "GET", "/api/prefs")[0] == 200
