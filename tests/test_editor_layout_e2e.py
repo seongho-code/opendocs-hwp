@@ -203,3 +203,61 @@ def test_stored_positions_decide_where_columns_break(server, chrome, tmp_path):
     page.save()
     assert validate_hwpx(path.read_bytes()) == []
     assert page.errors() == []
+
+
+def object_and_indent_document(path):
+    """A line above, a 글자처럼 취급 table alone in its paragraph, and a paragraph with a first-line indent, with
+    the line segments 한글 writes for them: the table line's baseline is 0.85 of its height (the table is drawn
+    from the line's top), and the indented paragraph's segments span the whole width (the indent is inside)."""
+    import re
+
+    from helpers import read_part, rebuild_zip
+
+    doc = HwpxDocument()
+    doc.add_paragraph("위 문단")
+    doc.add_table(2, 2, data=[["가", "나"], ["다", "라"]], treat_as_char=True)
+    doc.add_paragraph(LONG * 4, indent=2000)
+    data = doc.to_bytes()
+    xml = read_part(data, "Contents/section0.xml").decode()
+    tbl = re.search(r'<hp:tbl .*?<hp:sz width="\d+" widthRelTo="\w+" height="(\d+)".*?<hp:outMargin left="\d+" '
+                    r'right="\d+" top="(\d+)" bottom="(\d+)"', xml, re.S)
+    height = int(tbl.group(1)) + int(tbl.group(2)) + int(tbl.group(3))
+
+    def seg(t, v, h):
+        return (f'<hp:lineseg textpos="{t}" vertpos="{v}" vertsize="{h}" textheight="{h}" baseline="{int(h * 0.85)}" '
+                f'spacing="600" horzpos="0" horzsize="42520" flags="393216"/>')
+
+    segs = [[seg(0, 0, 1000)], [seg(0, 1600, height)], [seg(0, 2200 + height, 1000), seg(20, 3800 + height, 1000),
+                                                         seg(41, 5400 + height, 1000)]]
+    out, depth, k, pos = [], 0, 0, 0
+    for m in re.finditer(r"<hp:p[ >]|</hp:p>", xml):
+        if m.group().startswith("</"):
+            depth -= 1
+            if depth == 0:
+                out.append(xml[pos:m.start()] + f"<hp:linesegarray>{''.join(segs[k])}</hp:linesegarray>")
+                pos = m.start()
+                k += 1
+        else:
+            depth += 1
+    out.append(xml[pos:])
+    path.write_bytes(rebuild_zip(data, replace={"Contents/section0.xml": "".join(out).encode()}))
+    return path, int(tbl.group(2))
+
+
+def test_inline_table_and_indented_stored_lines(server, chrome, tmp_path):
+    path, margin_top = object_and_indent_document(tmp_path / "objects.hwpx")
+    Page(chrome, server, path)
+    got = chrome.js("""(() => {
+      const pg = editor.layout.pages[0];
+      const line = pg.flat.find(e => e.k === 'line' && e.pi === 1 && !e.depth);
+      const table = pg.flat.find(e => e.k === 'cell');
+      const ind = pg.flat.find(e => e.k === 'line' && e.pi === 2 && e.li === 0 && !e.depth);
+      return [line.y, table.y, ind.L.stored, ind.line.boxes[0].x, ind.L.lines.map(l => l.start)];
+    })()""")
+    line_y, table_y, stored, first_x, starts = got
+    # the table starts at its line's top (plus its outer margin), not 15% of its height above it
+    assert abs(table_y - (line_y + margin_top)) < 2
+    # the stored segments that leave the indent inside are used, with the indent applied
+    assert stored is True
+    assert abs(first_x - 2000) < 1
+    assert starts == [0, 20, 41]

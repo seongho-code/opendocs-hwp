@@ -43,11 +43,45 @@ const SANS_FALLBACK = ['Apple SD Gothic Neo', 'NanumBarunGothic', 'Noto Sans KR'
 
 const stackCache = new Map();
 
+// A face that is installed but draws every character as the same box is left out of the stack, so the fallback
+// fonts draw the text. [관찰] An old 휴먼명조.ttf (an HY font installed by the user) does this in Chrome on macOS:
+// the browser takes the font for every character but cannot map them, and a fallback font is never tried.
+const boxFaces = new Map();
+export function drawsBoxes(name) {
+  let r = boxFaces.get(name);
+  if (r !== undefined) return r;
+  r = false;
+  try {
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(48, 48)
+      : Object.assign(document.createElement('canvas'), { width: 48, height: 48 });
+    const c = canvas.getContext('2d', { willReadFrequently: true });
+    const shot = ch => {
+      c.clearRect(0, 0, 48, 48);
+      c.font = `32px "${name.replace(/["\\]/g, '')}"`;
+      c.fillText(ch, 4, 36);
+      return c.getImageData(0, 0, 48, 48).data;
+    };
+    const same = (a, b) => {
+      let ink = false;
+      for (let i = 3; i < a.length; i += 4) {
+        if (a[i] !== b[i]) return false;
+        if (a[i]) ink = true;
+      }
+      return ink;
+    };
+    r = same(shot('가'), shot('나')) && same(shot('A'), shot('B'));
+  } catch {
+    r = false;
+  }
+  boxFaces.set(name, r);
+  return r;
+}
+
 export function fontStack(face) {
   let s = stackCache.get(face);
   if (s) return s;
   const names = [];
-  if (face) names.push(face, ...(ALIASES[face] || []));
+  if (face) names.push(...[face, ...(ALIASES[face] || [])].filter(n => !drawsBoxes(n)));
   const fallback = SERIF.test(face || '') ? SERIF_FALLBACK : SANS_FALLBACK;
   s = [...names.map(n => `"${n.replace(/["\\]/g, '')}"`), ...fallback.map(n => (n.includes(' ') ? `"${n}"` : n))].join(', ');
   stackCache.set(face, s);

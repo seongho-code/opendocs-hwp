@@ -322,12 +322,14 @@ function canBreakBetween(a, b, ps) {
 }
 
 // Height above and below the baseline of an inline object: an equation sits on its stored base line (percent of its
-// height), anything else on its bottom edge.
+// height); anything else is laid out like one big character, 85% above the baseline and 15% below.
+// [관찰] 한글 stores baseline = 0.85 × height for a line holding only a 글자처럼 취급 table or picture, and draws the
+// object from the line's top, so its bottom is the line's bottom, not the baseline.
 export function objectBase(b) {
   const it = b.item;
   const m = it?.outMargin || [0, 0, 0, 0];
   const bl = it?.kind === 'equation' ? it.eq?.baseLine : 0;
-  if (!bl || !b.obj) return { a: b.h, d: 0 };
+  if (!bl || !b.obj) return { a: b.h * 0.85, d: b.h * 0.15 };
   return { a: b.obj.h * bl / 100 + m[2], d: b.obj.h * (100 - bl) / 100 + m[3] };
 }
 
@@ -378,6 +380,9 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
   const total = n ? atoms[n - 1].off + atoms[n - 1].len : 0;
   const tol = Math.max(120, width * 0.004);
   const startAt = [];
+  // [관찰] 한글 may store a segment without the paragraph's indent (x = left margin, width = all of the room; seen for
+  // positive and negative 들여쓰기/내어쓰기): the indent is then applied inside the segment (`lead`).
+  const lead = [];
   let a = 0;
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k];
@@ -388,7 +393,13 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
     const shared = (k > 0 && segs[k - 1].vpos === seg.vpos) || (k + 1 < segs.length && segs[k + 1].vpos === seg.vpos);
     const avail = width - ps.right - x0;
     if (seg.x + seg.width > width + tol || seg.x < -tol) return null;
-    if (!shared && Math.abs(seg.width - avail) > tol) return null;
+    const inset = x0 - ps.left;
+    if (!shared && Math.abs(seg.width - avail) > tol) {
+      if (!inset || Math.abs(seg.width - (avail + inset)) > tol || Math.abs(seg.x - ps.left) > tol) return null;
+      lead.push(inset);
+    } else {
+      lead.push(0);
+    }
   }
   if (segs.length === 1) {
     // a placeholder segment for a paragraph 한글 has not laid out yet
@@ -402,8 +413,8 @@ function storedLines(p, width, env, ps, atoms, pre, firstX, restX) {
     const i = startAt[k];
     const j = k + 1 < segs.length ? startAt[k + 1] : n;
     const first = k === 0;
-    const x0 = seg.x;
-    const avail = Math.max(seg.width, 1);
+    const x0 = seg.x + lead[k];
+    const avail = Math.max(seg.width - lead[k], 1);
     const preW = first && pre ? pre.w : 0;
     let x = preW;
     const widths = [];
@@ -1861,7 +1872,8 @@ function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, 
     const it = b.item;
     const m = it.outMargin || [0, 0, 0, 0];
     const ox = x + b.x + m[0];
-    const oy = y + line.ascent - (it.kind === 'equation' ? objectBase(b).a - m[2] : b.h - m[2]);
+    // never above the line's top: a stored baseline was set for the object's height in 한글, and ours may be taller
+    const oy = y + Math.max(line.ascent - objectBase(b).a, 0) + m[2];
     emitObject(b.obj, ox, oy, out, env, depth, zone, page);
   }
 }
