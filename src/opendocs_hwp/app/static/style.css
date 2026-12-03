@@ -508,3 +508,21 @@ dialog.fmt-dialog .tabinfo { color: var(--muted); font-size: 12px; }
 #merge-bar button:disabled { opacity: 0.4; }
 .mg-warn { margin: 0; padding-left: 18px; color: #b45309; font-size: 12px; }
 .mg-warn:empty { display: none; }
+
+/* 차트 모양 dialog (js/chartfmt.js) */
+.cf-dialog { width: min(820px, 96vw); }
+.cf-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line, #ccc); margin: 6px 0; }
+.cf-tabs button { border: 1px solid var(--line, #ccc); border-bottom: 0; background: #f3f4f6; padding: 4px 10px; cursor: pointer; border-radius: 4px 4px 0 0; }
+.cf-tabs button[aria-selected="true"] { background: #fff; font-weight: 600; }
+.cf-body { max-height: 320px; overflow: auto; padding: 4px 2px; }
+.cf-panel[hidden] { display: none; }
+.cf-set { margin: 6px 0; border: 1px solid var(--line, #ddd); }
+.cf-set legend { font-weight: 600; padding: 0 4px; }
+.cf-dialog .cf-num { width: 6em; }
+.cf-dialog .cf-text { width: 12em; }
+.cf-dialog .row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+.cf-dialog .row .lbl { min-width: 9em; }
+.cf-palettes { display: flex; flex-direction: column; gap: 6px; }
+.cf-palette { display: flex; align-items: center; gap: 4px; padding: 4px 8px; cursor: pointer; }
+.cf-palette span { min-width: 3em; text-align: left; }
+.cf-palette i { display: inline-block; width: 18px; height: 18px; border: 1px solid #0003; }

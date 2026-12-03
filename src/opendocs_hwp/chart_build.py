@@ -354,9 +354,9 @@ def default_chart(kind: str = "col", style: str = "") -> dict:
                   {"name": "Y 값 2", "values": [1.2, 2.1, 3.3, 1.4], "sizes": [14, 6, 20, 9], "color": None}]
     elif kind == "stock":
         cats = ["1일", "2일", "3일", "4일", "5일"]
-        series = [{"name": "고가", "values": [110, 115, 112, 118, 120], "color": None},
-                  {"name": "저가", "values": [98, 102, 100, 105, 107], "color": None},
-                  {"name": "종가", "values": [105, 110, 104, 112, 116], "color": None}]
+        series = [{"name": "고가", "values": [112, 118, 115, 121, 124], "color": None},
+                  {"name": "저가", "values": [104, 108, 106, 112, 115], "color": None},
+                  {"name": "종가", "values": [108, 114, 109, 118, 121], "color": None}]
     elif kind == "radar":
         cats = ["항목 1", "항목 2", "항목 3", "항목 4", "항목 5"]
         series = [{"name": "계열 1", "values": [4, 3, 5, 2, 4], "color": None},
