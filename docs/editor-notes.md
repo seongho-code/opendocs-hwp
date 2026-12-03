@@ -430,14 +430,56 @@ eq: {script, size (HWPUNIT, 1000 = 10pt), color "#RRGGBB", lineMode "CHAR"|"LINE
   고친 수식은 조판이 잰 너비·높이·기준선으로 저장한다. 글줄 안에서는 수식의 기준선이 글줄 기준선에 놓이고 줄 높이에 반영된다
   (`layout.js` `objectBase`).
 
+### 명령 범위와 조판 (2차: 한글 수식 편집기에 가깝게)
+
+출처: 위 한컴 공개 문서(1.2 기본 명령어, 1.2.4 기호 종류)가 명령 목록이다. 기호 표는 그림이라 이름만 글자로 나오므로 이름에 붙인 글리프는
+유니코드 짝을 고른 것이다([추정], 특히 att hund thou well base benzene lslant rslant xor diamond). 문서에 없는 것은 EQN 관례를 따랐고 [추정]으로 적는다.
+
+* 명령 표(`eqlayout.js`의 `KNOWN`, 시험 `tests/test_equation_layout_node.py`의 `COMMANDS`): 분수 `over atop choose binom`, 근호 `sqrt root..of`,
+  첨자 `^ _ sup sub lsub lsup`(모든 조합), 큰 연산자 `sum prod coprod union inter int oint dint tint odint otint` + `from..to`/`_ ^`/`small`(`SMALLUNION`처럼 붙여 써도 됨),
+  `lim Lim`(+ [추정] `max min det gcd Pr`도 아래 첨자를 아래에), `left..right`(괄호 종류 `( ) [ ] { } | lline rline ldline rdline lceil rceil lfloor rfloor langle rangle < > / \\ none`,
+  자동 크기), `big bigg`(뒤의 괄호를 그만큼 크게), `matrix pmatrix bmatrix dmatrix`(+`col lcol rcol`로 칸 단위 입력), `cases pile lpile rpile eqalign ladder sladder longdiv`,
+  장식 `hat check tilde acute grave dot ddot bar vec dyad arch under`, `rm it bold`, `~ ` ` ` `"…"`, `# &`, `not`, `rel buildrel`, `color {R,G,B}`, `scale`(무시).
+  그리스 문자 24 + 변형 8(`vartheta varpi varsigma varupsilon varphi varepsilon` [스펙] + `varrho varkappa` [추정]), 관계·화살표·집합·기타 기호는 문서의 이름을 모두 넣었다.
+* 대소문자: [스펙] `lim`과 `Lim`은 구별한다. [관찰/스펙 표] `larrow ←`와 `LARROW ⇐`, `Alpha Α`와 `alpha α`처럼 표에 대소문자 두 형태가 따로 있는 것만 구별한다.
+  [추정] 나머지 명령(`SUM = sum`, `LEFT`, `MATRIX`, `LEQ`)은 대소문자를 가리지 않고, 모두 대문자 `ALPHA`는 대문자 그리스로 읽는다(한글이 어떻게 읽는지는 확인하지 못했다).
+  함수(sin cos tan … det max min)는 항상 로만체, 앞 글자를 띄우면(`s in`) 이탤릭 낱말이 된다.
+* [추정] 새로 넣은 형태: 프라임 `f'`·`f''`(위 첨자 ′), `overbrace {…} ^{라벨}`·`underbrace {…} _{라벨}`(문서에는 없는 이름), `matrix {col {a # b} lcol {c # d}}`의 열 쓰기, `lsub/lsup`은
+  `x lsub y`(앞 항의 왼쪽), `right }`는 닫는 `}`가 하나 더 남을 때만 괄호로 읽는다.
+* 괄호는 글줄 하나 높이까지는 글꼴 글리프, 그보다 크면 경로로 그린다(글꼴에 큰 괄호가 없다). 큰 기호(∑ ∏ ∫ ∪ ∩ 근호)와 장식(hat/tilde/arch는 긴 항에서 넓어진다)도 경로.
+* 글자 너비는 Times 너비표를 `eqlayout.js`에 고정해 두었다(글꼴이 없는 컴퓨터에서도 저장되는 상자 크기가 같다). 그림은 시스템 글꼴.
+* 나쁜 스크립트: `layoutEquation`은 예외를 던지지 않는다. 해석·조판이 실패하면(3000단 중첩 등) 빨간 점선 "수식 오류" 상자를 그리고 `error`를 돌려준다. 저장되는 스크립트는 입력한 그대로다.
+  `checkScript`는 짝 없는 `{ }`, `left`/`right`, 닫히지 않은 따옴표를 위치와 함께 알려 준다.
+
+크기 비교(한글이 저장한 상자 = 정답, 표본에 수식이 둘뿐이다): 시험 `test_boxes_match_the_equations_hancom_saved`(너비 6 %, 높이 3 %, 기준선 3점 이내).
+
+| 표본 (스크립트, 글자 크기) | 항목 | 한글 | 이전 조판 | 지금 |
+| --- | --- | --- | --- | --- |
+| basic_수식.hwp (`(a+b) ^{2} =a ^{2} +2ab+b ^{2}`, 10pt) | 너비 | 10105 | 9460 (-6.4 %) | 10125 (+0.2 %) |
+|  | 높이 / 기준선 | 1163 / 89 % | 1166 / 89 % | 1166 (+0.3 %) / 89 % |
+| reader_writer_SimpleEquation.hwpx (`{"123"} over {123 sqrt {3466}} sum _{34} ^{12}`, 11pt) | 너비 | 3825 | 5918 (+54.7 %) | 3912 (+2.3 %) |
+|  | 높이 / 기준선 | 3311 / 61 % | 2820 (-14.8 %) / 61 % | 3302 (-0.3 %) / 59 % |
+
+* 이전 값은 같은 너비표로 이전 조판을 돌린 것이다. 첫 표본은 연산자 좌우 간격(`PARAMS.binPad .3`, `relPad .37`)으로 맞췄다([추정], 연산자 4개 8면에 약 0.095 em씩).
+  둘째 표본은 분수 안의 글자가 본문보다 작아야 너비가 맞는다(`fracK 0.55`), 큰 합 기호는 높이 1.5 em·너비 0.9 em, 한계 글자 0.7배, 간격 0.1 em으로 맞췄다. [추정] 이 값들은 표본 한 개에 맞춘 것이라
+  `PARAMS` 하나(상수 표)를 고치면 되고, 한글 뷰어에서 모양을 확인해야 한다. 분수 크기 0.55는 가장 불확실하다(숫자 너비가 다른 글꼴일 가능성도 있다).
+
 ### 편집기
 
-* `수식` 대화상자: Ctrl+N, M(쪽 구성 연쇄 키 뒤), 도구 모음 단추, 오른쪽 단추 메뉴(수식 넣기/편집), 선택한 수식에서 Enter·Alt+Enter·
-  더블클릭·`개체 속성`. 스크립트 입력, 식 틀 단추(분수, 제곱근, 합, 적분 …)와 기호 단추, 실시간 미리 보기, 글자 크기(pt), 글자 색.
+* `수식` 대화상자: Ctrl+N, M(쪽 구성 연쇄 키 뒤), 도구 모음 단추, 오른쪽 단추 메뉴(수식 넣기/편집), 선택한 수식에서 Enter·Alt+Enter·더블클릭·`개체 속성`.
+* 팔레트(`eqpalette.js`): 구조 / 괄호 / 연산자 / 관계 / 화살표 / 그리스 / 장식 / 행렬 여덟 묶음의 탭. 단추를 누르면 캐럿 위치에 틀이 들어가고 캐럿은 첫 빈 `{}` 안에 놓인다.
+  스크립트 칸에서 Tab은 캐럿 뒤의 다음 빈 `{}`로 간다(없으면 기본 동작). 모든 틀은 시험이 해석한다.
+* 스크립트 칸 뒤의 겹친 층이 짝 없는 괄호·`left/right`·따옴표를 붉게 표시하고, 칸 수와 함께 문구를 보인다(저장은 막지 않는다). 실시간 미리 보기, 그릴 수 없는 스크립트는 오류 상자.
+* 최근 수식 20개(`localStorage` `opendocs-hwp.equation-history`, 저장소가 없거나 깨져도 빈 목록), `스크립트 복사`(clipboard, 안 되면 `execCommand`).
+* 글자 크기(pt), 글자 색, 기준선(%), 글꼴 이름을 고친다. 스크립트나 크기를 바꾸면 상자(너비·높이·기준선)를 다시 재고(기준선을 직접 고쳤으면 그 값), 글꼴·색·기준선만 바꾸면 상자는 그대로다.
+  저장은 기존 규칙(바뀐 필드만 쓴다): HWPX `hp:equation`의 `font`·`textColor`·`baseLine`·`baseUnit`, HWP `HWPTAG_EQEDIT`의 글꼴 문자열·COLORREF·기준선·크기.
+  HWPX와 HWP 사이의 "다른 이름으로 저장"은 이 필드들을 그대로 가져간다(시험이 표본으로 확인).
 * 클릭하면 수식이 선택(테두리만, 크기 조절 손잡이는 없음)되고 Delete, 복사, 되돌리기가 그림과 같이 동작한다.
-* 한계: 한글의 수식 편집기 팔레트 전체는 없다. `ladder/sladder/longdiv/lsub/lsup`는 일반 표/무시로 대신한다. 글자 모양(수식 안 글꼴)과
-  `scale`, 줄 모드(LINE)의 그리기 차이, 수식 번호/캡션 편집, 떠 있는 수식의 위치 편집은 하지 않는다. 한글 뷰어와 크기·간격이
-  조금 다를 수 있다.
+* 시험: `tests/test_equation_layout_node.py`(node, 브라우저 없이: 명령 표 전부의 해석과 상자 크기 관계, 그리스·관계·화살표·함수, 대소문자, 나쁜 스크립트, 팔레트 틀, 표본 크기 비교),
+  `tests/test_equation_commands_server.py`(두 형식: 모든 명령 스크립트 저장·읽기 동일, 필드 하나만 고치기, 표본 편집과 형식 변환, 잘못된 값 400),
+  `tests/test_editor_equations_e2e.py`(Chrome: 팔레트 묶음·틀·Tab, 짝 없는 괄호 표시와 그대로 저장, 오류 상자, 최근 수식·복사, 글꼴·색·기준선 고치기 저장).
+* 한계: `ladder/sladder/longdiv`는 표 모양의 근사(실제 사다리·나눗셈 선은 없다), `scale`은 무시, 한 낱말 9자 규칙은 적용하지 않는다. 줄 모드(LINE)의 그리기 차이, 수식 번호/캡션 편집, 떠 있는 수식의 위치 편집은 하지 않는다.
+  한글 뷰어와 크기·간격이 조금 다를 수 있다.
 
 ## 스타일(F6)과 테두리/배경
 
