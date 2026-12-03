@@ -526,6 +526,7 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
         if new is not None:
             field.set("name", new)
             _set_param(field, "Command", new)
+            changed = True
     elif ftype in GENERIC_FIELDS:
         new = _wanted(it, "command", command, lambda v, t=ftype: check_command(t, v))
         if new is not None:
@@ -757,6 +758,7 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         if new is not None:
             data = _with_command(data, new)
             _set_hwp5_name(node, new)
+            changed = True
     elif ftype in GENERIC_FIELDS:
         new = _wanted(it, "command", command, lambda v, t=ftype: check_command(t, v))
         if new is not None:

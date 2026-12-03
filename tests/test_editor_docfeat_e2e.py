@@ -520,7 +520,7 @@ def test_recent_files_in_the_open_dialog(server, chrome, tmp_path):
     assert names[:2] == ["bbb.hwp", "aaa.hwpx"]
     chrome.js("document.querySelectorAll('#fd-recent li.recent')[1].click(); 1")
     chrome.wait("document.querySelector('#doc-name').textContent === 'aaa.hwpx'")
-    assert not chrome.js("document.querySelector('#file-dialog').open")
+    chrome.wait("!document.querySelector('#file-dialog').open")
     # not shown when saving
     click_button(chrome, "#btn-saveas")
     assert chrome.js("document.querySelector('#fd-recent').hidden") is True

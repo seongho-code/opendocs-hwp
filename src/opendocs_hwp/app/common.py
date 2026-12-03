@@ -64,6 +64,7 @@ consecutive ids after the document's own; saving adds them in order.
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -250,6 +251,13 @@ def check_structure(model: Any) -> None:
     def bad(what: str):
         raise EditError(f"bad model: {what}")
 
+    try:  # a lone surrogate (JSON "\ud800") in any string cannot be written to either format
+        json.dumps(model, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        bad("a text holds a lone surrogate (an invalid character)")
+    except (TypeError, ValueError, RecursionError):
+        bad("the model is not plain JSON data")
+
     def text(value: Any, what: str) -> None:
         if value is not None and not isinstance(value, str):
             bad(f"{what} must be a string")
@@ -305,6 +313,16 @@ def check_structure(model: Any) -> None:
         text(sec.get("key"), "a section key")
         text(sec.get("tmp"), "a section tmp id")
         visit_list(sec.get("paragraphs"), 0)
+        masters = sec.get("masterPages")
+        if masters is not None:
+            if not isinstance(masters, list):
+                bad("master pages must be a list")
+            for mp in masters:
+                if not isinstance(mp, dict):
+                    bad("a master page must be an object")
+                text(mp.get("key"), "a master page key")
+                text(mp.get("tmp"), "a master page tmp id")
+                visit_list(mp.get("paragraphs"), 0)
 
 
 def check_unique_keys(model: dict) -> None:

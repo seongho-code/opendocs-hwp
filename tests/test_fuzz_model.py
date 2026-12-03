@@ -29,7 +29,7 @@ from opendocs_hwp.hwp5.to_hwpx import convert as hwp_to_hwpx
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 
 
-def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = True) -> list[str]:
+def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = True, pool=None) -> list[str]:
     """One random session; returns the list of problems found (empty when all invariants held)."""
     rng = random.Random(zlib.crc32(name.encode()) * 1000 + seed)
     folder = fresh_dir()
@@ -40,7 +40,7 @@ def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = 
     problems: list[str] = []
     tag = f"{name} seed={seed}"
     for rnd in range(rounds()):
-        ops = random_ops(c, rng, rng.randint(1, 8))
+        ops = random_ops(c, rng, rng.randint(1, 8), pool)
         where = f"{tag} round {rnd} ops={ops}"
         try:
             c.save()
@@ -53,10 +53,10 @@ def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = 
             problems.append(f"{where}: validator: {errors[:3]}")
         again = load(out)
         reopened = json.loads(json.dumps(again.export()))
-        diff = first_diff(skel_model(c.sent), skel_model(reopened))
+        diff = first_diff(skel_model(c.sent), skel_model(reopened, c.sent))
         if diff:
             problems.append(f"{where}: reopened differs: {diff}")
-        diff = first_diff(skel_model(c.baseline), skel_model(reopened))
+        diff = first_diff(skel_model(c.baseline), skel_model(reopened, c.baseline))
         if diff:
             problems.append(f"{where}: session export differs from the file: {diff}")
         for key in ("charShapes", "paraShapes", "tabDefs", "styles"):

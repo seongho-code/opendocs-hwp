@@ -131,6 +131,8 @@ def walk_lists(model: dict):
 
     for si, sec in enumerate(model["sections"]):
         visit(sec["paragraphs"], None, si)
+        for mp in sec.get("masterPages") or ():  # 바탕쪽: lists of their own, owned by a pseudo item
+            visit(mp["paragraphs"], {"kind": "masterPage", "type": mp.get("type")}, si)
     return out
 
 
@@ -387,6 +389,9 @@ def adopt(model: dict, created: dict) -> dict:
     for sec in out["sections"]:
         if sec.get("tmp") in created:
             sec["key"] = created[sec.pop("tmp")]
+        for mp in sec.get("masterPages") or ():
+            if mp.get("tmp") in created:
+                mp["key"] = created[mp.pop("tmp")]
     for paragraphs, _o, _s in walk_lists(out):
         for p in paragraphs:
             if p.get("tmp") in created:
@@ -437,9 +442,23 @@ def extra(it: dict):
     if k == "bookmark":
         return it.get("name")
     if k == "fieldBegin":
-        return (it.get("fieldType"), it.get("target"), it.get("guide"))
+        new = it.get("fieldType") in ("MEMO", "MAILMERGE", "CROSSREF", "DATE", "DOC_DATE", "PATH", "SUMMERY",
+                                      "USER_INFO", "FORMULA")
+        return (it.get("fieldType"), it.get("target"), it.get("guide"),
+                (it.get("command") or "", it.get("name") or "", it.get("author") or "", it.get("date") or "") if new else None)
+    if k == "indexMark":
+        return (it.get("first"), it.get("second"))
+    if k == "dutmal":
+        return tuple(sorted((it.get("dutmal") or {}).items()))
+    if k == "compose":
+        return tuple(sorted((x, tuple(v) if isinstance(v, list) else v) for x, v in (it.get("compose") or {}).items()
+                            if x != "prs"))
+    if k == "form":
+        keys = [x for x in FORM_KEYS if x in it and not (x == "value" and (
+            it.get("form") in ("button", "edit") or it.get(x) == "UNCHECKED"))]  # UNCHECKED: what a file gives by default
+        return tuple((x, repr(it.get(x))) for x in keys)
     if k in ("picture", "shape"):
-        return (it.get("inline"), it.get("width"), it.get("height"))
+        return (it.get("inline"), it.get("width"), it.get("height"), it.get("dropcap"))
     if k == "marker":
         return (it.get("name"), it.get("tc"))
     if k == "newNum":
@@ -460,17 +479,47 @@ def skel_para(p: dict):
     return (p["ps"], p["st"], bool(p.get("pageBreak")), bool(p.get("columnBreak")), skel_items(p["items"]))
 
 
-def skel_model(model: dict):
-    return [[skel_para(p) for p in sec["paragraphs"]] for sec in model["sections"]]
+FORM_KEYS = ("form", "name", "caption", "value", "text", "selected", "items", "min", "max", "width", "height")
+
+
+def blank_master(mp: dict) -> bool:
+    """HWP 5.0 stores no flags and fills the lists before a present one with empty ones (docs: 바탕쪽)."""
+    return all(not p["items"] for p in mp["paragraphs"])
+
+
+def skel_master(mp: dict):
+    return (mp["type"], mp.get("pageNumber", 0), bool(mp.get("pageDuplicate")), bool(mp.get("pageFront")),
+            [skel_para(p) for p in mp["paragraphs"]])
+
+
+def skel_model(model: dict, like: dict | None = None):
+    """What has to survive. Section extras (master pages, note shapes, first page number) are compared for the
+    sections ``like`` (default: the model itself) has them in: a section the client made lacks them until saved."""
+    like = like or model
+    out = []
+    for k, sec in enumerate(model["sections"]):
+        out.append([skel_para(p) for p in sec["paragraphs"]])
+        want = like["sections"][k] if k < len(like["sections"]) else sec
+        masters = sec.get("masterPages") or []
+        if want.get("masterPages") is not None:
+            out.append(sorted((skel_master(mp) for mp in masters if not blank_master(mp)), key=str))
+        if want.get("noteShapes"):
+            out.append(sec.get("noteShapes"))
+        if "pageStart" in want:
+            out.append(sec.get("pageStart", 0))
+    return out
 
 
 def flat_text(model: dict) -> list[str]:
     """The text of every paragraph of the model, in document order."""
-    out = []
-    for paragraphs, _o, _s in walk_lists(model):
+    out, masters = [], []
+    for paragraphs, owner, _s in walk_lists(model):
+        is_master = bool(owner and owner.get("kind") == "masterPage")
+        if is_master and all(not p["items"] for p in paragraphs):
+            continue  # the empty lists HWP 5.0 fills in before a present master page
         for p in paragraphs:
-            out.append("".join(it["t"] for it in p["items"] if "t" in it))
-    return out
+            (masters if is_master else out).append("".join(it["t"] for it in p["items"] if "t" in it))
+    return out + sorted(masters)  # HWP 5.0 keeps master pages in the order 양쪽, 홀수, 짝수
 
 
 def first_diff(a, b, path: str = "") -> str | None:

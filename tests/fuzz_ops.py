@@ -768,7 +768,7 @@ def op_caption(c: Client, rng: random.Random) -> bool:
 
 
 def op_remove_caption(c: Client, rng: random.Random) -> bool:
-    objs = [it for it in walk_items(c.model) if it.get("caption") and "c" in it]
+    objs = [it for it in walk_items(c.model) if it.get("caption") and "c" in it and it.get("kind") != "form"]
     if not objs:
         return False
     it = rng.choice(objs)
@@ -827,12 +827,21 @@ STRUCTURE_OPS = [op_insert_table, op_table_structure, op_table_merge, op_table_s
 ALL_OPS = TEXT_OPS * 3 + STRUCTURE_OPS
 
 
-def random_ops(c: Client, rng: random.Random, count: int) -> list[str]:
+def new_ops() -> list:
+    """The ops of the features added in waves 7-8 (fuzz_new.py); imported late because that module uses this one."""
+    import fuzz_new
+
+    return fuzz_new.NEW_OPS
+
+
+def random_ops(c: Client, rng: random.Random, count: int, pool: list | None = None) -> list[str]:
+    """``count`` random edits; ``pool`` replaces the default mix (old ops + a share of the new ones)."""
     done = []
     tries = 0
+    pool = pool or ALL_OPS + new_ops() * 2
     while len(done) < count and tries < count * 6:
         tries += 1
-        op = rng.choice(ALL_OPS)
+        op = rng.choice(pool)
         before = copy.deepcopy(c.model)
         try:
             ok = op(c, rng)
@@ -855,6 +864,8 @@ def client_would_allow(model: dict) -> bool:
     for sec in model["sections"]:
         first = sec["paragraphs"][0]["items"] if sec["paragraphs"] else []
         if not first or first[0].get("kind") != "secd":
+            return False
+        if any(_bad_in_master(mp["paragraphs"]) for mp in sec.get("masterPages") or ()):
             return False
     for paragraphs, _owner, _si in walk_lists(model):
         for p in paragraphs:
@@ -884,3 +895,20 @@ def client_would_allow(model: dict) -> bool:
             if depth:
                 return False
     return True
+
+
+#: what the editor does not let into a master page (app/masterpage.py _NOT_HERE)
+NOT_IN_MASTER = {"secd", "cold", "header", "footer", "pageNum", "newNum", "pageHiding", "footnote", "endnote",
+                 "fieldBegin", "fieldEnd", "bookmark", "comment"}
+
+
+def _bad_in_master(paragraphs: list[dict]) -> bool:
+    for p in paragraphs:
+        for it in p["items"]:
+            if "t" in it:
+                continue
+            if "c" not in it and it.get("kind") in NOT_IN_MASTER:
+                return True
+            if any(_bad_in_master(lst["paragraphs"]) for lst in it.get("lists", ())):
+                return True
+    return False

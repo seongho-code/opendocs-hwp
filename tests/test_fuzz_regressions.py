@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -151,3 +154,114 @@ def test_a_new_note_with_a_bad_number_format_is_refused_not_a_500(ext):
         c.save()
     c.model["sections"][0]["paragraphs"][0]["items"].pop()
     c.save()  # and the document is as it was
+
+
+# -- waves 7-8 (found by test_fuzz_new.py / test_fuzz_endpoints.py) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("ext", ["hwp", "hwpx"])
+@pytest.mark.parametrize("junk", ["\x00", 5, None, [], {"items": 3}])
+def test_a_master_page_with_a_junk_paragraph_is_refused_not_a_500(ext, junk):
+    """check_structure used to look at the body only: the master pages' paragraphs reached code that calls ``.get``."""
+    name, data, _ = next(s for s in synthetic_sources() if s[0] == f"syn0.{ext}")
+    c = Client(data, ext, fresh_dir())
+    model = c.wire()
+    model["sections"][0]["masterPages"] = [{"tmp": "m1", "type": "BOTH", "pageNumber": 0,
+                                            "paragraphs": [{"tmp": "mp1", "ps": 0, "st": 0, "pageBreak": False,
+                                                            "columnBreak": False, "ecs": 0, "items": []}, junk]}]
+    with pytest.raises(ApiError):
+        c.session.save(c.doc, model, None)
+    for bad in ("x", 3, [None], [[]]):
+        model["sections"][0]["masterPages"] = bad
+        with pytest.raises(ApiError):
+            c.session.save(c.doc, model, None)
+    model["sections"][0]["masterPages"] = []
+    c.session.save(c.doc, model, None)  # the document is as it was
+
+
+@pytest.mark.parametrize("ext", ["hwp", "hwpx"])
+@pytest.mark.parametrize("where", ["text", "bookmark", "style", "merge", "memo", "index", "meta"])
+def test_a_lone_surrogate_anywhere_in_the_model_is_refused_not_a_500(ext, where):
+    """JSON "\\ud800" gives a str that neither UTF-8 nor UTF-16 can write: the writers raised UnicodeEncodeError."""
+    name, data, _ = next(s for s in synthetic_sources() if s[0] == f"syn0.{ext}")
+    c = Client(data, ext, fresh_dir())
+    model = c.wire()
+    p = model["sections"][0]["paragraphs"][1]
+    bad = "a\ud800b"
+    if where == "text":
+        p["items"][0]["t"] = bad
+    elif where == "bookmark":
+        p["items"].append({"tmp": "b1", "cs": 0, "kind": "bookmark", "name": bad})
+    elif where == "style":
+        model["styles"][0]["name"] = bad
+    elif where == "merge":
+        p["items"] += [{"tmp": "f1", "cs": 0, "kind": "fieldBegin", "fieldType": "MAILMERGE", "name": bad},
+                       {"tmp": "f2", "cs": 0, "kind": "fieldEnd", "begin": "f1"}]
+    elif where == "memo":
+        p["items"] += [{"tmp": "f1", "cs": 0, "kind": "fieldBegin", "fieldType": "MEMO", "name": "", "author": bad,
+                        "date": "", "lists": [{"tmp": "l1", "paragraphs": [{"tmp": "q1", "ps": 0, "st": 0, "pageBreak": False,
+                                                                           "columnBreak": False, "ecs": 0, "items": [{"t": "x", "cs": 0}]}]}]},
+                       {"tmp": "f2", "cs": 0, "kind": "fieldEnd", "begin": "f1"}]
+    elif where == "index":
+        p["items"].append({"tmp": "i1", "cs": 0, "kind": "indexMark", "first": bad, "second": ""})
+    else:
+        model["meta"] = {"title": bad}
+    before = c.path.read_bytes()
+    with pytest.raises(ApiError):
+        c.session.save(c.doc, model, None)
+    assert c.path.read_bytes() == before
+    c.save()  # the session still works
+
+
+@pytest.mark.parametrize("ext", ["hwp", "hwpx"])
+def test_renaming_only_a_merge_field_is_saved(ext):
+    """The MAILMERGE branch of the field editors did not report a change: a rename alone was dropped on save (HWPX)."""
+    from fuzz_lib import walk_items
+
+    name, data, _ = next(s for s in synthetic_sources() if s[0] == f"syn1.{ext}")
+    c = Client(data, ext, fresh_dir())
+    c.model["sections"][0]["paragraphs"][1]["items"] += [
+        {"tmp": "m1", "cs": 0, "kind": "fieldBegin", "fieldType": "MAILMERGE", "name": "회사"},
+        {"t": "{{회사}}", "cs": 0}, {"tmp": "m2", "cs": 0, "kind": "fieldEnd", "begin": "m1"}]
+    c.save()
+    [field] = [it for it in walk_items(c.model) if it.get("fieldType") == "MAILMERGE"]
+    field["name"] = "성명"  # nothing else changes
+    c.save()
+    reopened = load(c.path.read_bytes()).export()
+    assert [it["name"] for it in walk_items(reopened) if it.get("fieldType") == "MAILMERGE"] == ["성명"]
+
+
+@pytest.mark.parametrize("password", ["\ud800", "a\udc00", 5, [], {"a": 1}, True])
+def test_distribution_password_that_cannot_be_hashed_is_a_400(server, password):
+    name, data, ext = syn("syn0.hwpx")
+    folder = fresh_dir()
+    c = Client(data, ext, folder, "d", session=server.session)
+    body = json.dumps({"model": c.wire(), "path": str(folder / "out.hwp"), "password": password}).encode()
+    status, answer = raw_request(server, "POST", f"/api/doc/{c.doc.id}/distribution", body)
+    assert status == 400 and json.loads(answer)["error"], (status, answer[:200])
+    assert not (folder / "out.hwp").exists()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_very_deep_or_long_formula_is_a_formula_error_not_a_stack_overflow():
+    """``=((((...1...))))`` and a chain of 100000 terms overflowed the stack (a RangeError, which the editor did not
+    catch): such formulas are refused with a FormulaError."""
+    script = """
+    import * as F from %r;
+    const out = [];
+    for (const text of ['='+'('.repeat(100000)+'1'+')'.repeat(100000), '='+'-'.repeat(100000)+'1', '='+Array(100000).fill('1').join('+'),
+                        '='+'SUM('.repeat(5000)+'1'+')'.repeat(5000), '='+'2^'.repeat(30000)+'2']) {
+      try { F.resultText(text, {rows: 1, cols: 1, row: 0, col: 0, number: () => 0}); out.push('shown'); }
+      catch (e) { out.push(e.constructor.name); }
+      out.push(F.checkSyntax(text) === null ? 'ok' : 'error');
+    }
+    console.log(JSON.stringify(out));
+    """ % str(Path(__file__).parent.parent / "src/opendocs_hwp/app/static/js/formula.js")
+    run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-400:]
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == ["shown", "error"] * 5
+    # a formula of sane size and depth still works
+    ok = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script.split("const out")[0] +
+                         "console.log(F.evaluate('=(((1+2)*3))', {rows: 1, cols: 1, row: 0, col: 0, number: () => 0}));"],
+                        capture_output=True, text=True, timeout=60)
+    assert ok.stdout.strip() == "9", ok.stderr[-300:]

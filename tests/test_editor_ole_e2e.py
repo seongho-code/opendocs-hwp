@@ -72,8 +72,8 @@ def test_every_chart_kind_is_drawn(server, chrome, tmp_path, kind):
     (c,) = oles(page)
     assert c["chart"]["type"] == kind and c["inline"]
     # drawn: bars / lines / slices of the chart inside the page
-    n = chrome.js("document.querySelectorAll('.page svg.content svg[data-chart] *, .page svg.content g.chart *').length")
-    assert n > 5
+    # (the page is redrawn on the next frame after the insert: wait for it, a busy machine shows the empty page first)
+    chrome.wait("document.querySelectorAll('.page svg.content svg[data-chart] *, .page svg.content g.chart *').length > 5")
     assert chrome.js("document.querySelector('.page svg.content').innerHTML.includes('제목')")
     assert page.errors() == []
 

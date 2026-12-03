@@ -27,6 +27,21 @@ export function row(label, ...controls) {
   return h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
 }
 
+// A closed dialog is removed and the editor gets the focus back at once, not when Chrome gets around to the 'close' event
+// (it dispatches that with the animation frame events: late on a busy or frameless page). Esc still goes by the event.
+export function retireWithClose(dlg, editor) {
+  let retired = false;
+  const retire = () => {
+    if (retired) return;
+    retired = true;
+    dlg.remove();
+    editor.focus();
+  };
+  const close = dlg.close.bind(dlg);
+  dlg.close = (...args) => { close(...args); retire(); };
+  dlg.addEventListener('close', retire);
+}
+
 // A modal dialog. `rows` fill one grid, or `tabs` ([[label, rows], ...]) several panels; `onApply(dlg)` may return
 // a text that is shown as an error (the dialog then stays open).
 export function open(editor, { id, title, rows, tabs, extra, onApply, okLabel = '설정' }) {
@@ -66,7 +81,7 @@ export function open(editor, { id, title, rows, tabs, extra, onApply, okLabel = 
     else dlg.close();
   });
   dlg.querySelector(`#${id}-cancel`).addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => { dlg.remove(); editor.focus(); });
+  retireWithClose(dlg, editor);
   dlg.showModal();
   dlg.querySelector('input, select')?.focus();
   return dlg;

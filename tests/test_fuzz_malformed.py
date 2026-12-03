@@ -34,7 +34,8 @@ def server():
     srv.server_close()
 
 
-def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int) -> list[str]:
+def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int, *, mutator=mutate, pool=None,
+                  ops: tuple[int, int] = (2, 8)) -> list[str]:
     rng = random.Random(zlib.crc32(name.encode()) * 1000 + seed)
     folder = fresh_dir()
     problems: list[str] = []
@@ -49,13 +50,13 @@ def run_malformed(srv, name: str, data: bytes, ext: str, seed: int, cases: int) 
 
     c = fresh()
     base_a = c.wire()
-    random_ops(c, rng, rng.randint(2, 8))
+    random_ops(c, rng, rng.randint(*ops), pool)
     base_b = c.wire()
     uploads = [up.data for up in c.doc.adapter.uploads.items.values()]
     for n in range(cases):
         c = fresh()  # every case starts from the document as opened
         base = rng.choice([base_a, base_b])
-        model, note = mutate(base, rng)
+        model, note = mutator(base, rng)
         before = c.path.read_bytes()
         status, body, _ = request(srv, "POST", f"/api/doc/{c.doc.id}/save", {"model": model})
         tag = f"{name} seed={seed} case {n} [{note}]"

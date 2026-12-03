@@ -71,9 +71,14 @@ function tokenize(src) {
 // Nodes: {k:'num', v} {k:'ref', row, col} {k:'range', a, b} {k:'side', side} {k:'neg', x} {k:'bin', op, a, b}
 //        {k:'call', name, args} {k:'pct', x}
 
+const MAX_LENGTH = 1000; // characters of a formula; longer ones are refused (a very long one would overflow the stack)
+const MAX_DEPTH = 40; // nested parentheses / function calls
+
 function parse(src) {
+  if (src.length > MAX_LENGTH) fail('수식이 너무 깁니다.');
   const toks = tokenize(src);
   let at = 0;
+  let depth = 0;
   const peek = () => toks[at];
   const isOp = v => peek() && peek().t === 'op' && peek().v === v;
   const eat = v => { if (!isOp(v)) fail(`수식 오류: ${v} 가 필요합니다.`); at++; };
@@ -137,10 +142,13 @@ function parse(src) {
     return e;
   };
   function expr() {
+    if (++depth > MAX_DEPTH) fail('수식의 괄호가 너무 깊습니다.');
     const e = add();
     const t = peek();
-    if (t && t.t === 'op' && ['<', '>', '<=', '>=', '=', '<>'].includes(t.v)) { at++; return { k: 'bin', op: t.v, a: e, b: add() }; }
-    return e;
+    let out = e;
+    if (t && t.t === 'op' && ['<', '>', '<=', '>=', '=', '<>'].includes(t.v)) { at++; out = { k: 'bin', op: t.v, a: e, b: add() }; }
+    depth--;
+    return out;
   }
   const tree = expr();
   if (at < toks.length) fail(`수식 오류: ${toks[at].v ?? ''} 를 해석할 수 없습니다.`);

@@ -362,6 +362,11 @@ class Session:
                 raise ApiError("배포용 문서는 원본을 덮어쓰지 않고 새 파일로만 저장합니다. 다른 이름을 고르세요.")
             if password is not None and (not isinstance(password, str) or len(password) > 256):
                 raise ApiError("bad password")
+            if password:
+                try:
+                    password.encode("utf-8")  # a lone surrogate (JSON "\ud800") cannot be hashed
+                except UnicodeEncodeError:
+                    raise ApiError("bad password: it holds an invalid character") from None
             doc.adapter.created = {}
             if doc.stale:
                 doc.rebaseline()
@@ -926,6 +931,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("model is required")
                 path = body.get("path")
                 pw = body.get("password")
+                if pw is not None and not isinstance(pw, str):
+                    raise ApiError("bad password")
                 self._json(session.save_distribution(
                     doc, body["model"], path if isinstance(path, str) and path else None,
                     password=pw if isinstance(pw, str) and pw else None,

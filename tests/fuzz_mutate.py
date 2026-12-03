@@ -10,7 +10,7 @@ KINDS = ["table", "picture", "shape", "equation", "ole", "header", "footer", "pa
          "autoNum", "fieldBegin", "fieldEnd", "bookmark", "comment", "newNum", "pageHiding", "pageHide", "secd",
          "cold", "marker", "other", "compose", "dutmal", "nonsense", "", None]
 VALUES = [None, True, False, 0, 1, -1, 2, 255, 65535, 65536, 2**31 - 1, 2**31, 2**32, 2**63, -(2**31), 10**30, 1.5,
-          -0.0, 1e308, float("nan"), float("inf"), "", "x", "0", "-1", "\x00", "a\nb", "한글", "😀", "#FFFFFF", "#GGGGGG",
+          -0.0, 1e308, float("nan"), float("inf"), "", "x", "0", "-1", "\x00", "a\nb", "한글", "😀", "\ud800", "a\udc00b", "#FFFFFF", "#GGGGGG",
           "x" * 70000, [], [None], [[]], [1, 2, 3], {}, {"a": 1}, {"t": "x", "cs": 0}, {"c": "x1", "cs": 0}]
 
 
