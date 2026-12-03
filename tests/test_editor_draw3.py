@@ -10,6 +10,7 @@ import threading
 import pytest
 
 from opendocs_hwp.app.server import EditorServer, load
+from opendocs_hwp.hwp5 import shape_ext as SX
 from opendocs_hwp.hwp5.to_hwpx import convert as hwp_to_hwpx
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
@@ -184,11 +185,13 @@ def test_new_text_art(server, tmp_path, hwp, preset):
     art["shape"]["textart"]["textShape"] = preset
     save(server, doc, with_shapes(doc, art))
     back = one(path, hwp, "textart")["shape"]["textart"]
+    # HWP 5.0 stores the shape as a number, so our own preset names come back under their OWPML names
+    canon = SX.TEXTART_ALIAS.get(preset, preset)
     assert (back["text"], back["fontName"], back["fontStyle"], back["textShape"], back["align"]) == \
-        ("글맵시", "함초롬돋움", "BOLD", preset, "CENTER")
+        ("글맵시", "함초롬돋움", "BOLD", canon if hwp else preset, "CENTER")
     assert len(back["pts"]) == 4
     other = one_of(roundtrip_files(path, hwp), "textart")["shape"]["textart"]
-    assert other["text"] == "글맵시" and other["textShape"] == preset
+    assert other["text"] == "글맵시" and other["textShape"] == canon
 
 
 def one_of(model, kind):

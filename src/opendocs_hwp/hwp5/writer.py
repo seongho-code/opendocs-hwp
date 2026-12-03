@@ -1305,6 +1305,8 @@ class SectionWriter:
     def form(self, el: ET.Element) -> list[R.Record]:
         """양식 개체: CTRL_HEADER ``form`` (object common attributes) and its FORM_OBJECT record (see formobj.py)."""
         f = FO.form_from_element(el, HP)
+        if f.kind == "scrollBar":
+            raise R.HwpError(FO.SCROLLBAR_REFUSED)
         return [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(el, _cid("form"), 0)),
                 _rec(FO.TAG_FORM_OBJECT, 1, FO.new_record(f))]
 
@@ -1599,17 +1601,17 @@ class SectionWriter:
         layout = {"LEFT": 0, "RIGHT": 1, "MIRROR": 2}.get(cp.get("layout", "LEFT"), 0)
         same = cp.get("sameSz", "1") == "1"
         attr = kind | (count << 2) | (layout << 10) | ((1 if same else 0) << 12)
-        widths = b""
-        if not same:
-            # (width, gap) per column; unequal widths are relative sizes (see app/columns.py)
-            widths = b"".join(struct.pack("<HH", _int(c.get("width")), _int(c.get("gap")))
-                              for c in cp.findall(HP + "colSz"))
+        pairs = [(_int(c.get("width")), _int(c.get("gap"))) for c in cp.findall(HP + "colSz")]
+        if not same and (count < 2 or len(pairs) < count):
+            same = True  # 한글 reads fewer than 2 columns / a short list as equal widths
+        if same:
+            attr |= 1 << 12
         line = cp.find(HP + "colLine")
         line_type = line.get("type", "NONE") if line is not None else "NONE"
-        data = _cid("cold") + struct.pack("<HH", attr & 0xFFFF, _int(cp.get("sameGap"))) + widths
-        data += struct.pack("<HBBI", attr >> 16, BORDER_TYPES.index(line_type) if line_type in BORDER_TYPES else 0,
-                            _width(line.get("width")) if line is not None else 0,
-                            color(line.get("color", "#000000")) if line is not None else 0)
+        data = R.build_column_def(attr & 0xFFFF, same, _int(cp.get("sameGap")), attr >> 16, pairs[:count],
+                                  (BORDER_TYPES.index(line_type) if line_type in BORDER_TYPES else 0,
+                                   _width(line.get("width")) if line is not None else 0,
+                                   color(line.get("color", "#000000")) if line is not None else 0))
         return _rec(R.TAG_CTRL_HEADER, 0, data)
 
 

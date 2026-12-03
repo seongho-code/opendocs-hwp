@@ -50,6 +50,13 @@ EDITOR_NAME = {"btn": "button", "checkBtn": "check", "radioBtn": "radio", "edit"
 KIND_OF_EDITOR = {v: k for k, v in EDITOR_NAME.items()}
 
 
+#: [관찰] 한글 refused (would not open) a file with a scroll bar written with our guessed type id ``+scb`` and
+#: ``ScrollBarSet``; hwplib, which reads and writes every other kind, has no scroll bar at all, so the encoding is
+#: unknown and the HWP 5.0 writer does not write one.
+SCROLLBAR_REFUSED = ("cannot write a scroll bar (스크롤 막대) to HWP 5.0: its record layout is not public and "
+                     "한글 rejects a guessed one; save as HWPX instead")
+
+
 class FormError(R.HwpError):
     pass
 

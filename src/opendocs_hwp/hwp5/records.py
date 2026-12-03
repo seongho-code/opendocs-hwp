@@ -206,3 +206,48 @@ def serialize_records(records: list[Record]) -> bytes:
             out += struct.pack("<I", r.tag | (r.level << 10) | (size << 20))
         out += r.data
     return bytes(out)
+
+
+# ---------------------------------------------------------------------------
+# Column definition (CTRL_HEADER "cold")
+# ---------------------------------------------------------------------------
+
+
+def parse_column_def(data: bytes) -> dict:
+    """The fields of a column definition's CTRL_HEADER data (id included).
+
+    [관찰: hwplib 읽기 코드(Apache-2.0); 스펙 표 138의 "너비 배열"과 다름] Layout after the 4 id bytes:
+    equal widths (or fewer than 2 columns): attr u16, gap u16, attr2 u16; unequal widths: attr u16, attr2 u16, then
+    (width u16, gap u16) per column, with no separate gap word. Both end with line type u8, width u8, color u32.
+    """
+    attr = struct.unpack_from("<H", data, 4)[0] if len(data) >= 6 else 4
+    count = max(attr >> 2 & 0xFF, 1)
+    same = bool(attr >> 12 & 1) or count < 2
+    pos = 6
+    gap = 0
+    pairs: list[tuple[int, int]] = []
+    if same:
+        if len(data) >= pos + 2:
+            gap = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+    attr2 = struct.unpack_from("<H", data, pos)[0] if len(data) >= pos + 2 else 0
+    pos += 2
+    if not same:
+        if len(data) >= pos + 4 * count:
+            pairs = [struct.unpack_from("<HH", data, pos + 4 * i) for i in range(count)]
+        else:  # damaged: read the columns as equal ones
+            same = True
+        pos += 4 * count
+    line = struct.unpack_from("<BBI", data, pos) if len(data) >= pos + 6 else (0, 0, 0)
+    return {"attr": attr, "count": count, "same": same, "gap": gap, "attr2": attr2, "pairs": pairs, "line": line}
+
+
+def build_column_def(attr: int, same: bool, gap: int, attr2: int, pairs: list[tuple[int, int]],
+                     line: tuple[int, int, int]) -> bytes:
+    """Inverse of :func:`parse_column_def` (``attr`` bit 12 and the count must already match ``same``)."""
+    out = b"dloc" + struct.pack("<H", attr)
+    if same:
+        out += struct.pack("<HH", gap, attr2)
+    else:
+        out += struct.pack("<H", attr2) + b"".join(struct.pack("<HH", w, g) for w, g in pairs)
+    return out + struct.pack("<BBI", *line)

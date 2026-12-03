@@ -15,6 +15,7 @@ import pytest
 
 from opendocs_hwp.app.server import EditorServer, load
 from opendocs_hwp.hwp5 import formobj as FO
+from opendocs_hwp.hwp5 import records as R
 from opendocs_hwp.hwp5.to_hwpx import convert
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
@@ -170,19 +171,22 @@ ALL = [("check", {"caption": "동의함", "value": "CHECKED", "name": "CheckBox1
        ("combo", {"items": [{"text": "서울", "value": "s"}, {"text": "부산", "value": "b"}], "selected": "b", "name": "C1"}),
        ("list", {"items": [{"text": "a", "value": "1"}], "selected": "1", "name": "L1"}),
        ("scroll", {"value": 30, "min": 0, "max": 100, "name": "S1"})]
+#: what HWP 5.0 can hold: 한글 rejects a scroll bar written with a guessed encoding, so the writer refuses it
+ALL_HWP = ALL[:-1]
 
 
 @FORMATS
 def test_new_form_objects_are_saved_and_read_back(server, tmp_path, hwp):
     path = make_file(tmp_path, hwp)
     doc = open_doc(server, path)
-    items = [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(ALL)]
+    kinds = ALL_HWP if hwp else ALL
+    items = [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(kinds)]
     model = with_forms(doc, items)
     saved = save(server, doc, model)
-    assert {"host", *(f"t{i}" for i in range(len(ALL)))} <= set(saved["created"])
+    assert {"host", *(f"t{i}" for i in range(len(kinds)))} <= set(saved["created"])
     got = forms_of(check(path, hwp))
-    assert [g["form"] for g in got] == [f for f, _ in ALL]
-    for g, (_, fields) in zip(got, ALL):
+    assert [g["form"] for g in got] == [f for f, _ in kinds]
+    for g, (_, fields) in zip(got, kinds):
         for k, v in fields.items():
             assert g[k] == v, (g["form"], k)
         assert g["inline"] is True and g["width"] == 9000 and g["height"] == 1984
@@ -245,7 +249,7 @@ def test_bad_edits_of_a_known_form_object_are_refused(server, tmp_path, hwp):
 def test_hwpx_saved_as_hwp_keeps_the_form_objects(server, tmp_path):
     path = make_file(tmp_path, False)
     doc = open_doc(server, path)
-    model = with_forms(doc, [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(ALL)])
+    model = with_forms(doc, [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(ALL_HWP)])
     target = tmp_path / "converted.hwp"
     status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model, "path": str(target)})
     assert status == 200, saved
@@ -260,7 +264,7 @@ def test_hwpx_saved_as_hwp_keeps_the_form_objects(server, tmp_path):
 def hwpx_with_forms(tmp_path, server) -> bytes:
     path = make_file(tmp_path, False)
     doc = open_doc(server, path)
-    save(server, doc, with_forms(doc, [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(ALL)]))
+    save(server, doc, with_forms(doc, [new_form(f, f"t{i}", **fields) for i, (f, fields) in enumerate(ALL_HWP)]))
     return path.read_bytes()
 
 
@@ -279,7 +283,7 @@ def test_hwpx_to_hwp_to_hwpx_keeps_the_form_objects(server, tmp_path):
     keep = ("caption", "value", "name", "radioGroupName", "backColor", "foreColor", "borderTypeIDRef", "selectedValue",
             "min", "max")
     a, b = form_elements(hwpx), form_elements(back)
-    assert [t for t, _ in a] == [t for t, _ in b] == ["checkBtn", "radioBtn", "btn", "edit", "comboBox", "listBox", "scrollBar"]
+    assert [t for t, _ in a] == [t for t, _ in b] == ["checkBtn", "radioBtn", "btn", "edit", "comboBox", "listBox"]
     for (_, x), (_, y) in zip(a, b):
         assert {k: x[k] for k in keep if k in x} == {k: y[k] for k in keep if k in x}
 
@@ -288,7 +292,7 @@ def test_hwp_to_hwpx_converts_a_form_control_instead_of_failing(server, tmp_path
     hwpx = hwpx_with_forms(tmp_path, server)
     hwp = hwpx_to_hwp(hwpx)
     out = convert(hwp)
-    assert len(form_elements(out)) == 7
+    assert len(form_elements(out)) == 6
 
 
 @pytest.mark.skipif(not SAMPLES or not (Path(SAMPLES) / "SimpleButtons.hwpx").exists(), reason="no hwpxlib form samples")
@@ -305,3 +309,26 @@ def test_hwpxlib_samples_open_convert_and_stay_unchanged(server, tmp_path, name)
     hwp = hwpx_to_hwp(src.read_bytes())
     assert validate_hwp(hwp) == []
     assert [t for t, _ in form_elements(convert(hwp))] == [t for t, _ in form_elements(src.read_bytes())]
+
+
+# -- scroll bars are not written to HWP 5.0 ----------------------------------------------------
+
+
+def test_scroll_bar_is_refused_in_hwp_with_a_message(server, tmp_path):
+    path = make_file(tmp_path, True)
+    doc = open_doc(server, path)
+    before = path.read_bytes()
+    model = with_forms(doc, [new_form("scroll", "t0", value=30, min=0, max=100)])
+    status, body, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": model})
+    assert status == 400 and "스크롤 막대" in str(body) and path.read_bytes() == before
+    # the adapter is as before: a fine change still saves
+    save(server, doc, with_forms(doc, [new_form("check", "t0", caption="a")]))
+    assert [g["form"] for g in forms_of(check(path, True))] == ["check"]
+
+
+def test_hwpx_scroll_bar_to_hwp_conversion_says_why(server, tmp_path):
+    path = make_file(tmp_path, False)
+    doc = open_doc(server, path)
+    save(server, doc, with_forms(doc, [new_form("scroll", "t0", value=30, min=0, max=100)]))
+    with pytest.raises(R.HwpError, match="스크롤 막대"):
+        hwpx_to_hwp(path.read_bytes())

@@ -551,28 +551,15 @@ class _Inline:
 
 def _column_def(data: bytes) -> dict:
     """CTRL_HEADER of a column definition ("cold") -> {"count", "type", ...} (see common.py)."""
-    attr, gap = struct.unpack_from("<HH", data, 4) if len(data) >= 8 else (4, 0)
-    count = max(attr >> 2 & 0xFF, 1)
-    same = bool(attr >> 12 & 1)
-    rest = data[8:]
-    widths: list[int] = []
-    gaps: list[int] = []
-    if not same:
-        size = len(rest) - 8  # minus attr2, line type, line width, color
-        if size >= 4 * count:  # (width, gap) per column
-            pairs = struct.unpack_from(f"<{2 * count}H", rest)
-            widths, gaps = list(pairs[0::2]), list(pairs[1::2])
-        elif size >= 2 * count:
-            widths = list(struct.unpack_from(f"<{count}H", rest))
-            gaps = [gap] * (count - 1) + [0]
-        else:
-            same = True
+    f = R.parse_column_def(data)
+    attr, count, same, gap = f["attr"], f["count"], f["same"], f["gap"]
+    widths = [w for w, _g in f["pairs"]]
+    gaps = [g for _w, g in f["pairs"]]
     line = None
-    if len(rest) >= 8:
-        _a2, ltype, lwidth, lcolor = struct.unpack_from("<HBBI", rest, len(rest) - 8)
-        if ltype and ltype < len(BORDER_TYPES) and BORDER_TYPES[ltype] != "NONE":
-            line = {"type": BORDER_TYPES[ltype], "width": BORDER_WIDTHS[lwidth] if lwidth < len(BORDER_WIDTHS) else 0.12,
-                    "color": color_hex(lcolor) or "#000000"}
+    ltype, lwidth, lcolor = f["line"]
+    if ltype and ltype < len(BORDER_TYPES) and BORDER_TYPES[ltype] != "NONE":
+        line = {"type": BORDER_TYPES[ltype], "width": BORDER_WIDTHS[lwidth] if lwidth < len(BORDER_WIDTHS) else 0.12,
+                "color": color_hex(lcolor) or "#000000"}
     return {"count": count, "type": ["NEWSPAPER", "BALANCED_NEWSPAPER", "PARALLEL"][min(attr & 3, 2)],
             "layout": ["LEFT", "RIGHT", "MIRROR"][min(attr >> 10 & 3, 2)], "same": same, "gap": gap,
             "widths": widths, "gaps": gaps, "line": line}
@@ -2360,6 +2347,9 @@ class Hwp5Adapter:
     def _build_form(self, it: dict, level: int) -> tuple[bytes, Node]:
         """A new inline form object: the form CTRL_HEADER and FORM_OBJECT record as the writer makes them from HWPX."""
         f, width, height = FORMS.new_form(it, len(self.form_base) + len(self.created) + 1)
+        if f.kind == "scrollBar":
+            raise EditError("스크롤 막대는 HWP 5.0 파일에 넣을 수 없습니다(레코드 구조가 공개되어 있지 않고 한글이 열지 못합니다). "
+                            "HWPX로 저장한 문서에서 사용하세요.")
         el = FORMS.hwpx_element(f, width, height, 1000 + len(self.created))
         records = SectionWriter(None, {}).form(el)
         ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
