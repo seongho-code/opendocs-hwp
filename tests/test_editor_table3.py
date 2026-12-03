@@ -450,6 +450,75 @@ def test_bad_results_are_refused_and_the_next_save_still_works(server, tmp_path,
     check(path, hwp)
 
 
+# -- randomized: any table, any chain of the operations, then bad values ----------------------------------
+
+
+def random_table(rng, rows: int, cols: int) -> list:
+    """Non-overlapping merge rectangles (r0, c0, r1, c1) inside a rows x cols table."""
+    taken, out = set(), []
+    for _ in range(rng.randint(0, 4)):
+        r0, c0 = rng.randrange(rows), rng.randrange(cols)
+        r1, c1 = min(rows - 1, r0 + rng.randint(0, 2)), min(cols - 1, c0 + rng.randint(0, 2))
+        spots = {(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)}
+        if len(spots) > 1 and not spots & taken:
+            taken |= spots
+            out.append((r0, c0, r1, c1))
+    return out
+
+
+@pytest.mark.parametrize("hwp", [False, True], ids=["hwpx", "hwp"])
+def test_random_tables_and_operation_chains_save_or_say_no(server, tmp_path, hwp):
+    import random
+
+    ids = json.loads(subprocess.run([NODE, str(TESTS / "table3_check.mjs")], capture_output=True, text=True, timeout=60).stdout)["presets"]
+    for seed in range(10):
+        rng = random.Random(seed * 7 + (3 if hwp else 0))
+        rows, cols = rng.randint(1, 6), rng.randint(1, 6)
+        data = [[rng.choice(["", "1", "2", "월", "1번", "2026-01-31", "1234", "-5.5", "x"]) for _ in range(cols)] for _ in range(rows)]
+        path = make_file(tmp_path, hwp, f"r{seed}", data)
+        doc = open_doc(server, path)
+        model = copy.deepcopy(doc["model"])
+        for m in random_table(rng, rows, cols):
+            merge(tables_of(model)[0], *m)
+        save(server, doc, model)
+        doc = open_doc(server, path)
+        ops = []
+        for _ in range(rng.randint(2, 6)):
+            r0, c0 = rng.randrange(rows), rng.randrange(cols)
+            rect = {"r0": r0, "c0": c0, "r1": rng.randrange(r0, rows), "c1": rng.randrange(c0, cols)}
+            ops.append(rng.choice([
+                {"op": "preset", "id": rng.choice(ids), "opts": {"lastRow": rng.random() < .5, "bandCols": rng.random() < .5, "firstCol": rng.random() < .5}},
+                {"op": "turn", "kind": rng.choice("hvt"), "rect": rect if rng.random() < .5 else None},
+                {"op": "fill", "rect": rect, "opts": {"mode": rng.choice(["empty", "all"]), "direction": rng.choice(["auto", "down", "right"])}},
+                {"op": "numfmt", "opts": {"commas": rng.choice(["add", "remove", None]), "decimals": rng.choice([None, 0, 2])}},
+                {"op": "chart", "type": rng.choice(["col", "pie", "line"]), "opts": {"byRow": rng.random() < .5}},
+            ]))
+        model, results = run_ops(copy.deepcopy(doc["model"]), ops, tmp_path)
+        assert all(r is True or (isinstance(r, dict) and r.get("error")) for r in results), (seed, results)
+        save(server, doc, model)  # whatever worked is a valid document
+        back = check(path, hwp)
+        t = tables_of(back)[0]
+        owned = sum(c["rowSpan"] * c["colSpan"] for c in cells_of(t))
+        assert owned == t["rows"] * t["cols"], seed
+        # now damage numbers of the table, the border fills and the chart: a 400 or a save, never a 500
+        for _ in range(6):
+            bad = copy.deepcopy(model)
+            tb = tables_of(bad)[0]
+            cell = rng.choice(cells_of(tb))
+            what = rng.choice(["row", "col", "rowSpan", "colSpan", "borderFill", "width", "vAlign", "rows", "cols", "cs"])
+            value = rng.choice([-1, 0, 10**9, 1.5, "x", None, [], True])
+            if what in ("rows", "cols"):
+                tb[what] = value
+            elif what == "cs":
+                cell["paragraphs"][0]["ecs"] = value
+            else:
+                cell[what] = value
+            status, body, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": bad})
+            assert status in (200, 400), (seed, what, value, status, body)
+            if status == 200:  # the damage happened to be valid: put the good model back
+                save(server, doc, model)
+
+
 # -- Hancom-saved samples ------------------------------------------------------------------------
 
 

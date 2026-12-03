@@ -118,6 +118,7 @@ export const RIBBON_TABS = [
     { label: '꾸미기', items: [{ html: FILL }, 'table.noFill', 'table.borderOn', 'table.borderOff'] },
     { label: '속성', items: ['table.props', 'table.grid', 'table.equalW', 'table.equalH'] },
     { label: '계산', items: ['table.sum', 'table.avg', 'table.prod', 'table.sort'] },
+    { label: '모양', items: ['table.style', 'table.fill', 'table.chart'] },
     { label: '표', items: ['table.splitTable', 'table.joinTable', 'table.toText', 'table.delTable'] },
   ] },
   { id: 'object', label: '그리기/개체', context: 'object', groups: [
