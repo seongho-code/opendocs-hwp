@@ -144,9 +144,25 @@ def _pos(**kw) -> dict:
             **kw}
 
 
-def _new_shape(spec: dict, n: int, cw: int, ch: int, place: dict, cs: int, ps: int, tmp: str) -> dict:
+def _turned_corners(cw: int, ch: int, angle: int) -> tuple[int, int, list[list[int]]]:
+    """The turned box (width, height) and the four corners (top left, top right, bottom right, bottom left) in it."""
+    bw, bh = rot_box(cw, ch, angle)
+    th = math.radians(angle)
+    c, s = math.cos(th), math.sin(th)
+    out = []
+    for x, y in ((-cw / 2, -ch / 2), (cw / 2, -ch / 2), (cw / 2, ch / 2), (-cw / 2, ch / 2)):
+        out.append([round(bw / 2 + x * c - y * s), round(bh / 2 + x * s + y * c)])
+    return bw, bh, out
+
+
+def _new_shape(spec: dict, n: int, cw: int, ch: int, place: dict, cs: int, ps: int, tmp: str, corners: bool = False) -> dict:
     angle = spec["angle"]
     bw, bh = rot_box(cw, ch, angle) if angle else (cw, ch)
+    pts = None
+    if corners:
+        bw, bh, pts = _turned_corners(cw, ch, angle)
+        angle = 0
+        cw, ch = bw, bh
     it = {"tmp": tmp, "cs": 0, "kind": "shape", "inline": False, "width": bw, "height": bh, "zOrder": n,
           "outMargin": [0, 0, 0, 0], "pos": _pos(**place), "wm": True}
     if angle:
@@ -157,7 +173,7 @@ def _new_shape(spec: dict, n: int, cw: int, ch: int, place: dict, cs: int, ps: i
                        "textart": {"text": spec["text"], "fontName": spec["font"],
                                    "fontStyle": "BOLD" if spec["bold"] else "REGULAR", "fontType": "TTF",
                                    "textShape": "PLAIN", "lineSpacing": 120, "charSpacing": 100, "align": "CENTER",
-                                   "pts": None}}
+                                   "pts": pts}}
         return it
     it["shape"] = {"type": "rect", "orig": [cw, ch], "m": [1, 0, 0, 0, 1, 0], "line": None, "fill": None,
                    "box": [0, 0, cw, ch], "radius": 0, "text": {"list": 0, "margin": [0, 0, 0, 0]}}
@@ -190,11 +206,12 @@ def _add_shapes(model: dict, spec: dict, paper: tuple[int, int]) -> list[dict]:
     items: list[dict] = []
     if spec["layout"] == "center":
         place = {"vertAlign": "CENTER", "horzAlign": "CENTER"}
-        if spec["kind"] == "textart":
-            # [관찰: 뷰어] a turned text art placed with CENTER/CENTER landed at the bottom right (한글 seems to centre the
-            # unturned box); explicit offsets of the turned box's corner, as the tiles use, put it in the middle
-            bw, bh = rot_box(cw, ch, spec["angle"])
-            place = {"horzOffset": max(0, (pw - bw) // 2), "vertOffset": max(0, (ph - bh) // 2)}
+        if spec["kind"] == "textart" and spec["angle"]:
+            # [관찰: 뷰어] a turned text art (turned by a rotation matrix) landed off the middle whatever the offsets
+            # (한글 seems to put the unturned box at the offset and then turn it). The turn is kept in the four corner
+            # points of an unturned box that is the turned box, which sits in the middle with CENTER/CENTER
+            items.append(_new_shape(spec, 0, cw, ch, place, cs, ps, "wm0", corners=True))
+            return items
         items.append(_new_shape(spec, 0, cw, ch, place, cs, ps, "wm0"))
         return items
     bw, bh = rot_box(cw, ch, spec["angle"])

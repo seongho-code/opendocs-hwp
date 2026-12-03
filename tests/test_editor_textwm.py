@@ -113,7 +113,9 @@ def test_the_watermark_is_saved_and_read_back(server, tmp_path, hwp, kind, layou
     if layout == "tile":
         assert 2 <= len(marks) <= TW.MAX_TILES
     for it in marks:
-        assert shape_texts(it) == SPEC["text"] and it["angle"] == 315 and it["inline"] is False
+        assert shape_texts(it) == SPEC["text"] and it["inline"] is False
+        # a text art in the middle is turned by its corner points, not by the object rotation (see textwm._add_shapes)
+        assert it.get("angle", 0) == (0 if (kind, layout) == ("textart", "center") else 315)
         assert it["pos"]["textWrap"] == "BEHIND_TEXT" and it["pos"]["vertRelTo"] == "PAPER" and it["pos"]["horzRelTo"] == "PAPER"
         assert it["shape"]["type"] == ("textart" if kind == "textart" else "rect")
         if kind != "textart":
@@ -259,7 +261,7 @@ def test_a_turned_new_text_art_is_turned_once(server, tmp_path, hwp):
     """A new text art whose matrix already holds the turn (the editor's own item after 개체 회전) is written turned once."""
     path = make(tmp_path, hwp)
     doc = open_doc(server, path)
-    item = TW.find(TW.apply(doc["model"], {"text": "한 번만", "kind": "textart", "angle": 90, "size": 40}))[0]
+    item = TW.find(TW.apply(doc["model"], {"text": "한 번만", "kind": "textart", "angle": 90, "size": 40, "layout": "tile"}))[0]
     item["shape"]["m"] = [0, -1, 5000, 1, 0, 0]  # a matrix with the turn in it
     save(server, doc, host_with(doc, item))
     back = TW.find(check(path))[0]
