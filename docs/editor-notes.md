@@ -1744,3 +1744,50 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   충돌 검출과 바꾸기, 글자 키·예약 키 거절, 한글 조합 중에는 동작하지 않음(합성 이벤트와 실제 조합), 내보내기·가져오기(틀린 파일 10가지 거절), 깨진 저장값 무시, 문단 부호/투명 선/격자가 화면에 그려지고 인쇄 DOM에는 없음, 격자 맞춤(그리기·크기·이동), 격자 간격 대화상자, 보기 메뉴 항목.
 - 속도: `tests/test_editor_perf.py`(증분 조판 = 처음부터 조판)가 통과합니다. 보기 옵션은 그림 캐시 열쇠에만 들어가고 조판에는 들어가지 않습니다.
 - 한글 뷰어 확인은 필요 없습니다(문서 파일이 바뀌지 않음). 백업 복사본이 만드는 `.bak`만 문서 옆의 새 파일입니다.
+
+## 다른 형식으로 저장하고 열기 (TXT·HTML·Markdown, 파일 > 다른 이름으로 저장/열기)
+
+### 짜임
+- `src/opendocs_hwp/docir.py`: 내보내기와 가져오기가 함께 쓰는 **중립 트리**(`Doc` > `Para`/`Table`(칸 `Cell`) > `Text`/`Br`/`Link`/`Image`/`NoteRef`/`Equation`/`Ruby`). 형식마다 따로 모델을 읽지 않고 이 트리만 만들거나 읽습니다.
+- `export/`: `walk.py`(편집기 모델 → `Doc`), `text.py`, `html.py`, `markdown.py`. 공통 약속(모듈 docstring에 있음): `export(source, **options) -> bytes`. `source`는 모델 dict, HWPX/HWP 바이트, 경로, 어댑터 중 아무거나입니다.
+  그림 파일이 따로 필요하면 `assets={}`에 `폴더/이름 → 바이트`를 채워 줍니다. 모르는 옵션·틀린 값은 `ValueError`. 공통 옵션: `headers`(머리말·꼬리말 넣기, 기본 꺼짐), `numbers`(번호·글머리표 글자, 기본 켜짐).
+- `importers/`: `text.py`, `html.py`, `markdown.py`, `build.py`(트리 → HWPX, 라이브러리의 `HwpxDocument` 사용). 약속: `import_(data, *, base_dir=None, name="") -> HWPX 바이트`. 실패는 `ValueError`(`ImportFailed`).
+  다른 모듈(DOCX, ODT 등)은 같은 이름으로 옆에 두면 됩니다.
+- `app/formats.py`: 형식 목록(`FORMATS`). 한 줄을 더하면 저장 대화상자의 목록, 열기 대화상자의 확장자, 옵션 상자가 모두 따라옵니다. `GET /api/formats`가 이를 편집기에 줍니다(`js/fileformats.js`).
+
+### 서버 (app/server.py)
+- `POST /api/doc/<id>/export {model, path, format, options?}` → `{path, name, format, files, size}`. **내보내기는 저장이 아닙니다.** 문서의 경로·이름·형식·`dirty`·어댑터는 그대로이고, 저장하지 않은 모델(편집 중인 내용)이 그대로 쓰입니다.
+  거절(모두 400, 500 없음): 모르는 형식, 확장자 불일치, 없는 폴더, 폴더 이름, 열려 있는 문서 자신의 파일, 배포용 문서(복사·변환 제한), 틀린 모델(`check_structure`), 틀린 옵션, 쓸 수 없는 위치.
+  그림 폴더(`이름_files/`)는 파일 하나씩, 본문은 맨 뒤에 임시 파일로 쓰고 바꿔치기(`_write_atomically`)합니다. 폴더 이름에 `..`·`/`·`\`이 들어간 그림 이름은 거절합니다.
+- 열기: `Session.open`이 `.txt`/`.html`/`.htm`/`.md`/`.markdown`을 가져와 **경로 없는 새 HWPX 문서**(이름 `원본이름.hwpx`)로 엽니다. 원본은 바꾸지 않고, 변환 결과는 `validate_hwpx`를 통과해야 합니다. 안내 문구(`notice`)가 붙고 편집기가 토스트로 알립니다.
+  HTML·Markdown의 그림은 `data:` 주소이거나 **그 파일이 있는 폴더 아래의 파일**일 때만 넣습니다(심볼릭 링크를 풀고 확인, `..`·절대 경로·체계(`http:`)·역슬래시 거절). 네트워크는 쓰지 않습니다.
+- `/api/fs`의 확장자 거름 목록의 확장자 한 개 길이 한도를 8자에서 10자로 넓혔습니다(`.markdown`; 개수 한도 12개는 그대로) [관찰: 기존 시험이 개수 한도를 확인함].
+
+### 내보내기 규칙
+- **TXT**: UTF-8(기본), UTF-8 BOM, UTF-16(LE+BOM), CP949; 줄바꿈 LF/CRLF. 표는 칸을 탭으로, 줄은 줄바꿈으로. 각주·미주는 맨 끝에 `[1] ...`. 머리말·꼬리말은 `headers`일 때만. 번호·글머리표는 글자로 앞에 붙입니다.
+- **HTML**: 한 파일의 HTML5(`<!doctype html>`, UTF-8, CSS는 `<style>` 하나). 개요 수준 → `h1`~`h6`, 글자 서식(굵게·기울임·밑줄·취소선·위/아래 첨자·색·배경·글꼴·크기), 문단 정렬·들여쓰기·간격, 표(`colgroup`, `thead`, `rowspan`/`colspan`, 테두리·배경), 목록(`ol`/`ul`, 번호 모양 `type`; `lists=text`면 글자 번호),
+  링크(하이퍼링크 필드), 각주(`section.footnotes`, 되돌아가기 링크), 쪽 나눔(`page-break-before`), 수식(`<script type="text/x-hwp-equation">` 안의 수식 글자), 코드 모양 글꼴 문단(`pre>code`), 도형·OLE 등은 건너뛰고 HTML 주석에 개수와 종류를 남깁니다. 그림은 `data:` 주소(기본) 또는 `이름_files/`, 또는 넣지 않음.
+  모든 글자·속성은 이스케이프하고, 링크는 `http`/`https`/`ftp`/`mailto`/`#`/상대 경로만 씁니다(`javascript:` 등은 글자만 남김).
+- **Markdown**: CommonMark + GFM 표. 제목은 ATX(`#`), 목록은 4칸 들여쓰기, 코드 문단은 울타리, 표는 첫 줄을 머리글로(합친 칸은 풀어서 쓰고 주석으로 알림), 각주 `[^1]`, 그림은 `이름_files/` 또는 `data:`(옵션), 특수 문자는 이스케이프, 줄 시작의 `#`·`-`·`1.` 등도 이스케이프합니다.
+  밑줄·위/아래 첨자는 Markdown에 없어 인라인 HTML(`<u>`, `<sub>`, `<sup>`)로 씁니다.
+- 번호 글자는 편집기의 조판(`layout.js numberingPass`/`formatNumber`)과 같은 규칙을 `walk.py`로 옮겼습니다. 한글 자체가 보여 주는 번호와 같은지는 모든 번호 모양에서 확인하지 못했습니다 [추정].
+
+### 가져오기 규칙
+- **TXT** 글자 코드 순서: ① BOM(UTF-8, UTF-16, UTF-32) ② BOM 없는 UTF-16(16비트 단위의 90% 이상이 ASCII·한글이면) ③ 엄격한 UTF-8 ④ CP949 ⑤ 깨진 곳을 대체한 UTF-8. 한 줄이 한 문단, 탭 유지. BOM 없는 UTF-16의 판정은 경험적인 방법입니다 [추정].
+- **HTML**: 표준 라이브러리 `html.parser`. 규칙은 붙여넣기(`js/htmlpaste.js`)와 같은 방향입니다: `h1`~`h6` → 스타일 `개요 N`(문단 모양의 자동 개요 번호는 끔), `p`/`div`/`li`/`pre`, `b/strong`·`i/em`·`u`·`s/del`·`sup`·`sub`·`font`·`span style`, `a`(링크), `br`, `ul/ol`(중첩), `table`(`rowspan`/`colspan`, `th`는 머리 행, 배경색), `img`, 각주(`section.footnotes`, `sup>a`).
+  `<style>`의 간단한 규칙(`tag`, `.class`, `tag.class`)과 `style` 속성의 `color`, `background`, `font-*`, `text-align`, `margin-left`, `text-indent`, `white-space`, `display:none`을 읽습니다. `script`·`style`·`iframe`·`object`·`svg`·`form` 등과 숨긴 내용은 버립니다. 링크는 편집기의 `marks.check_target` 규칙을 통과한 것만 링크로 만들고, 나머지는 글자만 남깁니다.
+  표 안의 표는 줄로 펼칩니다(칸 안에 칸을 넣지 않음).
+- **Markdown**: 신중하게 줄인 CommonMark: ATX/Setext 제목, 문단·강한 줄바꿈, 강조(구분자 알고리즘), 코드(들여쓴 것·울타리), 인용(중첩), 목록(중첩·번호 시작), 구분선, 링크·참조 링크·자동 링크·그림, GFM 표·취소선·각주, 줄 안 HTML(`<u>`, `<sub>`, `<sup>`, `<br>`). 그 밖의 HTML 블록은 글자로 둡니다.
+- 한도(`importers/__init__.py`): 파일 64 MB, 중첩 100, 노드 150만, 표 칸 4만, 합친 칸 200, 그림 하나 20 MB·합계 100 MB, 문단 40만. 넘으면 400. 깊은 중첩은 납작하게 펴고 인용은 한 문단으로 둡니다.
+- 가져온 문서는 **새 문서**이므로 서식은 근사입니다. 링크는 `HwpxAdapter.apply`로(편집기가 저장할 때와 같은 길) 하이퍼링크 필드로 만듭니다.
+
+### 한계
+- TXT·Markdown에는 서식·표 병합·그림 위치가 없어 내용만 남습니다. HTML은 한글의 조판(쪽, 단, 표 안의 정확한 크기, 도형, 글상자 위치)을 재현하지 않습니다.
+- 각주는 번호 순서로 이어 붙이고(편집기의 번호 매기기를 쓰지 않음), 미주도 같은 목록에 들어갑니다. 수식은 수식 글자 그대로이고 렌더링하지 않습니다.
+- 내보낸 뒤 다시 가져와도 빈 문단(Markdown), 앞 들여쓰기, 글꼴 이름은 같지 않을 수 있습니다. 글자 내용은 같습니다.
+- 한글 뷰어에서의 모양은 병합 뒤 확인이 필요합니다(가져온 .hwpx/.hwp를 열어 보는 일). 이 작업에서는 뷰어를 열지 않았습니다.
+
+### 시험
+- `tests/test_export_import.py`(22): TXT 인코딩·옵션, HTML 구조·균형·그림 폴더·링크·쪽 나눔, Markdown 이스케이프, 왕복(HTML·Markdown·TXT), CSS 해석, 각주, 글자 코드 판정, 악성 입력(스크립트·`javascript:`·네트워크 그림·깊은 중첩·무작위 바이트), **모든 샘플을 세 형식으로 내보내기**(깨지지 않음, UTF-8, 태그 균형)와 다시 가져오기.
+- `tests/test_export_import_server.py`(10): `/api/formats`, 내보내기(파일·그림 폴더, 문서가 그대로, 저장하면 바이트 같음), 400 열 가지, 열기(경로 없는 새 문서·안내), 폴더 밖 그림 무시, 나쁜 파일.
+- `tests/test_export_import_e2e.py`(Chrome, 4): 저장 대화상자 형식 목록·옵션·안내, 내보내기 뒤 문서 그대로, 확장자 입력으로 형식 고르기, 오류 토스트, `.md`/`.html` 열기.

@@ -15,6 +15,13 @@ API (JSON):
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
     GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes (also uploaded ones, by their id)
     POST /api/fs          {"path"?, "exts"?, "dirsOnly"?} → directory listing (folders, .hwp/.hwpx or the extensions given)
+    GET  /api/formats                                 → {"save": [format ...], "open": {"exts", "foreign"}}: the formats of the
+                                                        file dialog (app/formats.py); a format has "id", "label", "ext", "native"
+                                                        and the "options" of its exporter
+    POST /api/doc/<id>/export {"model", "path", "format", "options"?} → {"path", "name", "format", "files"}: the document written
+                                                        as TXT/HTML/Markdown (opendocs_hwp/export); the open document's path and
+                                                        format do not change. /api/open also reads .txt .html .htm .md .markdown
+                                                        (opendocs_hwp/importers) as a new unsaved HWPX document
     POST /api/doc/<id>/merge/source {"path"} | {"text"}  → {"fields", "records", "warnings", ...} (메일 머지 data)
     POST /api/doc/<id>/merge {"model", "source", "mode": "document" | "files", ...}
                                                       → a new unsaved document, or the files written (app/merge.py)
@@ -78,10 +85,11 @@ from ..hwpx.header import Font, per_lang
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
+from . import formats as FM
 from . import merge as MG
 from . import styleio as SIO
 from . import templates as TPL
-from .common import EditError
+from .common import EditError, check_structure
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
 from .pictures import MAX_IMAGE_BYTES
@@ -262,6 +270,9 @@ class Session:
         for doc in self.docs.values():
             if doc.path and doc.path.resolve() == target.resolve():
                 return doc
+        foreign = FM.import_format(target)
+        if foreign is not None:
+            return self._open_foreign(target, foreign)
         try:
             raw = target.read_bytes()
         except OSError as exc:
@@ -291,6 +302,91 @@ class Session:
         doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
                       + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
         return doc
+
+    def _open_foreign(self, target: Path, fmt: FM.Format) -> OpenDocument:
+        """A .txt, .html or .md file is converted and opened as a new, unsaved HWPX document (the original is never touched).
+        Pictures a page refers to are taken only from files inside the folder of the file."""
+        from ..importers import MAX_BYTES
+
+        try:
+            if target.stat().st_size > MAX_BYTES:
+                raise ApiError(f"{target.name} is too big to open ({MAX_BYTES // (1024 * 1024)} MB at most)")
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise ApiError(f"cannot read {target.name}: {exc.strerror or exc}") from None
+        try:
+            data = fmt.module("import").import_(raw, base_dir=target.parent, name=target.name)
+            errors = [str(i) for i in validate_hwpx(data) if i.severity == "error"]
+            if errors:
+                raise ApiError(f"cannot open {target.name}: the converted document would be invalid: " + "; ".join(errors[:3]))
+            adapter = HwpxAdapter(HwpxFile.open(data))
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a file the reader cannot handle is "cannot open" (400), never a crash
+            raise ApiError(f"cannot open {target.name}: {exc}") from None
+        doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx", data)
+        doc.notice = (f"{target.suffix.lower()[1:].upper()} 파일을 HWPX로 바꿔 연 새 문서입니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다. "
+                      "서식은 근사한 것이니 확인하고 .hwpx나 .hwp로 저장하세요.")
+        return doc
+
+    def export(self, doc: OpenDocument, body: dict) -> dict:
+        """파일 > 다른 이름으로 저장 in a foreign format (TXT, HTML, Markdown ...): the model the editor holds is written as that
+        format. The document keeps its path, name and format; nothing of it changes."""
+        model = body.get("model")
+        if not isinstance(model, dict):
+            raise ApiError("model is required")
+        fmt = FM.export_format(body.get("format"))
+        if fmt is None:
+            raise ApiError("unknown format: " + str(body.get("format"))[:40])
+        options = body.get("options", {})
+        if not isinstance(options, dict):
+            raise ApiError("options must be an object")
+        path = body.get("path")
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ApiError("choose where to save the file")
+        target = Path(path).expanduser()
+        if target.suffix.lower() not in fmt.exts:
+            raise ApiError(f"the file name must end in {fmt.ext}")
+        if not target.parent.is_dir():
+            raise ApiError(f"no such folder: {target.parent}")
+        if target.is_dir():
+            raise ApiError(f"{target.name} is a folder")
+        resolved = target.resolve()
+        if any(d.path is not None and d.path == resolved for d in self.docs.values()):
+            raise ApiError("this is the file of an open document; choose another name")
+        try:
+            check_structure(model)
+        except EditError as exc:
+            raise ApiError(str(exc)) from None
+        with doc.lock:
+            if doc.distribution is not None and not (doc.distribution.copy_allowed and doc.distribution.convert_allowed):
+                raise ApiError("이 배포용 문서는 복사 제한이 있어 다른 형식으로 저장할 수 없습니다.")
+            assets: dict[str, bytes] = {}
+            try:
+                data = fmt.module("export").export(model, assets=assets, name=target.stem, binary=doc.adapter.binary, **options)
+            except (ValueError, TypeError) as exc:
+                raise ApiError(f"cannot export: {exc}") from None
+            except Exception as exc:  # noqa: BLE001 - whatever an odd model does to the exporter is a 400
+                raise ApiError(f"cannot export: {type(exc).__name__}: {exc}") from None
+        written = []
+        for rel, content in assets.items():
+            parts = rel.split("/")
+            if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or "\x00" in p for p in parts):
+                raise ApiError("cannot export: bad file name for a picture")
+            folder = target.parent / parts[0]
+            if folder.exists() and not folder.is_dir():
+                raise ApiError(f"cannot write the pictures: {parts[0]} is not a folder")
+            try:
+                folder.mkdir(exist_ok=True)
+                _write_atomically(folder / parts[1], content)
+            except OSError as exc:
+                raise ApiError(f"cannot write {rel}: {exc.strerror or exc}") from None
+            written.append(rel)
+        try:
+            _write_atomically(target, data)
+        except OSError as exc:
+            raise ApiError(f"cannot write {target.name}: {exc.strerror or exc}") from None
+        return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data)}
 
     def _backup(self, target: Path) -> None:
         """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""
@@ -1243,10 +1339,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             exts = body.get("exts")
             if exts is not None and not (isinstance(exts, list) and len(exts) <= 12 and all(
-                    isinstance(e, str) and 2 <= len(e) <= 8 and e.startswith(".") for e in exts)):
+                    isinstance(e, str) and 2 <= len(e) <= 10 and e.startswith(".") for e in exts)):
                 raise ApiError("bad exts")
             self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None,
                                 tuple(e.lower() for e in exts) if exts else (".hwp", ".hwpx"), body.get("dirsOnly") is True))
+        elif method == "GET" and parts == ["formats"]:
+            self._json(FM.listing())
         elif method == "GET" and parts == ["recent"]:
             self._json(session.store.recent(session.prefs["recent"]))
         elif method == "POST" and parts == ["recent", "clear"]:
@@ -1259,6 +1357,8 @@ class Handler(BaseHTTPRequestHandler):
             rest = parts[2:]
             if method == "GET" and not rest:
                 self._json(session.payload(doc))
+            elif method == "POST" and rest == ["export"]:
+                self._json(session.export(doc, self._body()))
             elif method == "POST" and rest == ["save"]:
                 body = self._body()
                 if not isinstance(body.get("model"), dict):

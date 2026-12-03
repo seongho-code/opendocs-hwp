@@ -17,6 +17,7 @@ import { installStyles, setupStylesUi } from './styles.js';
 import { installBorders, openPageBorderDialog } from './borders.js';
 import { installFormat2 } from './format2.js';
 import { setupRuler } from './ruler.js';
+import { FileFormats } from './fileformats.js';
 
 import { registry } from './commands.js';
 import { defineBuiltins } from './cmd-defs.js';
@@ -81,6 +82,7 @@ async function call(method, path, body) {
 
 const $ = sel => document.querySelector(sel);
 const state = { info: null };
+const formats = new FileFormats(call); // the formats of 열기 / 다른 이름으로 저장 (GET /api/formats)
 
 const editor = new Editor($('#workspace'), {
   binUrl: src => `/api/doc/${state.info?.id}/bin/${encodeURIComponent(src)}?t=${encodeURIComponent(token || '')}`,
@@ -490,8 +492,9 @@ async function newFromTemplate(request) {
 
 async function openPath(path) {
   try {
-    show(await call('POST', '/api/open', { path }));
-    toast(`${state.info.name}을(를) 열었습니다.`);
+    const payload = await call('POST', '/api/open', { path });
+    show(payload);
+    toast(payload.path ? `${state.info.name}을(를) 열었습니다.` : `${path.split('/').pop()}을(를) 새 문서(${state.info.name})로 열었습니다. 아직 저장하지 않았습니다.`);
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -533,6 +536,26 @@ async function save(path = null, opts = {}) {
   } finally {
     saving = false;
     refreshStatus();
+  }
+}
+
+// 다른 이름으로 저장 in a format that is not HWPX/HWP (TXT, HTML, Markdown ...): an export. The open document keeps its file, name
+// and format, and stays as changed as it was (nothing is "saved").
+let exporting = false;
+async function exportAs(path, format, options) {
+  if (!state.info || exporting) return null;
+  if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return null; }
+  exporting = true;
+  try {
+    const res = await call('POST', `/api/doc/${state.info.id}/export`, { model: editor.serialize(), path, format, options });
+    const pics = res.files && res.files.length ? ` 그림 ${res.files.length}개는 '${res.files[0].split('/')[0]}' 폴더에 있습니다.` : '';
+    toast(`${res.name}(으)로 내보냈습니다. 지금 문서(${state.info.name})의 파일과 형식은 바뀌지 않았습니다.${pics}`);
+    return res;
+  } catch (err) {
+    toast(err.message, 'error');
+    return null;
+  } finally {
+    exporting = false;
   }
 }
 
@@ -580,7 +603,7 @@ function entry(e, full) {
     else if (dialogMode === 'open') { dialog.close(); openPath(full); }
     else if (dialogMode === 'insert') { dialog.close(); insertPath(full); }
     else if (dialogMode === 'pick') finishPick(full);
-    else $('#fd-name').value = e.name.replace(/\.(hwpx?|HWPX?)$/, '');
+    else $('#fd-name').value = formats.stripExt(e.name);
   };
   li.addEventListener('click', () => {
     if (e.dir) browse(full);
@@ -599,10 +622,13 @@ function openDialog(mode) {
   $('#fd-title').textContent = mode === 'open' ? '문서 열기' : mode === 'insert' ? '끼워 넣을 문서' : '다른 이름으로 저장';
   $('#fd-ok').textContent = mode === 'open' ? '열기' : mode === 'insert' ? '다음' : '저장';
   const fmt = $('#fd-format');
+  if (mode === 'open') dialogOpts.exts = formats.openExts(); // HWPX, HWP and what the importers read (TXT, HTML, Markdown ...)
   if (mode === 'save') {
-    const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
+    const base = formats.stripExt(state.info?.name || '새 문서');
     $('#fd-name').value = base;
-    fmt.value = state.info?.path ? state.info.saveFormat || 'hwpx' : getPrefs().file.format; // a new document: 환경 설정's format
+    // a new document: 환경 설정's format
+    formats.fillChooser(fmt, state.info?.path ? state.info.saveFormat || 'hwpx' : getPrefs().file.format);
+    formats.showOptions($('#fd-options'), $('#fd-note'), fmt.value, state.info?.name);
   }
   const start = state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : dialogPath;
   browse(start);
@@ -660,11 +686,14 @@ $('#fd-ok').addEventListener('click', e => {
   if (dialogMode === 'folder') { finishPick(dialogPath); return; }
   const name = $('#fd-name').value.trim();
   if (!name) return;
-  const ext = $('#fd-format').value;
-  const file = /\.(hwpx?)$/i.test(name) ? name : `${name}.${ext}`;
+  const { format, file } = formats.resolve(name, $('#fd-format').value);
+  if (format.options) formats.showOptions($('#fd-options'), $('#fd-note'), format.id, state.info?.name); // (when the typed name chose the format)
+  const options = formats.optionValues();
   dialog.close();
-  save(`${dialogPath}/${file}`);
+  if (format.native) save(`${dialogPath}/${file}`);
+  else exportAs(`${dialogPath}/${file}`, format.id, options);
 });
+$('#fd-format').addEventListener('change', () => formats.showOptions($('#fd-options'), $('#fd-note'), $('#fd-format').value, state.info?.name));
 dialog.addEventListener('close', () => {
   if (pickResolve) { const resolve = pickResolve; pickResolve = null; resolve(null); }
   editor.focus();
