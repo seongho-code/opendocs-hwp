@@ -773,6 +773,16 @@ async function uploadImage(blob) {
   return data;
 }
 editor.uploadImage = uploadImage; // (쪽 테두리/배경의 배경 그림, 워터마크)
+editor.uploadVideo = async blob => { // 동영상 넣기: POST /api/doc/<id>/video (mp4, webm, mov, avi, wmv; the limit of pictures)
+  if (!state.info) throw new Error('문서가 열려 있지 않습니다.');
+  const res = await fetch(`/api/doc/${state.info.id}/video`, {
+    method: 'POST', headers: { 'X-OpenDocs-Token': token || '', 'Content-Type': blob.type || 'application/octet-stream' }, body: blob,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = null; }
+  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  return data;
+};
 editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });

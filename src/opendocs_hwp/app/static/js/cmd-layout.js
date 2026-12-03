@@ -14,7 +14,7 @@ export const MENUS = [
     '-', 'view.ruler', 'view.pageoutline', 'view.marks', 'view.parabreaks', 'view.transparent', '-',
     'view.grid', 'view.gridsnap', 'view.gridsize', '-', 'view.pane', 'view.reading'] },
   { label: '입력', items: [
-    'insert.table', 'insert.picture', 'insert.equation', 'insert.chart',
+    'insert.table', 'insert.picture', 'insert.equation', 'insert.chart', 'insert.video',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect'] },
     'insert.drawlib', 'insert.drawlib.save',

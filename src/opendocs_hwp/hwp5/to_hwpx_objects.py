@@ -18,7 +18,8 @@ from .to_hwpx_head import Rd, colorhex, fill_brush, pick
 from .writer import ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, WIDTHS
 
 SHAPE_IDS = {"$rec": "rect", "$ell": "ellipse", "$lin": "line", "$pol": "polygon", "$arc": "arc", "$cur": "curve",
-             "$con": "container", "$pic": "pic", "$ole": "ole", "$col": "connectLine", "$tat": "textart"}
+             "$con": "container", "$pic": "pic", "$ole": "ole", "$col": "connectLine", "$tat": "textart",
+             "$vid": "video"}
 GEOMETRY_TAGS = {R.TAG_SHAPE_COMPONENT_LINE: "line", R.TAG_SHAPE_COMPONENT_RECTANGLE: "rect",
                  R.TAG_SHAPE_COMPONENT_ELLIPSE: "ellipse", R.TAG_SHAPE_COMPONENT_ARC: "arc",
                  R.TAG_SHAPE_COMPONENT_POLYGON: "polygon", R.TAG_SHAPE_COMPONENT_CURVE: "curve",
@@ -224,7 +225,7 @@ class Comp:
             rd.p += 96
         self.rd = rd
         self.line = self.fill = self.shadow = None
-        if self.kind not in ("pic", "ole", "container") and rd.left() >= 13:
+        if self.kind not in ("pic", "ole", "container", "video") and rd.left() >= 13:
             color, width, attr, outline = rd.u32(), rd.i32(), rd.u32(), rd.u8()
             self.line = line_shape(color, width, attr, outline)
             self.fill = fill_brush(rd, bin_ref) if rd.left() >= 4 else None
@@ -282,6 +283,11 @@ def shape_element(self, node, top: bool, common: Common | None, cap: Element | N
         attrs["isReverseHV"] = 0
     el_tag = "hp:" + kind
     el = Element(el_tag, attrs)
+    if kind == "video":
+        video_rec = node.child(R.TAG_VIDEO_DATA)
+        if video_rec is None:
+            raise R.HwpError("a video object has no VIDEO_DATA record")
+        return video_element(self, el, comp, video_rec, common, cap)
     if kind == "ole":
         if ole_rec is None:
             raise R.HwpError("an OLE object has no SHAPE_COMPONENT_OLE record")
@@ -511,6 +517,32 @@ def ole_element(self, el: Element, comp: Comp, rec, common: Common | None, cap: 
         part = self.chart_part(bin_id) if self.chart_part is not None else None
         if part is not None:
             return chart_switch(el, part)
+    return el
+
+
+def video_element(self, el: Element, comp: Comp, rec, common: Common | None, cap: Element | None) -> Element:
+    """``hp:video`` from a ``$vid`` object and its VIDEO_DATA record (spec 4.3.9.8; the attribute names are [추정])."""
+    from ..app import video as VID
+
+    data = VID.parse_record(rec.data)
+    if data is None:
+        raise R.HwpError("the VIDEO_DATA record cannot be read")
+    web = data["type"] == "web"
+    el.attrs.update({"videotype": "Web" if web else "Local", "fileIDRef": "" if web else self.head.bin_ref(data["file"]),
+                     "imageIDRef": self.head.bin_ref(data["poster"]) if data["poster"] in self.head.bins else "",
+                     "tag": data["tag"]})
+    el.sub("hp:offset", {"x": comp.x, "y": comp.y})
+    el.sub("hp:orgSz", {"width": comp.org[0], "height": comp.org[1]})
+    el.sub("hp:curSz", {"width": comp.cur[0], "height": comp.cur[1]})
+    el.sub("hp:flip", {"horizontal": comp.flip & 1, "vertical": comp.flip >> 1 & 1})
+    el.sub("hp:rotationInfo", {"angle": comp.angle, "centerX": comp.cx, "centerY": comp.cy, "rotateimage": 1})
+    render = el.sub("hp:renderingInfo")
+    render.append(matrix("hc:transMatrix", comp.trans))
+    for sca, rot in comp.pairs:
+        render.append(matrix("hc:scaMatrix", sca))
+        render.append(matrix("hc:rotMatrix", rot))
+    if common is not None:
+        common.tail(el, cap)
     return el
 
 

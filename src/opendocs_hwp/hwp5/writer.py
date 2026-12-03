@@ -116,6 +116,9 @@ def _char(value: str | None) -> int:
     return ord(value[0]) & 0xFFFF if value else 0
 
 
+VIDEO_EXTS = ("mp4", "webm", "mov", "avi", "wmv")
+
+
 def _wstr(text: str) -> bytes:
     data = text.encode("utf-16-le")
     return struct.pack("<H", len(data) // 2) + data
@@ -254,6 +257,9 @@ class DocInfoWriter:
         for k, (_, ext) in enumerate(self.bin_items):
             if ext == "ole":  # STORAGE (type 2), storage id k+1 and the extension as 한글 writes it [관찰: basic_ole.hwp]
                 out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0002, k + 1) + _wstr("OLE")))
+                continue
+            if ext in VIDEO_EXTS:  # EMBEDDING, "do not compress" (bits 4-5 = 2): video is compressed already
+                out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0021, k + 1) + _wstr(ext)))
                 continue
             # EMBEDDING (type 1), default compression, storage id k+1, extension.
             out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0001, k + 1) + _wstr(ext)))
@@ -659,6 +665,8 @@ class SectionWriter:
             para.control(11, _cid("gso "), self.drawing_object(el))
         elif tag == HP + "ole":
             para.control(11, _cid("gso "), self.ole(el))
+        elif tag == HP + "video":
+            para.control(11, _cid("gso "), self.video(el))
         elif tag in (HP + "chart", HP + "switch"):
             self.switch(para, el, level)
         elif tag in (HP + "dutmal", HP + "compose"):
@@ -1074,6 +1082,32 @@ class SectionWriter:
         return [_rec(R.TAG_SHAPE_COMPONENT, 0, self.shape_component(el, _cid("$ole"), top)),
                 _rec(R.TAG_SHAPE_COMPONENT_OLE, 1, data)]
 
+    has_video = False
+
+    def video(self, el: ET.Element) -> list[R.Record]:
+        """An ``hp:video``: the gso control with SHAPE_COMPONENT ($vid) and HWPTAG_VIDEO_DATA (spec 4.3.9.8)."""
+        numbering = {"NONE": 0, "PICTURE": 1, "TABLE": 2, "EQUATION": 3}.get(el.get("numberingType", "PICTURE"), 1)
+        out = [_rec(R.TAG_CTRL_HEADER, 0, self.object_common(el, _cid("gso "), numbering))] + self.caption(el)
+        return out + self.shifted(self.video_component(el, True), 1)
+
+    def video_component(self, el: ET.Element, top: bool, file_id: int | None = None, poster_id: int | None = None) -> list[R.Record]:
+        """SHAPE_COMPONENT ($vid) and its VIDEO_DATA record. The ids are BinData storage ids (looked up from the
+        ``fileIDRef`` / ``imageIDRef`` of the element unless given); a missing thumbnail is written as 0 [추정]."""
+        from ..app import video as VID
+
+        web = (el.get("videotype") or el.get("videoType") or "").lower() == "web"
+        if not web and file_id is None:
+            ref = el.get("fileIDRef")
+            if ref not in self.bin_index:
+                raise R.HwpError("a video refers to a file that is not in the package")
+            file_id = self.bin_index[ref]
+        if poster_id is None:
+            poster_id = self.bin_index.get(el.get("imageIDRef", ""), 0)
+        self.has_video = True
+        data = VID.record_data("web" if web else "local", file_id or 0, poster_id, el.get("tag", ""))
+        return [_rec(R.TAG_SHAPE_COMPONENT, 0, self.shape_component(el, _cid("$vid"), top)),
+                _rec(R.TAG_VIDEO_DATA, 1, data)]
+
     def switch(self, para: _Para, el: ET.Element, level: int) -> None:
         """``hp:switch`` as 한글 2018+ writes charts: ``hp:case`` holds the ``hp:chart``, ``hp:default`` an ``hp:ole``.
 
@@ -1190,13 +1224,15 @@ class SectionWriter:
             return self.picture_component(el, top)
         if name == "ole":
             return self.ole_component(el, top)
+        if name == "video":
+            return self.video_component(el, top)
         if el.tag not in SHAPES:
             raise R.HwpError(f"cannot write {name} to HWP 5.0 yet")
         ctrl_id = _cid(SHAPES[el.tag])
         if name == "container":
-            children = [c for c in el if c.tag in SHAPES or c.tag in (HP + "pic", HP + "ole")]
-            ids = [_cid("$pic") if c.tag == HP + "pic" else _cid("$ole") if c.tag == HP + "ole" else _cid(SHAPES[c.tag])
-                   for c in children]
+            children = [c for c in el if c.tag in SHAPES or c.tag in (HP + "pic", HP + "ole", HP + "video")]
+            ids = [_cid("$pic") if c.tag == HP + "pic" else _cid("$ole") if c.tag == HP + "ole"
+                   else _cid("$vid") if c.tag == HP + "video" else _cid(SHAPES[c.tag]) for c in children]
             data = self.shape_component(el, ctrl_id, top) + struct.pack("<H", len(ids)) + b"".join(ids)
             out = [_rec(R.TAG_SHAPE_COMPONENT, 0, data + struct.pack("<I", 0))]
             for c in children:
@@ -1620,19 +1656,21 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
 
     writer.package = pkg
     writer.ole_hrefs = {m.id: m.href for m, (_, ext) in zip(binaries, bin_items) if ext == "ole"}
-    cfb.write("FileHeader", header.to_bytes())
     texts = []
     for k, sec in enumerate(sections):
         recs = writer.records(sec)
         cfb.write(f"BodyText/Section{k}", stream(recs))
         texts.append(sec)
+    if writer.has_video:  # FileHeader bit 16: the document has video controls [스펙 표 3]
+        header.flags |= R.FLAG_VIDEO
+    cfb.write("FileHeader", header.to_bytes())
     # DocInfo after the body: charts made while writing it add BinData items (their OLE storages)
     info.bin_items += [(f"chart{n + 1}", "ole") for n in range(len(writer.new_bins))]
     cfb.write("DocInfo", stream(info.records()))
     for k, m in enumerate(binaries):
         data = pkg.read(m.href)
         name = f"BinData/BIN{k + 1:04X}." + ("OLE" if bin_items[k][1] == "ole" else bin_items[k][1])
-        cfb.write(name, R.compress(data) if compress else data)
+        cfb.write(name, R.compress(data) if compress and bin_items[k][1] not in VIDEO_EXTS else data)
     for n, data in enumerate(writer.new_bins):
         cfb.write(f"BinData/BIN{len(binaries) + n + 1:04X}.OLE", R.compress(data) if compress else data)
     preview = "Preview/PrvText.txt"

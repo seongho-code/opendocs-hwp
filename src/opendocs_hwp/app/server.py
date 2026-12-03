@@ -13,7 +13,8 @@ API (JSON):
     GET  /api/doc/<id>                                → document
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
-    GET  /api/doc/<id>/bin/<key>?t=<token>            → image bytes (also uploaded ones, by their id)
+    GET  /api/doc/<id>/bin/<key>?t=<token>            → image or video bytes (also uploaded ones, by their id); honours Range
+    POST /api/doc/<id>/video (raw mp4/webm/mov/avi/wmv body, up to 20 MB) → {"id", "format", "mime", "size"}
     POST /api/fs          {"path"?, "exts"?, "dirsOnly"?} → directory listing (folders, .hwp/.hwpx or the extensions given)
     GET  /api/formats                                 → {"save": [format ...], "open": {"exts", "foreign"}}: the formats of the
                                                         file dialog (app/formats.py); a format has "id", "label", "ext", "native"
@@ -1271,6 +1272,32 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _send_ranged(self, data: bytes, content_type: str) -> None:
+        """200 with the bytes, or 206 for a ``Range: bytes=a-b`` request (one range), so a <video> can seek."""
+        header = self.headers.get("Range")
+        extra = {"Accept-Ranges": "bytes"}
+        if header and header.startswith("bytes=") and "," not in header:
+            first, _, last = header[6:].strip().partition("-")
+            size = len(data)
+            try:
+                if first == "":  # the last n bytes
+                    start, end = max(size - int(last), 0), size - 1
+                else:
+                    start, end = int(first), (int(last) if last else size - 1)
+                end = min(end, size - 1)
+            except ValueError:
+                start, end = 0, size - 1
+                header = None
+            if header is not None:
+                if start > end or start >= size:
+                    self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", content_type,
+                               {**extra, "Content-Range": f"bytes */{size}"})
+                    return
+                self._send(HTTPStatus.PARTIAL_CONTENT, data[start: end + 1], content_type,
+                           {**extra, "Content-Range": f"bytes {start}-{end}/{size}"})
+                return
+        self._send(HTTPStatus.OK, data, content_type, extra)
+
     def _json(self, value, status: int = HTTPStatus.OK) -> None:
         try:
             body = json.dumps(value, ensure_ascii=False).encode()
@@ -1336,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0:
             self._refuse(HTTPStatus.BAD_REQUEST, "bad Content-Length")
             return
-        is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/bin")
+        is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith(("/bin", "/video"))
         is_autosave = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/autosave")
         if length > (MAX_IMAGE_BYTES if is_upload else MAX_PAYLOAD if is_autosave else MAX_BODY):
             self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
@@ -1519,13 +1546,20 @@ class Handler(BaseHTTPRequestHandler):
                     except EditError as exc:
                         raise ApiError(str(exc)) from None
                 self._json({"id": up.id, "format": up.format, "width": up.width_px, "height": up.height_px})
-            elif method == "GET" and len(rest) == 2 and rest[0] == "bin":
+            elif method == "POST" and rest == ["video"]:
+                with doc.lock:
+                    try:
+                        vid = doc.adapter.uploads.add_video(self._raw)
+                    except EditError as exc:
+                        raise ApiError(str(exc)) from None
+                self._json({"id": vid.id, "format": vid.format, "mime": vid.media_type, "size": len(vid.data)})
+            elif method in ("GET", "HEAD") and len(rest) == 2 and rest[0] == "bin":
                 with doc.lock:
                     try:
                         data, kind = doc.adapter.binary(rest[1])
                     except KeyError:
                         raise ApiError("no such binary", HTTPStatus.NOT_FOUND) from None
-                self._send(HTTPStatus.OK, data, kind)
+                self._send_ranged(data, kind)
             else:
                 raise ApiError("not found", HTTPStatus.NOT_FOUND)
         else:

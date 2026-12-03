@@ -1134,17 +1134,17 @@ class HwpxFile:
             self._ctx = ctx
         return self._ctx
 
-    def _add_binary(self, data: bytes, extension: str, media_type: str) -> str:
+    def _add_binary(self, data: bytes, extension: str, media_type: str, prefix: str = "image") -> str:
         manifest = self.package.manifest()
         for item in manifest:
             if item.href in self.package and self.package.read(item.href) == data:
                 return item.id
         used = {m.id for m in manifest}
         n = 1
-        while f"image{n}" in used or f"BinData/image{n}.{extension}" in self.package:
+        while f"{prefix}{n}" in used or f"BinData/{prefix}{n}.{extension}" in self.package:
             n += 1
-        item_id = f"image{n}"
+        item_id = f"{prefix}{n}"
         href = f"BinData/{item_id}.{extension}"
-        self.package.write(href, data, compress=extension not in ("png", "jpg", "gif"))
+        self.package.write(href, data, compress=extension not in ("png", "jpg", "gif", "mp4", "webm", "mov", "avi", "wmv"))
         self.package.add_manifest_item(item_id, href, media_type)
         return item_id
