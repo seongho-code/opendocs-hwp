@@ -78,7 +78,8 @@ python3 -m venv .venv
 - 찾기(Ctrl+F)·바꾸기(Ctrl+H, 모두 바꾸기 포함), 인쇄(Ctrl+P, 화면과 같은 쪽 나눔)
 - 메뉴 막대(파일·편집·보기·입력·서식·쪽·보안·검토·도구·표)와 탭 리본(기본·입력·서식·쪽·검토·보기, 표 안이나 개체를 고르면 나타나는
   표·그리기 탭), 서식 줄, 상태 표시줄의 쪽 이동·확대 비율. 메뉴·리본·오른쪽 단추 메뉴가 한 명령 목록을 함께 씁니다
-- 큰 문서: 고친 문단부터만 다시 배치하고 앞뒤가 같아지면 나머지 쪽은 그대로 씁니다. 보이는 쪽만 그립니다
+- 큰 문서: 고친 문단부터만 다시 배치하고 앞뒤가 같아지면 나머지 쪽은 그대로 씁니다. 보이는 쪽만 그립니다.
+  저장은 고친 구역만 다시 쓰고, 큰 표(HWP 5.0 적용 21초 → 0.45초)·내보내기·XML 쓰기를 빠르게 했습니다. 5만 자 한 문단과 여러 쪽에 걸친 큰 표는 아직 느립니다
   (1000쪽 문서에서 글자 입력 약 9 ms, HWP 저장 약 1.7초)
 - 줄·쪽 나눔(5단계): 고치지 않은 문단은 파일에 한글이 저장해 둔 줄 나눔과 세로 위치를 그대로 따르므로 한글과 같은 자리에서
   줄과 쪽이 나뉩니다. 고친 문단부터는 이 컴퓨터의 글꼴로 다시 계산합니다. 다단(여러 단, 구분선 포함)도 표시합니다
@@ -444,6 +445,7 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 양식 개체(체크 상자 등 7종) 읽기·그리기·고치기·변환 | 한글이 저장한 신청서 양식에서 체크 상자 위치·상태가 미리 보기 그림과 같음, 한글 뷰어 확인 전 |
 | 배포용 문서 읽기(제한 문서는 읽기 전용), HWP 3.0 → HWPX/HWP 변환 | 한글이 저장한 배포용 문서 1개, 3.0은 스펙대로 만든 시험 파일 |
 | 무작위 견고성 시험(망가진 모델·파일, 무작위 편집) | 500 응답·멈춤·저장 후 다시 열기 실패 없음, 거절된 저장 뒤 상태 복원 |
+| 무작위 시험 3차(10~12차 기능: 표 마당·수식 2차·차트 2차·내보내기·가져오기 등) | 버그 7개 고침(수식 속 CR, 긴 파일 이름, Markdown·병합 셀 이차 시간 등), 불안정한 e2e 원인 3개 고침 |
 | 브라우저 편집기: 상호 참조, 필드 입력, 표 계산식, 찾아보기 | Chrome에서 확인, 한글 뷰어 확인 전(명령 문자열은 대부분 [추정]) |
 | 브라우저 편집기: 메일 머지(필드, 자료, 미리 보기, 문서·파일로 만들기), 교정 부호 보존 | Chrome에서 확인, 한글 뷰어 확인 전(필드 저장 모양 [추정]) |
 | 브라우저 편집기: 문서 끼워 넣기, 배포용 문서로 저장 | 표본마다 다른 표본에 끼워 넣어 검증·다시 열기, 한글 뷰어 확인 전 |
@@ -575,7 +577,7 @@ src/opendocs_hwp/
 `test_editor_docfeat*.py`는 표 2차, 글자·문단 확장·탭·눈금자, 그리기 3차, OLE·차트, 변경 추적, 문서 기능을,
 `tests/test_editor_memo*.py`·`test_editor_master*.py`·`test_editor_numbering*.py`·`test_editor_forms*.py`는 메모·덧말·글자 겹치기,
 바탕쪽·주석 모양, 번호 모양 대화상자, 양식 개체를, `tests/test_distribution.py`·`test_hwp3.py`는 배포용 문서와 HWP 3.0을,
-`tests/test_fuzz_*.py`는 무작위 견고성 시험(망가진 모델·파일, 무작위 편집; 더 많이 돌리는 법은 `tests/fuzz_lib.py`)을,
+`tests/test_fuzz_*.py`는 무작위 견고성 시험(망가진 모델·파일, 무작위 편집; 더 많이 돌리는 법은 `tests/fuzz_lib.py`, 큰 입력은 `OPENDOCS_FUZZ_LONG=1`)을,
 `tests/test_editor_docfields*.py`·`test_editor_merge*.py`·`test_editor_insertfile*.py`·`test_distribution_write.py`·
 `test_editor_dropcap.py`·`test_editor_convenience_e2e.py`는 필드·메일 머지·문서 끼워 넣기·배포용 저장·편집 도구를,
 `tests/test_editor_picfx*.py`·`test_editor_compare*.py`·`test_editor_styleio*.py`·`test_editor_manuscript*.py`·`test_editor_print_e2e.py`는
@@ -586,7 +588,7 @@ src/opendocs_hwp/
 `tests/test_export_import*.py`·`test_office_export_import.py`는 TXT·HTML·Markdown과 DOCX·ODT 내보내기·열기를(`OPENDOCS_HWP_SOFFICE=1`이면 LibreOffice로 연 확인도),
 `tests/test_editor_macro_e2e.py`·`test_editor_tabs_e2e.py`는 매크로 기록·실행과 문서 탭·창 나누기를,
 `tests/test_editor_ui_e2e.py`는 메뉴·리본(모든 명령이 배치되어 있는지)을, `tests/test_editor_perf.py`는 증분 조판이
-처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도),
+처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도; 명령줄 측정은 `tests/perf_bench.py`),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
