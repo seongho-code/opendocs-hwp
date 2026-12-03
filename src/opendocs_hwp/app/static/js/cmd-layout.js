@@ -41,7 +41,7 @@ export const MENUS = [
   { label: '쪽', items: [
     'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', 'page.manuscript', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
     'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
-    'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent'] },
+    'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent', '-', 'page.copy', 'page.delete'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'security.privacy', 'security.privacy.save', '-', 'file.history', 'file.recover'] },
   { label: '검토', items: [
     'review.record', '-', 'review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll', '-',
