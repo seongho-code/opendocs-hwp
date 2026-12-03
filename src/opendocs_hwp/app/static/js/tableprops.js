@@ -4,10 +4,10 @@
 import { h, select, number, row, open } from './dlgkit.js';
 import { LINE_TYPES, WIDTHS } from './borders.js';
 import * as T from './tables.js';
+import * as U from './units.js';
 
-const MM = 7200 / 25.4;
-const mm = v => Number((v / MM).toFixed(2));
-const units = v => Math.round(Number(v) * MM);
+const mm = U.fromUnitsFine; // lengths in the dialog are in the unit of 환경 설정 (js/units.js)
+const units = U.toUnits;
 const num = (id, value, extra = {}) => h('input', { id, type: 'number', value: String(value), step: 'any', class: 'num', ...extra });
 
 const WRAPS = [['TOP_AND_BOTTOM', '자리 차지'], ['SQUARE', '어울림'], ['BEHIND_TEXT', '글 뒤로'], ['IN_FRONT_OF_TEXT', '글 앞으로']];
@@ -66,27 +66,27 @@ export function openTableProps(editor) {
   const multiCols = rect.c1 > rect.c0;
 
   const tableRows = [
-    row('너비 (mm)', num('tp-w', init.w, { min: 0 })),
-    row('높이 (mm)', num('tp-h', init.h, { min: 0 })),
+    row(U.tr('너비 (mm)'), num('tp-w', init.w, { min: 0 })),
+    row(U.tr('높이 (mm)'), num('tp-h', init.h, { min: 0 })),
     row('글자처럼 취급', h('input', { id: 'tp-inline', type: 'checkbox', checked: !!table.inline })),
     row('본문과의 배치', select('tp-wrap', WRAPS, pos.textWrap || 'TOP_AND_BOTTOM')),
     row('세로 위치', select('tp-vrel', V_REL, pos.vertRelTo || 'PARA'), select('tp-valign', V_ALIGN, pos.vertAlign || 'TOP')),
-    row('세로 간격 (mm)', num('tp-voff', init.voff)),
+    row(U.tr('세로 간격 (mm)'), num('tp-voff', init.voff)),
     row('가로 위치', select('tp-hrel', H_REL, pos.horzRelTo || 'COLUMN'), select('tp-halign', H_ALIGN, pos.horzAlign || 'LEFT')),
-    row('가로 간격 (mm)', num('tp-hoff', init.hoff)),
-    row('바깥 여백 (mm)', h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
+    row(U.tr('가로 간격 (mm)'), num('tp-hoff', init.hoff)),
+    row(U.tr('바깥 여백 (mm)'), h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`tp-om${k}`, init.om[k], { min: 0, class: 'num small' }))))),
-    row('안 여백 (mm)', h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
+    row(U.tr('안 여백 (mm)'), h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`tp-im${k}`, init.im[k], { min: 0, class: 'num small' }))))),
     row('쪽 경계에서', select('tp-break', BREAKS, table.pageBreak || 'CELL')),
     row('제목 줄', h('label', { class: 'inline' }, h('input', { id: 'tp-repeat', type: 'checkbox', checked: !!table.repeatHeader }), ' 자동으로 반복')),
   ];
   const cellRows = [
     h('p', { class: 'info', text: one ? '고른 셀 하나의 속성입니다.' : `고른 셀 ${cells.length}개에 같이 적용합니다.` }),
-    row('너비 (mm)', num('tp-cw', init.cw, { min: 0, disabled: !one })),
-    row('높이 (mm)', num('tp-ch', init.ch, { min: 0, disabled: !one })),
+    row(U.tr('너비 (mm)'), num('tp-cw', init.cw, { min: 0, disabled: !one })),
+    row(U.tr('높이 (mm)'), num('tp-ch', init.ch, { min: 0, disabled: !one })),
     row('안 여백', h('label', { class: 'inline' }, h('input', { id: 'tp-cm-own', type: 'checkbox', checked: !!anchor.margin }), ' 셀마다 지정')),
-    row('여백 (mm)', h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
+    row(U.tr('여백 (mm)'), h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`tp-cm${k}`, init.cm[k], { min: 0, class: 'num small' }))))),
     row('세로 정렬', select('tp-cvalign', CELL_V, anchor.vAlign || 'TOP')),
     row('옵션', h('span', { class: 'checks' },

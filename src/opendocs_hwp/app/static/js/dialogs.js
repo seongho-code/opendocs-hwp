@@ -4,6 +4,7 @@
 // Units in the UI: pt (1 pt = 100 HWPUNIT); line spacing in % or pt.
 
 import { h, select, number, row, open } from './dlgkit.js';
+import * as U from './units.js';
 import { charExtTab, paraExtTab } from './format2.js';
 import { borderPanel, readBorder, initialBorder, sameBorder, borderFillFor, mm, toUnits } from './borders.js';
 
@@ -111,10 +112,10 @@ export function openParaDialog(editor, opts = {}) {
   const ext = paraExtTab(editor, cur, { get: () => pickedTab, set: id => { pickedTab = id; } });
   const off = cur.borderOffset || [0, 0, 0, 0];
   const borderRows = [...bpanel.rows,
-    row('간격 왼쪽 (mm)', number('pd-off-left', mm(off[0]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 오른쪽 (mm)', number('pd-off-right', mm(off[1]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 위쪽 (mm)', number('pd-off-top', mm(off[2]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 아래쪽 (mm)', number('pd-off-bottom', mm(off[3]), { min: 0, max: 200, step: 0.1 })),
+    row(U.tr('간격 왼쪽 (mm)'), number('pd-off-left', mm(off[0]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 오른쪽 (mm)'), number('pd-off-right', mm(off[1]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 위쪽 (mm)'), number('pd-off-top', mm(off[2]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 아래쪽 (mm)'), number('pd-off-bottom', mm(off[3]), { min: 0, max: U.fromMm(200), step: U.step() })),
     row('문단 테두리 연결', h('label', { class: 'inline' }, h('input', { id: 'pd-connect', type: 'checkbox', checked: !!cur.borderConnect }), ' 같은 테두리의 이웃 문단과 이어 그리기'))];
   const first = cur.indent > 0 ? 'in' : cur.indent < 0 ? 'out' : 'none';
   const lineValue = cur.lineType === 'PERCENT' ? cur.lineValue : pt(cur.lineValue);

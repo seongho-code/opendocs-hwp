@@ -9,6 +9,7 @@
 
 import { h, select, number, row, open } from './dlgkit.js';
 import * as M from './model.js';
+import * as U from './units.js';
 import { EFFECT_NAMES, WATERMARK, isWatermark } from './picfx.js';
 
 export const LINE_TYPES = [['NONE', '없음'], ['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점 쇄선'],
@@ -19,8 +20,9 @@ export const SIDE_LABELS = [['top', '위쪽'], ['bottom', '아래쪽'], ['left',
 const NONE_SIDE = { type: 'NONE', width: 0.1, color: '#000000' };
 
 const nearestWidth = w => WIDTHS.reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a), WIDTHS[1]);
-export const mm = units => Number((units * 25.4 / 7200).toFixed(1));
-export const toUnits = v => Math.round(Number(v) * 7200 / 25.4);
+// Lengths in the dialogs are in the unit of 환경 설정 (js/units.js).
+export const mm = U.fromUnits;
+export const toUnits = U.toUnits;
 
 // What a panel starts with for border fill `id`: {sides: {top, bottom, left, right}, fill}.
 export function initialBorder(doc, id) {
@@ -267,10 +269,10 @@ export function openPageBorderDialog(editor) {
     row('머리말/꼬리말', h('span', { class: 'checks' },
       h('label', { class: 'inline' }, h('input', { id: 'pb-header', type: 'checkbox', checked: first.headerInside }), ' 머리말 포함'),
       h('label', { class: 'inline' }, h('input', { id: 'pb-footer', type: 'checkbox', checked: first.footerInside }), ' 꼬리말 포함'))),
-    row('간격 왼쪽 (mm)', number('pb-off-left', mm(o[0]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 오른쪽 (mm)', number('pb-off-right', mm(o[1]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 위쪽 (mm)', number('pb-off-top', mm(o[2]), { min: 0, max: 200, step: 0.1 })),
-    row('간격 아래쪽 (mm)', number('pb-off-bottom', mm(o[3]), { min: 0, max: 200, step: 0.1 })),
+    row(U.tr('간격 왼쪽 (mm)'), number('pb-off-left', mm(o[0]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 오른쪽 (mm)'), number('pb-off-right', mm(o[1]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 위쪽 (mm)'), number('pb-off-top', mm(o[2]), { min: 0, max: U.fromMm(200), step: U.step() })),
+    row(U.tr('간격 아래쪽 (mm)'), number('pb-off-bottom', mm(o[3]), { min: 0, max: U.fromMm(200), step: U.step() })),
     row('채울 영역', select('pb-area', [['PAPER', '종이'], ['PAGE', '쪽'], ['BORDER', '테두리']], first.fillArea)),
     row('적용 범위', select('pb-scope', [['section', `현재 구역 (${si + 1}구역)`], ['all', '문서 전체']], 'section')),
   ];

@@ -119,8 +119,13 @@ body {
 .page svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .page svg.content text { white-space: pre; }
 .page svg.overlay { pointer-events: none; }
-.page svg.overlay rect { fill: var(--accent-soft); }
-.page svg.overlay rect.cell { fill: rgba(36, 99, 235, 0.3); stroke: var(--accent); stroke-width: 20; }
+/* the selection colour is a setting (환경 설정 > 보기, js/prefs.js sets --sel-*) */
+.page svg.overlay rect { fill: var(--sel-fill, var(--accent-soft)); }
+.page svg.overlay rect.cell { fill: var(--sel-cell, rgba(36, 99, 235, 0.3)); stroke: var(--sel-color, var(--accent)); stroke-width: 20; }
+.pf-foot { margin: 8px 0 0; }
+.subst-row { display: flex; gap: 8px; align-items: center; }
+.subst-del { border: 0; background: none; cursor: pointer; font-size: 16px; }
+#prefs-dialog textarea { width: 100%; box-sizing: border-box; }
 .page svg.overlay line.composing { stroke: #111; stroke-width: 40; }
 
 .caret {

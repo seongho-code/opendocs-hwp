@@ -36,13 +36,14 @@ export function installAutosave(Editor) {
 const clock = t => new Date(t * 1000).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
 export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = INTERVAL }) {
+  let enabled = true; // 환경 설정 > 파일 > 자동 저장
   let last = null; // the editor.doc the server holds a copy of
   let busy = false;
   let timer = 0;
 
   async function flush() {
     const info = getInfo();
-    if (!info || busy || editor.previewing || !editor.dirty || editor.doc === last) return false;
+    if (!info || !enabled || busy || editor.previewing || !editor.dirty || editor.doc === last) return false;
     busy = true;
     const doc = editor.doc;
     try {
@@ -113,13 +114,20 @@ export function setupAutosaveUi({ editor, call, getInfo, toast, $, interval = IN
 
   function start() {
     clearInterval(timer);
-    timer = setInterval(flush, interval);
+    timer = enabled ? setInterval(flush, interval) : 0;
+  }
+
+  // 환경 설정 (js/prefs.js): on/off and the interval in milliseconds.
+  function configure(opts) {
+    if (typeof opts.enabled === 'boolean') enabled = opts.enabled;
+    if (opts.interval > 0) interval = opts.interval;
+    start();
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
   window.addEventListener('pagehide', () => { flush(); });
   start();
 
-  const api = { flush, clear, check, start, reset: () => { last = null; } };
+  const api = { flush, clear, check, start, configure, reset: () => { last = null; }, get interval() { return interval; }, get enabled() { return enabled; } };
   editor.autosaveUi = api;
   return api;
 }
@@ -134,7 +142,7 @@ export async function showRecent({ call, container, open }) {
   container.hidden = !items.length;
   if (!items.length) return;
   container.append(h('li', { class: 'recent-title', text: '최근 문서' }));
-  for (const it of items.slice(0, 8)) {
+  for (const it of items.slice(0, 20)) {
     const li = h('li', { class: 'recent', tabindex: '0', title: it.path });
     li.append(h('span', { class: 'rn', text: it.name }), h('span', { class: 'rp', text: it.path.replace(/\/[^/]*$/, '') }));
     li.addEventListener('click', () => open(it.path));

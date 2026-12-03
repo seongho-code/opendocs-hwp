@@ -7,7 +7,9 @@ it. Documents are read and written on this machine only.
 
 API (JSON):
     POST /api/open        {"path"}                    → document
-    POST /api/new         {}                          → document
+    POST /api/new         {"face"?, "size"?}          → document (face/size: the default font of the new document, pt)
+    GET  /api/prefs                                   → {"backup", "recent"} (settings the server must know; never in documents)
+    POST /api/prefs       {"backup"?, "recent"?}      → the settings after the change (400 for a bad value)
     GET  /api/doc/<id>                                → document
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
@@ -45,11 +47,13 @@ A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import mimetypes
 import os
 import secrets
+import shutil
 import tempfile
 import threading
 import webbrowser
@@ -70,6 +74,7 @@ from ..hwp5.to_hwpx import convert as hwp_to_hwpx
 from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
+from ..hwpx.header import Font, per_lang
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
@@ -187,6 +192,43 @@ def _format_for(path: Path) -> str:
     raise ApiError("the file name must end in .hwp or .hwpx")
 
 
+DEFAULT_PREFS = {"backup": False, "recent": 8}
+RECENT_RANGE = (1, 20)
+FACE_MAX = 80
+SIZE_RANGE = (1.0, 200.0)  # pt
+
+
+def check_prefs(body: dict) -> dict:
+    """The settings in ``body`` checked (ApiError, a 400, for anything else than the known keys with good values)."""
+    out: dict = {}
+    for key, value in body.items():
+        if key == "backup":
+            if not isinstance(value, bool):
+                raise ApiError("backup must be true or false")
+            out[key] = value
+        elif key == "recent":
+            if isinstance(value, bool) or not isinstance(value, int) or not RECENT_RANGE[0] <= value <= RECENT_RANGE[1]:
+                raise ApiError(f"recent must be a whole number from {RECENT_RANGE[0]} to {RECENT_RANGE[1]}")
+            out[key] = value
+        else:
+            raise ApiError(f"unknown setting: {key}")
+    return out
+
+
+def check_font(face, size) -> tuple[str | None, int | None]:
+    """The default font of a new document: (face, size in HWPUNIT) or (None, None)."""
+    if face in (None, ""):
+        face = None
+    elif not isinstance(face, str) or len(face) > FACE_MAX or face != face.strip() or any(
+            ord(c) < 32 or ord(c) == 127 or c in '<>&"\'' for c in face):
+        raise ApiError("bad font name")
+    if size is None:
+        return face, None
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or not SIZE_RANGE[0] <= size <= SIZE_RANGE[1]:
+        raise ApiError(f"font size must be from {SIZE_RANGE[0]:g} to {SIZE_RANGE[1]:g} pt")
+    return face, int(round(size * 100))
+
+
 class Session:
     def __init__(self) -> None:
         self.token = secrets.token_hex(16)
@@ -195,6 +237,7 @@ class Session:
         self.docs: dict[str, OpenDocument] = {}
         self._lock = threading.Lock()
         self._counter = 0
+        self.prefs = dict(DEFAULT_PREFS)  # 환경 설정 the server must know (the browser keeps the rest); never stored in a document
 
     def _add(self, adapter, path: Path | None, name: str, save_format: str, base: bytes | None = None) -> OpenDocument:
         with self._lock:
@@ -249,6 +292,17 @@ class Session:
                       + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
         return doc
 
+    def _backup(self, target: Path) -> None:
+        """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""
+        if not self.prefs["backup"] or not target.is_file():
+            return
+        try:
+            copy_to = target.with_name(target.name + ".bak")
+            shutil.copyfile(target, copy_to)  # (not copy2: a folder with that name must be an error, not a target)
+            shutil.copystat(target, copy_to)
+        except OSError as exc:
+            raise ApiError(f"cannot write the backup copy of {target.name}: {exc.strerror or exc}") from None
+
     def _remember(self, target: Path) -> None:
         try:
             self.store.remember(target)
@@ -258,11 +312,23 @@ class Session:
     def autosave_key(self, doc: OpenDocument) -> str:
         return self.store.key(doc.path, self.sid, doc.id)
 
-    def new(self, body: dict | None = None) -> OpenDocument:
-        """A new unsaved document: blank, or from a 문서마당 template (``template``: built-in id; ``user``: the user's)."""
+    def new(self, body: dict | None = None, face: str | None = None, size: int | None = None) -> OpenDocument:
+        """A new unsaved document: blank, or from a 문서마당 template (``template``: built-in id; ``user``: the user's).
+        For a blank one ``face``/``size`` (HWPUNIT) replace the font of the body text styles (바탕글, 본문, 개요)."""
         body = body or {}
         if body.get("template") is None and body.get("user") is None:
-            data = HwpxDocument().to_bytes()
+            blank = HwpxDocument()
+            if face is not None or size is not None:
+                header = blank.header
+                ref = header.char_prs[0].font_ref
+                if face is not None:
+                    for lang, fonts in header.fontfaces.items():
+                        fonts.append(Font(face, type_info=fonts[0].type_info))
+                    ref = per_lang(len(header.fontfaces["HANGUL"]) - 1)
+                changed = dataclasses.replace(header.char_prs[0], font_ref=ref, **({"height": size} if size is not None else {}))
+                header.char_prs[0] = changed
+                header._char_pr_ids = {cp: i for i, cp in enumerate(header.char_prs)}
+            data = blank.to_bytes()
             adapter = HwpxAdapter(HwpxFile.open(data))
             return self._add(adapter, None, "새 문서", "hwpx", data)
         data, fmt, name = self.template_bytes(body)
@@ -372,6 +438,7 @@ class Session:
                 errors = [str(i) for i in issues if i.severity == "error"]
                 if errors:
                     raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                self._backup(target)
                 _write_atomically(target, data)
             except BaseException:
                 self._roll_back(doc, state)
@@ -1149,7 +1216,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(f"cannot open {doc.name}: {exc}") from None
             self._json(payload)
         elif method == "POST" and parts == ["new"]:
-            self._json(session.payload(session.new(self._body())))
+            body = self._body()
+            face, size = check_font(body.get("face"), body.get("size"))
+            self._json(session.payload(session.new(body, face, size)))
         elif method == "GET" and parts == ["templates"]:
             self._json({"categories": TPL.CATEGORIES, "builtin": TPL.listing(), "user": TPL.user_list()})
         elif method == "POST" and parts == ["templates", "model"]:
@@ -1165,6 +1234,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"deleted": TPL.user_delete(self._body().get("user"))})
             except EditError as exc:
                 raise ApiError(str(exc)) from None
+        elif method == "GET" and parts == ["prefs"]:
+            self._json(session.prefs)
+        elif method == "POST" and parts == ["prefs"]:
+            session.prefs.update(check_prefs(self._body()))
+            self._json(session.prefs)
         elif method == "POST" and parts == ["fs"]:
             body = self._body()
             exts = body.get("exts")
@@ -1174,7 +1248,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None,
                                 tuple(e.lower() for e in exts) if exts else (".hwp", ".hwpx"), body.get("dirsOnly") is True))
         elif method == "GET" and parts == ["recent"]:
-            self._json(session.store.recent())
+            self._json(session.store.recent(session.prefs["recent"]))
         elif method == "POST" and parts == ["recent", "clear"]:
             session.store.forget_recent()
             self._json({"ok": True})

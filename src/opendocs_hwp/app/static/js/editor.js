@@ -66,6 +66,8 @@ export class Editor {
     this.onDialog = onDialog || (() => {});
     this.cellSel = null; // a block of table cells: {ctrl, a: {row, col}, f: {row, col}}
     this.zoom = 1;
+    this.viewOpts = { paraMarks: false, transparent: true, grid: false, snap: true, gridSize: 1417 }; // 보기 options, drawn on screen only
+    this.viewKey = 'v';
     this.pagesEl = document.createElement('div');
     this.pagesEl.className = 'pages';
     scroller.appendChild(this.pagesEl);
@@ -140,7 +142,7 @@ export class Editor {
     const canMerge = merge && this.lastEdit && this.lastEdit.kind === merge && now - this.lastEdit.time < 1500 &&
       this.lastEdit.doc === this.doc;
     if (!canMerge) this.undoStack.push({ doc: this.doc, sel: this.sel });
-    if (this.undoStack.length > 500) this.undoStack.shift();
+    while (this.undoStack.length > this.undoLimit) this.undoStack.shift(); // (환경 설정 > 되돌리기 단계, js/prefs.js)
     this.redoStack = [];
     this.doc = doc;
     this.sel = sel;
@@ -248,7 +250,7 @@ export class Editor {
   }
 
   signature(page) {
-    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), oid(this.doc.sections[page.si]?.pageBorder), oid(this.doc.sections[page.si]?.noteShapes), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey];
+    const parts = [page.width, page.height, page.number, oid(page.header), oid(page.footer), oid(page.pageNum), oid(this.doc.sections[page.si]?.pageBorder), oid(this.doc.sections[page.si]?.noteShapes), page.hide ? JSON.stringify(page.hide) : '', this.env.labelsKey, this.viewKey];
     for (const e of page.items) parts.push(`${e.k}${oid(e.L || e.T || e.O || e.R)}:${e.li ?? ''}:${e.r0 ?? ''}-${e.r1 ?? ''}:${e.repeat ?? ''}@${Math.round(e.x)},${Math.round(e.y)}`);
     for (const n of page.notes) parts.push(`n${oid(n.R)}`);
     return parts.join('|');
@@ -258,7 +260,7 @@ export class Editor {
     if (!this.layout) return;
     const pages = this.layout.pages;
     const s = this.scale();
-    const labels = this.env.labelsKey;
+    const labels = this.env.labelsKey + this.viewKey;
     for (const i of this.visible) {
       const page = pages[i];
       const el = this.pageEls[i];
@@ -273,7 +275,7 @@ export class Editor {
         continue;
       }
       el.__drawn = { page, labels, scale: s, sig, pk };
-      el.firstElementChild.innerHTML = renderPage(page, this.env, { binUrl: this.binUrl }) + renderGuides(page);
+      el.firstElementChild.innerHTML = renderPage(page, this.env, { binUrl: this.binUrl, view: this.viewOpts }) + renderGuides(page);
       this.drawn.add(i);
     }
     this.evictPages();
@@ -334,7 +336,7 @@ export class Editor {
       byPage.set(r.pageIndex, byPage.get(r.pageIndex) + `<rect${r.cell ? ' class="cell"' : ''} x="${r.x}" y="${r.y}" width="${Math.max(r.w, 30)}" height="${r.h}"/>`);
     }
     this.pageEls.forEach((el, i) => {
-      const html = (this.overlayExtra ? this.overlayExtra(i) : '') + this.markOverlay(i) + (byPage.get(i) || '') + this.pictureHandles(i);
+      const html = this.gridOverlay(i) + (this.overlayExtra ? this.overlayExtra(i) : '') + this.markOverlay(i) + (byPage.get(i) || '') + this.pictureHandles(i);
       const overlay = el.lastElementChild;
       if (overlay.dataset.html !== html) {
         overlay.innerHTML = html;

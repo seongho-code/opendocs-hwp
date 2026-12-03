@@ -6,6 +6,8 @@ import { openCharDialog, openParaDialog } from './dialogs.js';
 import { Finder } from './find.js';
 import { setupFurnitureUi } from './furniture.js';
 import { setupMasterUi } from './masterpage.js';
+import { installPrefs, getPrefs, onPrefs, applyPrefs, pushToServer } from './prefs.js';
+import { installShortcuts } from './shortcuts.js';
 import { openPrintDialog, preparePrint, cleanupPrint, planPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
@@ -30,6 +32,7 @@ import { openDistributionDialog } from './distribution.js';
 import { openInsertFileDialog } from './insertfile.js';
 
 installView(Editor);
+installPrefs(Editor);
 installAutosave(Editor);
 installPageSetup(Editor);
 installColumns(Editor);
@@ -101,7 +104,9 @@ registry.init({
   call, info: () => state.info, newFromTemplate: req => newFromTemplate(req),
   newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
 });
+registry.app.faces = () => [...new Set([...getPrefs().fonts.first, ...(editor.doc?.charShapes || []).flatMap(cs => cs.faces || []).filter(Boolean), ...COMMON_FACES])];
 defineBuiltins(registry, registry.app);
+installShortcuts(registry); // 사용자 단축키 (js/shortcuts.js)
 const ribbonUi = buildRibbon({ registry, ribbon: $('#ribbon'), formatRow: $('#formatbar') });
 const menubarUi = buildMenubar({ registry, bar: $('#menubar') });
 setupMasterUi({ editor, registry });
@@ -176,7 +181,7 @@ function fillStyleOptions() {
 function setupFormatBar() {
   const doc = editor.doc;
   fillStyleOptions();
-  const faces = new Set();
+  const faces = new Set(getPrefs().fonts.first); // 환경 설정 > 글꼴: the faces listed first
   for (const cs of doc.charShapes) for (const f of cs.faces || []) if (f) faces.add(f);
   for (const f of COMMON_FACES) faces.add(f);
   const list = $('#fmt-faces');
@@ -466,9 +471,15 @@ function confirmDiscard() {
   return true;
 }
 
+// The default font of a new document (환경 설정 > 편집); only what differs from the template is sent.
+function newBody() {
+  const { face, size } = getPrefs().edit;
+  return { ...(face ? { face } : {}), ...(size !== 10 ? { size } : {}) };
+}
+
 async function newDoc() {
   if (!confirmDiscard()) return;
-  try { show(await call('POST', '/api/new', {})); } catch (err) { toast(err.message, 'error'); }
+  try { show(await call('POST', '/api/new', newBody())); } catch (err) { toast(err.message, 'error'); }
 }
 
 // 파일 > 새 문서 > 문서마당…: a new unsaved document made by the server from a template (js/templates.js)
@@ -591,7 +602,7 @@ function openDialog(mode) {
   if (mode === 'save') {
     const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
     $('#fd-name').value = base;
-    fmt.value = state.info?.saveFormat || 'hwpx';
+    fmt.value = state.info?.path ? state.info.saveFormat || 'hwpx' : getPrefs().file.format; // a new document: 환경 설정's format
   }
   const start = state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : dialogPath;
   browse(start);
@@ -770,6 +781,20 @@ const viewUi = setupViewUi({ editor, $, toast });
 const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
 window.autosaveUi = autosaveUi;
 
+// 환경 설정 (js/prefs.js): applied now and again whenever a setting changes
+const prefsHooks = {
+  editor, registry, viewUi, autosaveUi,
+  pushServer: next => pushToServer(call, next),
+  fonts: () => {
+    if (!state.info || !editor.layout) return;
+    setupFormatBar();
+    editor.layout = null; // the glyph widths may differ: lay out from scratch
+    editor.update({ scroll: false });
+  },
+};
+applyPrefs(getPrefs(), null, prefsHooks);
+onPrefs((next, prev) => applyPrefs(next, prev, prefsHooks));
+
 // ------------------------------------------------------------------ start --
 
 async function start() {
@@ -780,11 +805,14 @@ async function start() {
   await document.fonts?.ready;
   const m = /doc=([\w-]+)/.exec(location.hash);
   try {
-    show(m ? await call('GET', `/api/doc/${m[1]}`) : await call('POST', '/api/new', {}));
+    show(m ? await call('GET', `/api/doc/${m[1]}`) : await call('POST', '/api/new', newBody()));
   } catch (err) {
     toast(err.message, 'error');
-    try { show(await call('POST', '/api/new', {})); } catch (e2) { /* nothing more to do */ }
+    try { show(await call('POST', '/api/new', newBody())); } catch (e2) { /* nothing more to do */ }
   }
+  const view = getPrefs().view;
+  if (view.zoom !== '100') viewUi.setMode(view.zoom);
+  if (view.ruler && !registry.app.rulerOn) registry.run('view.ruler');
   document.body.classList.add('ready');
 }
 
