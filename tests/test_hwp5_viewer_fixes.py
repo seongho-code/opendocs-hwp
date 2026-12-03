@@ -89,7 +89,7 @@ def test_picture_info_is_contrast_then_brightness(server, tmp_path):
     assert (q["bright"], q["contrast"]) == (-30, 40)
 
 
-# -- 5. caption flag: bit 29 of the object's common attribute --------------------------------------------------
+# -- 5. caption flag: bit 29 of the common attribute [관찰: 한글 뷰어, 그림·도형·표 × 4 방향] ------
 
 
 def gso_attrs(path):
