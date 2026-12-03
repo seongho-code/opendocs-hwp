@@ -147,3 +147,28 @@ def test_bad_import_files_are_400(server, tmp_path):
     doc = opened(server, tmp_path / "evil.html")
     assert "alert" not in str(doc["model"]) and body_text(doc["model"])[0] != ""
     assert HwpxDocument  # keeps the import used
+
+
+# -- one list and one endpoint for every foreign format (DOCX/ODT come from the office converters) -------------------
+
+
+def test_the_one_list_has_docx_and_odt_and_the_one_endpoint_writes_them(server, tmp_path):
+    value = request(server, "GET", "/api/formats")[1]
+    by_id = {f["id"]: f for f in value["save"]}
+    assert {"docx", "odt"} <= set(by_id) and not by_id["docx"]["native"] and not by_id["docx"].get("options")
+    assert {".docx", ".odt"} <= set(value["open"]["exts"])
+    doc, path = native(server, tmp_path)
+    before = path.read_bytes()
+    for fmt, name, head in (("docx", "w.docx", b"PK"), ("odt", "o.odt", b"PK")):
+        status, res, _ = export(server, doc, tmp_path / name, fmt, {})
+        assert status == 200, res
+        assert res["format"] == fmt and (tmp_path / name).read_bytes()[:2] == head
+    # no format: the name decides; DOCX/ODT take no options
+    status, res, _ = export(server, doc, tmp_path / "n.odt", None)
+    assert status == 200 and res["format"] == "odt"
+    assert export(server, doc, tmp_path / "x.docx", "docx", {"encoding": "utf-8"})[0] == 400
+    assert export(server, doc, tmp_path / "x.docx", "txt")[0] == 400  # the name has to fit the format
+    assert path.read_bytes() == before
+    # a written DOCX opens as a new document
+    status, opened_doc, _ = request(server, "POST", "/api/open", {"path": str(tmp_path / "w.docx")})
+    assert status == 200 and opened_doc["name"] == "w.hwpx" and opened_doc.get("path") in (None, "")
