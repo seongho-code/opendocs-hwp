@@ -693,6 +693,36 @@ PARA_HEADER의 스타일 바이트(HWP5, 오프셋 10)를 다시 매기고 `next
 - 한계: 옛 `Contents` 차트는 보기만 합니다(종류는 읽지 못해 세로 막대). 고친 차트에서 옛 `Contents`는 버립니다. HWPX에서 쓴 차트 저장소는 CLSID/CompObj가 없어 한글이 받아 줄지 뷰어로 확인해야 합니다 [추정]. 임의 파일을 OLE로 넣는 기능, OLE 자르기·캡션 없음. 회전은 `hp:rotationInfo`가 있을 때만. WMF/EMF는 흔한 레코드만 그립니다(클리핑·영역·팔레트·복잡한 래스터 연산은 건너뜀). 레코드 수·크기 상한 있음.
 - 시험: `tests/test_editor_ole.py`(서버: 라이브러리, 두 형식의 새 차트 6종, 데이터·종류 수정, 이동·크기, 바이트 동일 저장, 거부 값, 두 방향 변환), `tests/test_editor_ole_e2e.py`(보이기, 선택·이동·크기, 대화상자, 넣기, 되돌리기).
 
+## 차트 2차: 모든 종류, 차트 모양 대화상자, 제자리 고치기
+
+만든 곳: `chart.py`(모델·읽기·`normalize`), `chart_build.py`(새 차트 XML), `chart_patch.py`(제자리 고치기), 편집기 `app/ole.py`(`check_chart`), `static/js/chartsvg.js`(그리기, DOM 없음), `chart.js`(데이터 대화상자), `chartfmt.js`(차트 모양 대화상자). 명령은 `registry.define`(`chart.data`, `chart.format`, `chart.swap`)과 `cmd-layout.js`(서식>개체 메뉴, 개체 리본의 "차트" 묶음, 오른쪽 단추 메뉴 "차트 모양…").
+
+모델 필드 (`item.chart`, `chart.normalize`가 모든 키를 채웁니다):
+- 차트: `type`(col/bar/line/area/pie/doughnut/scatter/radar/bubble/stock), `style`(scatter: marker/line/lineMarker/smooth/smoothMarker, radar: standard/marker/filled), `grouping`(clustered/stacked/percent), `is3d`·`readonlyType`, `title`·`titleSize`, `legend`(""/r/l/t/b/tr)·`legendOverlay`·`legendSize`, `labels`·`labelOpts`({value,percent,category,series,pos}), `xTitle`/`yTitle`/`y2Title`, `gapWidth`·`overlap`·`firstSliceAng`·`holeSize`·`bubbleScale`, `chartArea`·`plotArea`({fill,line,lineWidth,dash}), `categories`, `series`, `axes`.
+- 계열: `name`, `values`, `sizes`(거품), `color`, `line`, `lineWidth`, `dash`, `marker`, `markerSize`, `smooth`, `explosion`, `pointColors`, `kind`(콤보에서 계열마다 col/line/area), `axis`("secondary"면 보조 값 축).
+- 축 (`axes.cat`/`val`/`val2`): `min`, `max`, `major`, `minor`, `numFmt`, `reverse`, `log`, `gridMajor`, `gridMinor`, `line`, `hidden`, `majorTick`, `minorTick`, `labelPos`, `size`.
+- 분산·거품은 항목을 숫자 x 값으로 씁니다. 주식형은 계열 3개(고가·저가·종가) 또는 4개(시가 추가, 상승/하락 막대).
+- 색 묶음 5가지(기본, 바다, 숲, 노을, 흑백: 직접 정한 색)는 "색" 탭에서 계열(원은 조각)에 색을 칠합니다.
+
+파일 배치 (두 형식 모두 같은 DrawingML `c:chartSpace`) [스펙: ECMA-376 Part 1 21.2]:
+- HWPX `Chart/chartN.xml`(manifest 밖, `hp:chart@chartIDRef`), HWP는 BinData의 OLE 저장소 안 `OOXMLChartContents` 스트림. 변환은 이 XML을 그대로 옮기므로 모든 설정이 따라갑니다.
+- 종류: `c:barChart`(barDir col/bar, grouping clustered/stacked/percentStacked), `lineChart`, `areaChart`, `pieChart`, `doughnutChart`, `scatterChart`(scatterStyle), `radarChart`(radarStyle), `bubbleChart`, `stockChart`, 콤보는 한 `plotArea`에 그룹 둘 이상. 보조 축은 둘째 그룹의 `axId` 쌍, 숨긴 `catAx`와 `crosses max`인 `valAx`.
+- 모양: 차트 영역 `chartSpace/c:spPr`, 그림 영역 `plotArea/c:spPr`, 제목 크기 `title/c:tx/c:rich`의 `defRPr@sz`, 범례 `legendPos`·`overlay`, 축 `scaling`(min·max·logBase·orientation)·`majorUnit`·`minorUnit`·`numFmt`·`majorGridlines`·`minorGridlines`·`majorTickMark`·`tickLblPos`·`delete`, 계열 `spPr`(채움·`a:ln` w·`prstDash`)·`marker`·`smooth`·`explosion`·`dPt`·`dLbls`, 막대 `gapWidth`·`overlap`.
+- 3D(`bar3DChart` 따위)는 읽어서 평면으로 그리고 `is3d`·`readonlyType`을 켭니다. 서식은 고칠 수 있고 종류는 못 바꿉니다.
+
+저장: 모델과 읽은 모델을 비교해 종류·`style`·묶음·계열의 `kind`/`axis`가 바뀌면 `build_chart_xml`로 다시 만들고(이때 한글만의 알 수 없는 요소는 잃습니다), 그 밖의 모든 바뀜(데이터·이름·모양)은 `chart_patch.apply_chart`가 **바뀐 요소만** 고칩니다. 안 바뀐 XML은 바이트까지 같고, 한글이 쓰는 비표준 자식 순서(`crossAx`가 `delete`보다 앞)와 알 수 없는 요소(`extLst`, `userShapes`, 다른 이름공간)는 그대로 둡니다. 새 요소는 스키마 순서에서 "있는 앞 요소 바로 뒤"에 넣습니다 [관찰: 한글은 두 순서 모두 읽음]. 편집기가 모르는 값(None)은 "설정 안 함"이어서, 파일에서 다시 읽은 기본값(원 표식 5, 직선, "General")과는 같은 것으로 보고 다시 쓰지 않습니다. 값 검사는 `check_chart`(색 `#rrggbb`, 숫자 범위, 최솟값<최댓값, 로그는 양수, 종류별 레이블 위치: 누적 막대에 `outEnd` 없음, 영역·도넛·방사형·주식형에 레이블 위치 없음)이며 틀리면 400이고 문서는 그대로입니다.
+
+데이터: 계열 이름과 항목 이름은 표에서 고칩니다. "행/열 바꾸기"(`chart.swap`)는 계열과 항목을 맞바꿉니다. 한글 표나 스프레드시트에서 복사한 탭 구분 블록을 표 칸에 붙여 넣으면(왼쪽 위가 빈 칸이면 첫 줄은 계열 이름, 첫 열은 항목) 필요한 만큼 늘어납니다.
+
+한계:
+- 한글에서 저장한 OOXML 차트는 `samples/`에 없습니다. 그래서 한글이 쓴 모양은 hwpx-docs의 차트 3개(`OPENDOCS_CHART_FIXTURES`로 지정, 저장소에는 없음)와 같은 모양의 합성 XML(`HANCOM`)로만 확인했습니다. 읽기·바이트 동일 저장·한 설정만 고치기는 통과합니다.
+- 분산·방사형·거품·주식형·콤보·보조 축·`percentStacked`가 **한글 뷰어에서 열리고 같게 그려지는지는 확인하지 못했습니다** [추정]. 규격대로 만들었지만 한글 쪽 해석은 열어 봐야 압니다.
+- 종류를 바꾸면(다시 만들기) 한글이 넣은 알 수 없는 요소는 사라집니다. 글꼴·글자 색·그림자·효과·그라데이션·무늬·추세선·오차 막대·표 데이터(`dTable`)는 만들거나 고치지 않습니다(읽을 때는 그대로 둡니다).
+- 숫자 서식은 자주 쓰는 부분(`0`, `#,##0`, `0.0%`, `"..."` 글자, 구역 `;`, `E+00`, `General`)만 그립니다. 그리기는 3D 효과 없이 평면입니다. 로그 눈금은 0 이하 값을 그리지 않습니다.
+- 대화상자의 "기본"(None) 표식 선택은 이미 정해진 표식을 지우지 않습니다. 지우려면 "없음"을 고릅니다.
+
+시험: `tests/test_editor_chart2.py`(서버: 모든 종류와 모든 설정을 두 형식으로 저장·읽기·변환, 한글식 XML에서 하나만 고치기, 알 수 없는 요소 보존, 3D, 거부 값 400), `tests/test_editor_chart2_draw.py`+`tests/chart_check.mjs`(node로 종류마다·설정마다 SVG 구조 확인, 숫자 서식·눈금), `tests/test_editor_chart2_e2e.py`(Chrome: 새 종류 넣기, 붙여 넣기, 행/열 바꾸기, 차트 모양 모든 탭, 되돌리기·다시 하기, 두 형식 저장 후 읽기, 색 묶음, 취소, 틀린 범위).
+
 ## 드로잉 3차: 호·다각형·곡선, 묶기, 연결선, 그림자, 글맵시
 
 모델 필드 (`shape`): `arcType`(NORMAL/PIE/CHORD)·`arc`([cx,cy,ax1,ay1,ax2,ay2]), 곡선 `points`·`segs`(구간마다 1=곡선, 0=직선), 다각형 `points`·`closed`,

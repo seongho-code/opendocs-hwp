@@ -133,6 +133,7 @@ export function menuItems(editor, { toast = () => {} } = {}) {
   if (typeof editor.openChartDialog === 'function') {
     sep();
     add('chart', editor.selectedChart?.() ? '차트 데이터 편집…' : '차트 넣기…', () => editor.openChartDialog());
+    if (editor.selectedChart?.()) add('chart-format', '차트 모양…', () => editor.openChartFormat());
   }
 
   if (typeof editor.playVideo === 'function') {
