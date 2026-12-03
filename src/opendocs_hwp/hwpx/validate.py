@@ -374,8 +374,9 @@ def validate_hwpx(source: Source) -> list[Issue]:
         if hpf is not None:
             items = {item.get("id"): item.get("href") for item in hpf.iter(OPF + "item")}
             manifest_ids = {i for i in items if i}
+            linked = {item.get("id") for item in hpf.iter(OPF + "item") if item.get("isEmbeded") == "0"}  # (a file kept outside the package)
             for item_id, href in items.items():
-                if href not in names:
+                if href not in names and item_id not in linked:
                     report.error("Contents/content.hpf", f"manifest item {item_id} -> {href} is not in the package")
             media = {item.get("id"): item.get("media-type", "") for item in hpf.iter(OPF + "item")}
             for ref in hpf.iter(OPF + "itemref"):

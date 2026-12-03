@@ -82,8 +82,9 @@ _OTHER = {"surfaceChart", "surface3DChart"}
 _AXES = ("catAx", "valAx", "dateAx", "serAx")
 
 
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
+def _local(tag) -> str:
+    # (a comment or processing instruction inside a chart part has a function as its tag)
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
 
 def _val(el: ET.Element | None, default: str = "") -> str:

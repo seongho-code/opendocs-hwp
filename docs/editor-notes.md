@@ -2122,3 +2122,40 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - `tests/test_editor_textbox_link.py`: 연결 속성을 읽고 글 수정·크기 변경·변환에서 지키는 것, HWP 글상자 헤더 꼬리 보존, 클라이언트가 연결을 만들 수 없음.
 - 무작위 시험: `tests/fuzz_new.py`에 `op_new_video`(로컬 5형식·웹·포스터 유무·inline), `op_edit_video`를 넣고 `inventory`가 동영상 수를 셉니다(변환 뒤 같아야 함). `fuzz_mutate_new.py`는 동영상 항목과 `video` 안을 망가뜨립니다.
 - 시험용 영상: `tests/video_lib.py`의 `tiny_mp4()`가 H.264 baseline I_PCM 매크로블록만으로 64×48, 15프레임, 약 70 KB의 재생 가능한 mp4를 스크립트로 씁니다(ffprobe로 확인, 내려받은 것 없음). `fake(형식)`은 머리 바이트만 있는 다른 형식입니다.
+
+
+## 새 기능의 무작위 시험 (퍼저 3차)
+
+10~12차에 들어온 기능(표 결과·개인정보 보호·문서 이력·문서마당·글자 워터마크·환경 설정·라벨·검사·내보내기·가져오기·수식 조판·동영상·차트 제자리 고침·글상자 연결)을 무작위로 흔든 기록입니다. 시험은 `tests/fuzz_wave3.py`(편집 연산)와 `tests/test_fuzz_wave3.py`(서버·가져오기·차트)이고, 고친 버그마다 `tests/test_fuzz_regressions.py`에 최소 시험 하나씩 있습니다.
+
+### 무엇을 시험하나
+
+- 모델 편집(합성 문서와 표본 문서 모두): 표 결과 흉내(많은 `borderFills`, 새 글자 모양, 병합이 있는 표에서 병합 아닌 칸끼리 문단 바꾸기), 글자 워터마크(`app/textwm.apply`), 수식 중괄호 뒤섞기(제어 문자는 서버가 400으로 거르므로 뺌), 글상자 연결 속성. 저장하면 다시 열려 검증을 통과하고, 바꾸지 않은 저장은 바이트가 같고, HWP↔HWPX 변환이 계속 되어야 합니다.
+- 서버: 개인정보 보호(`privacy` 저장 플래그, `%cpr` 필드가 바이트 그대로 남는지), 이력(추가·목록·보기·열기·비교·삭제·비우기 무작위 순서, 잘못된 id, 아주 긴 설명, 읽는 중 삭제), 문서마당(내장 id, 사용자 저장·목록·삭제, `..`가 든 이름, 16자리 16진수가 아닌 id), 새 문서 글꼴·크기와 환경 설정의 이상한 값, 라벨(0·음수·거대 크기, 행×열 폭발, 이상한 CSV), `/check`는 아무것도 쓰지 않음, `/export`(txt·html·md·docx·odt)의 이상한 옵션과 경로(`..`, 폴더, 열려 있는 파일, 없는 폴더).
+- 가져오기: 적대적 HTML(깊은 중첩, 큰 속성, 잘못된 엔티티, `img src` 속임수), Markdown(강조 병리, 긴 줄), 무작위 zip·XML 폭탄·DOCTYPE·틀린 mimetype·잘린 부분이 든 DOCX/ODT, 모든 인코딩의 무작위 바이트 TXT. 결과는 400이거나 저장·검증되는 문서여야 합니다.
+- 동영상 올리기(무작위 바이트)와 `Range` 머리글(잘못된 값), 차트 제자리 고침(무작위 설정과 모르는 XML을 가진 차트).
+- 불변식: 응답은 200 또는 400이고 500은 없음. 400 뒤에는 아무것도 쓰이지 않고 세션이 그대로임.
+
+### 찾아 고친 버그
+
+1. 수식 스크립트의 CR이 사라짐. XML 파서는 줄 끝의 CR을 LF로 바꿉니다 [스펙: XML 1.0 줄 끝 정규화]. HWPX 저장과 HWP→HWPX 변환(`xmlwriter.escape_text`, `xmltree._escape_text`)이 CR을 그대로 썼습니다. 이제 `&#13;`로 씁니다.
+2. 너무 긴 파일 이름으로 저장·내보내기하면 500. 파일 시스템의 `OSError`를 서버 디스패치에서 400으로 바꿉니다.
+3. 차트 조각에 주석이나 처리 명령이 있으면 제자리 고침이 `AttributeError`로 멈춤(`chart._local`이 문자열이 아닌 태그를 받음). 이제 빈 이름으로 봅니다.
+4. 범례가 없는 차트에 `legendOverlay`·`legendSize`가 남아 다시 읽으면 달라짐. `check_chart`가 범례가 없으면 둘을 지웁니다.
+5. Markdown 강조 처리가 제곱 시간(`*`×20000 + 글 + `*`×20000에 33초). CommonMark 구분자 스택에 바닥 표지와 한 쌍당 반복 한도를 두어 0.6초가 됐습니다 [관찰].
+6. `merged_items`가 글자 이어붙이기를 둘씩 해서 제곱 시간. 한 글자 런 10만 개에 1.3초라, 큰 런이 든 적대적 DOCX를 HWP로 저장해 다시 읽는 일이 사실상 멈췄습니다. 이제 선형입니다.
+
+7. HWPX 검사기가 `isEmbeded="0"`인 매니페스트 항목(묶음 밖 파일을 가리키는 연결 동영상, `SimpleVideo.hwpx`)을 "패키지에 없음" 오류로 셌습니다. 연결 파일은 건너뜁니다 [관찰: 표본 한 개].
+
+알려진 한계(고치지 않음): 문단이 수만 개인 문서는 열 때 제곱 시간입니다(`_para_pr_for`, 문단 2만 개에 약 19초) [관찰].
+
+### 흔들리던 e2e 시험의 원인
+
+- `test_editor_merge_e2e::test_choose_data_with_the_file_dialog_and_preview`: `browse()`의 경쟁. 처음 목록의 답이 사용자가 입력한 폴더의 답보다 늦게 와서 목록과 경로를 덮고 `.selected`를 지웠고 확인이 아무 일도 안 했습니다. 요청 번호(`browseSeq`)로 늦은 답을 버리고 `data-busy`를 달아 시험이 그것을 기다리게 했습니다. 옛 느린 목록이 새 목록을 덮지 않는 시험을 더했습니다 [관찰: 느린 응답을 일부러 넣으면 재현].
+- `test_editor_marks_e2e::test_ctrl_s_behind_an_open_dialog...`: Esc가 `<dialog>`를 닫지만 `close` 이벤트는 Chrome이 나중에(애니메이션 프레임과 함께) 쏘므로, 그 사이 `open=false`인데 요소는 DOM에 남아 있었습니다. `retireWithClose`가 `cancel`에서도 정리하게 했습니다. 남은 실패는 CDP "30초 동안 답 없음"(부하 평균 80~200)이며 CPU 기근으로 보지만 [추정], 증명하지 못했습니다. `Chrome.call`은 이제 멈춤을 `CDPError`로 알리고 `watch_hangs()`를 켠 시험은 스택을 덧붙입니다.
+- `test_editor_equations_e2e::test_insert_with_ctrl_n_m_edit_undo_and_save`: 쪽은 늦게 그려지는데 시험이 그려진 SVG 글자를 곧바로 단언했습니다. `chrome.wait`로 바꿨습니다.
+- `test_editor_docfields_e2e::test_index_marks_and_generated_index[hwpx]`: 약 50회 반복에서 한 번도 실패하지 않아 원인을 못 찾았습니다. marks와 같은 닫는 대화상자 `close` 이벤트 문제일 것으로 보지만 [추정], 확인하지 못했습니다.
+
+### 실행 스위치
+
+`OPENDOCS_FUZZ_ITERATIONS`(시드 수), `OPENDOCS_FUZZ_SEED`, `OPENDOCS_FUZZ_ROUNDS`, 그리고 큰 크기(수십만 글자·수십만 런)를 켜는 `OPENDOCS_FUZZ_LONG=1`. 기본 실행은 크기를 줄여 추가 시간을 3분 안팎으로 둡니다.

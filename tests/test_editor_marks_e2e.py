@@ -617,6 +617,7 @@ def test_enter_inside_a_click_here_field_keeps_one_field(server, chrome, tmp_pat
 def test_ctrl_s_behind_an_open_dialog_says_why_and_saves_after_it_is_closed(server, chrome, tmp_path):
     path = sample(tmp_path / "ds.hwpx")
     page = Page(chrome, server, path)
+    chrome.watch_hangs()  # (a stuck page would be reported with the place of its script)
     caret(chrome, 1, 2)
     chrome.type("가")
     assert chrome.js("editor.dirty")
@@ -630,3 +631,18 @@ def test_ctrl_s_behind_an_open_dialog_says_why_and_saves_after_it_is_closed(serv
     chrome.js("document.querySelectorAll('.toast').forEach(t => t.remove()); 1")
     page.save()
     assert read(path, False)["sections"][0]["paragraphs"][1]["items"][0]["t"].count("가") == 1
+
+
+def test_esc_closes_a_dialog_without_waiting_for_the_late_close_event(server, chrome, tmp_path):
+    """Chrome sends a dialog's 'close' event with the animation frame events, late on a busy page: a dialog closed by Esc
+    must be gone, and the focus back in the editor, without it (the cause of a rare "link-dialog did not close")."""
+    path = sample(tmp_path / "esc.hwpx")
+    page = Page(chrome, server, path)
+    caret(chrome, 1, 2)
+    chrome.js("window.addEventListener('close', e => e.stopPropagation(), true); 1")  # no dialog hears its 'close' event
+    chord(chrome, "k", "h")
+    assert dialog_open(chrome, "link-dialog")
+    chrome.key("Escape")
+    closed(chrome, "link-dialog")
+    assert chrome.js("document.activeElement === editor.input")
+    assert page.errors() == []

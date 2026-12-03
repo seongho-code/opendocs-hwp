@@ -33,10 +33,11 @@ def texts(chrome) -> list[str]:
 def pick_in_file_dialog(chrome, folder, name: str | None) -> None:
     """Drive the file dialog the way a person does: type the folder, choose the file (or, in folder mode, press OK)."""
     chrome.wait("document.getElementById('file-dialog').open")
+    # the dialog asks for a listing when it opens; its answer would replace the path typed meanwhile: wait for it first
+    chrome.wait("!document.getElementById('file-dialog').dataset.busy")
     fill(chrome, "fd-path", str(folder))
-    chrome.js("window.__old = document.getElementById('fd-list').firstElementChild; "
-              "document.getElementById('fd-path').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); 1")
-    chrome.wait("document.getElementById('fd-list').firstElementChild !== window.__old")  # the listing was read again
+    chrome.js("document.getElementById('fd-path').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); 1")
+    chrome.wait("!document.getElementById('file-dialog').dataset.busy")  # the listing of the typed folder was read
     if name is not None:
         chrome.wait(f"[...document.querySelectorAll('#fd-list li')].some(li => li.textContent.startsWith({json.dumps(name)}))")
         chrome.js(f"[...document.querySelectorAll('#fd-list li')].find(li => li.textContent.startsWith({json.dumps(name)})).click(); 1")
@@ -269,3 +270,31 @@ def test_revision_marks_are_shown_and_kept(chrome, server, tmp_path):
     text = chrome.js("document.querySelector('.page svg.overlay g.mk.revision text').textContent")
     assert text.startswith("교정 부호")
     assert page.errors() == []
+
+
+def test_an_old_slow_folder_listing_does_not_replace_the_newer_one(chrome, server, tmp_path):
+    """The dialog asks for a listing when it opens, and typing a folder asks for another: the answers can come in either
+    order, and only the newest request may be shown (this was the cause of a rare failure of the file dialog tests)."""
+    path = tmp_path / "t.hwpx"
+    make_template(path, hwp=False)
+    page = Page(chrome, server, path)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x.csv").write_text("a,b\n1,2\n")
+    chrome.js("""(() => { const real = window.fetch.bind(window); window.fetch = async (url, init) => {
+      const res = await real(url, init);
+      if (String(url).includes('/api/fs') && !window.__slowDone) { window.__slowDone = true; await new Promise(r => setTimeout(r, 700)); }
+      return res; }; })(); 1""")
+    chrome.js("registry.run('merge.make'); 1")
+    chrome.wait("!!document.getElementById('merge-dialog')")
+    press(chrome, "mg-pick")  # the first listing is held back for 0.7 s
+    chrome.wait("document.getElementById('file-dialog').open")
+    assert chrome.js("document.getElementById('file-dialog').dataset.busy") == "1"
+    fill(chrome, "fd-path", str(other))
+    chrome.js("document.getElementById('fd-path').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); 1")
+    chrome.wait("!document.getElementById('file-dialog').dataset.busy")
+    names = chrome.js("[...document.querySelectorAll('#fd-list li')].map(li => li.textContent)")
+    assert any(n.startswith("x.csv") for n in names), names
+    chrome.js("new Promise(r => setTimeout(r, 1200))")  # the slow answer of the first request has come by now
+    assert any(n.startswith("x.csv") for n in chrome.js("[...document.querySelectorAll('#fd-list li')].map(li => li.textContent)"))
+    assert chrome.js("document.getElementById('fd-path').value") == str(other.resolve())

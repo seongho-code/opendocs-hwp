@@ -570,9 +570,17 @@ let dialogPath = null;
 let dialogOpts = { exts: null, dirsOnly: false }; // 'pick' and 'folder' modes (a data file, a folder to write to)
 let pickResolve = null;
 
+// Listings can be asked for faster than the server answers (the dialog opens with one, a typed folder asks for another):
+// only the newest request is shown, however the answers are ordered (an old answer used to replace the new list and the
+// typed path). `data-busy` is on the dialog while the newest request is out.
+let browseSeq = 0;
+
 async function browse(path) {
+  const mine = ++browseSeq;
+  dialog.dataset.busy = '1';
   try {
     const res = await call('POST', '/api/fs', { path, exts: dialogOpts.exts || undefined, dirsOnly: dialogOpts.dirsOnly || undefined });
+    if (mine !== browseSeq) return;
     dialogPath = res.path;
     $('#fd-path').value = res.path;
     const list = $('#fd-list');
@@ -586,7 +594,9 @@ async function browse(path) {
       list.appendChild(li);
     }
   } catch (err) {
-    toast(err.message, 'error');
+    if (mine === browseSeq) toast(err.message, 'error');
+  } finally {
+    if (mine === browseSeq) delete dialog.dataset.busy;
   }
 }
 

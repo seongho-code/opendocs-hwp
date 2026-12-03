@@ -289,3 +289,130 @@ def test_dutmal_or_compose_fields_that_are_not_an_object_are_a_400(ext, bad):
             c.session.save(c.doc, model, None)
         assert c.path.read_bytes() == before
     c.save()  # the session still works
+
+
+# -- third fuzz round (test_fuzz_wave3.py) -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ext", ["hwpx", "hwp"])
+def test_equation_script_with_a_carriage_return_is_kept_in_both_formats_and_through_conversion(ext):
+    """A raw CR in XML text is read back as LF: the HWPX equation script lost it, and so did a HWP -> HWPX conversion."""
+    from fuzz_lib import POS, walk_items
+    from opendocs_hwp.hwp5.writer import hwpx_to_hwp
+
+    script = "a\rb\nc\r\r{d}"
+    _, data, _ = next(s for s in synthetic_sources() if s[0] == f"syn0.{ext}")
+    c = Client(data, ext, fresh_dir())
+    c.model["sections"][0]["paragraphs"][-1]["items"].append(
+        {"tmp": "q", "cs": 0, "kind": "equation", "inline": True, "width": 2400, "height": 3200, "zOrder": 0, "outMargin": [0, 0, 0, 0],
+         "pos": dict(POS), "eq": {"script": script, "size": 1000, "color": "#000000", "lineMode": "CHAR", "baseLine": 61}})
+    c.save()
+
+    def scripts(blob):
+        return [it["eq"]["script"] for it in walk_items(load(blob).export()) if it.get("kind") == "equation"]
+
+    out = c.path.read_bytes()
+    assert scripts(out)[-1] == script
+    other = hwpx_to_hwp(out) if ext == "hwpx" else hwp_to_hwpx(out)
+    assert scripts(other)[-1] == script
+    assert scripts(hwp_to_hwpx(other) if ext == "hwpx" else hwpx_to_hwp(other))[-1] == script
+
+
+def test_a_file_name_the_file_system_refuses_is_a_400_not_a_500(server):
+    folder = fresh_dir()
+    doc = HwpxDocument()
+    doc.add_paragraph("가")
+    path = folder / "a.hwpx"
+    path.write_bytes(doc.to_bytes())
+    status, answer = raw_request(server, "POST", "/api/open", json.dumps({"path": str(path)}).encode())
+    payload = json.loads(answer)
+    long_name = str(folder / ("x" * 300))
+    for kind, extra in (("save", {"path": long_name + ".hwpx"}), ("export", {"path": long_name + ".docx", "format": "docx"}),
+                        ("export", {"path": long_name + ".txt", "format": "txt"})):
+        before = sorted(p.name for p in folder.iterdir())
+        status, answer = raw_request(server, "POST", f"/api/doc/{payload['id']}/{kind}", json.dumps({"model": payload["model"], **extra}).encode())
+        assert status == 400, (kind, status, answer[:200])
+        assert sorted(p.name for p in folder.iterdir()) == before
+    status, answer = raw_request(server, "POST", f"/api/doc/{payload['id']}/save", json.dumps({"model": payload["model"]}).encode())
+    assert status == 200  # the session still saves
+
+
+def test_comments_and_processing_instructions_in_a_chart_part_do_not_stop_an_edit():
+    import copy
+    import xml.etree.ElementTree as ET
+
+    from opendocs_hwp import chart as CH
+    from opendocs_hwp.app import ole as OLEA
+    from test_editor_chart2 import HANCOM
+
+    xml = HANCOM.replace(b"</c:ser>", b"<!-- a comment --><?pi data?></c:ser>", 1).replace(b"</c:plotArea>", b"<!-- c --></c:plotArea>", 1)
+    old = CH.parse_chart(xml)
+    new = copy.deepcopy(old)
+    new["series"][0].update(color="#ff0000", line="#00ff00", lineWidth=1.5)  # (this went through ``ensure`` on every child)
+    new["chartArea"] = {"fill": "#ffeedd", "line": "#336699", "lineWidth": 2, "dash": "dash"}
+    out = CH.apply_chart(xml, old, OLEA.check_chart(new, old))
+    ET.fromstring(out)
+    assert CH.parse_chart(out)["series"][0]["color"] == "#ff0000"
+
+
+def test_a_chart_without_a_legend_has_no_legend_overlay_or_size():
+    from opendocs_hwp import chart as CH
+    from opendocs_hwp.app import ole as OLEA
+
+    chart = CH.default_chart("col")
+    chart.update(legend="", legendOverlay=True, legendSize=8)
+    checked = OLEA.check_chart(chart)
+    assert checked["legendOverlay"] is False and checked["legendSize"] is None
+    back = CH.parse_chart(CH.build_chart_xml(checked))
+    assert (back["legend"], back["legendOverlay"], back["legendSize"]) == ("", False, None)
+
+
+def test_pathological_markdown_emphasis_does_not_take_quadratic_time():
+    import time
+
+    from opendocs_hwp.importers import markdown as MD
+
+    t0 = time.time()
+    for text in ("*a *" * 20000 + "___", "*" * 20000 + "text" + "*" * 20000, "_a*" * 15000, "**a_" * 15000 + "b" * 100):
+        MD.import_(text.encode())
+    assert time.time() - t0 < 25, "emphasis parsing is quadratic again"  # (it took 35 s for the second text alone)
+    out = MD.import_(("*" * 200 + "x" + "*" * 200).encode())  # still a document
+    assert load(out).export()["sections"]
+
+
+def test_a_paragraph_of_many_runs_is_merged_in_linear_time():
+    """merged_items joined runs two at a time: 100k one-character runs took over a second, and a hostile file hung the export."""
+    import time
+
+    from opendocs_hwp.app.common import merged_items
+
+    def took(n):
+        runs = [{"t": "x", "cs": 0} for _ in range(n)]
+        t0 = time.perf_counter()
+        out = merged_items(runs)
+        assert out == [{"t": "x" * n, "cs": 0}]
+        return time.perf_counter() - t0
+
+    small = min(took(50000) for _ in range(3))
+    big = min(took(400000) for _ in range(2))
+    assert big < small * 8 * 4, (small, big)  # 8 times the runs: about 8 times the time (quadratic: about 64)
+    assert merged_items([{"t": "a", "cs": 0}, {"t": "", "cs": 1}, {"t": "b", "cs": 1}, {"k": 1}, {"t": "c", "cs": 1}]) == [{"t": "a", "cs": 0}, {"t": "b", "cs": 1}, {"k": 1}, {"t": "c", "cs": 1}]
+
+
+def test_a_manifest_item_for_a_linked_file_is_not_a_missing_part():
+    import io
+    import zipfile
+
+    from opendocs_hwp.hwpx.validate import validate_hwpx
+
+    doc = HwpxDocument()
+    doc.add_paragraph("x")
+    src = zipfile.ZipFile(io.BytesIO(doc.to_bytes()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for info in src.infolist():
+            blob = src.read(info.filename)
+            if info.filename == "Contents/content.hpf":
+                blob = blob.replace(b"</opf:manifest>", b"<opf:item id=\"v1\" href=\"C:\\\\x\\\\a.avi\" media-type=\"video/avi\" isEmbeded=\"0\"/></opf:manifest>", 1)
+            z.writestr(info, blob)
+    assert not [i for i in validate_hwpx(out.getvalue()) if i.severity == "error" and "not in the package" in i.message]

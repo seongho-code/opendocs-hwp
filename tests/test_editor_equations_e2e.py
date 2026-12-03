@@ -120,7 +120,7 @@ def test_insert_with_ctrl_n_m_edit_undo_and_save(server, chrome, tmp_path, hwp):
     assert e["width"] > 1500 and e["height"] > 1500 and 0 < e["eq"]["baseLine"] <= 100
     assert chrome.js("!!editor.selectedEquation()")  # the new equation is selected
     # drawn: the page has the equation group with glyphs
-    assert chrome.js("document.querySelectorAll('.page svg.content g.equation text').length") >= 3
+    chrome.wait("document.querySelectorAll('.page svg.content g.equation text').length >= 3")  # (the page is drawn a moment later)
     w0, h0 = e["width"], e["height"]
 
     # Enter on the selected equation edits it

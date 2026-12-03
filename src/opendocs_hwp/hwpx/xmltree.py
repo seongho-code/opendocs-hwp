@@ -97,7 +97,8 @@ def _declarations(namespaces: list[tuple[str, str]]) -> str:
 
 def _escape_text(value: str) -> str:
     value = _ILLEGAL_XML_CHARS.sub("", value)
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # a raw CR is read back as LF (XML end-of-line handling), so it is written as a character reference
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 
 
 def _escape_attr(value: str) -> str:
