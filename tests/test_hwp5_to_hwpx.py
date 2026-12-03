@@ -142,6 +142,18 @@ def compare(original: dict, o_adapter, converted: dict, c_adapter) -> list[str]:
                     ia.pop("shape")
                     for k in ("angle", "flipH", "flipV", "cur"):  # read for shapes only by the HWPX adapter
                         ia.pop(k, None)
+    # - a straight line whose width or height is 0 in the HWP file gets a 1 in HWPX ([관찰] 한글 does not draw a HWPX line
+    #   with a 0 extent): the box and the current size, where the original has 0 (the adapter then shows the box size)
+    for sa, sb in zip(a["sections"], b["sections"]):
+        for pa, pb in zip(_all_paragraphs(sa), _all_paragraphs(sb)):
+            for ia, ib in zip(pa["items"], pb["items"]):
+                if ia.get("kind") == "shape" and ia.get("shape", {}).get("type") in ("line", "connectLine") and ib.get("kind") == "shape":
+                    for k in ("width", "height"):
+                        if ia.get(k) == 0 and ib.get(k) == 1:
+                            ia[k] = 1
+                    for n in (0, 1):
+                        if ib.get("cur") and ia.get("cur") and ib["cur"][n] == 1 and ia["cur"][n] != 1:
+                            ia["cur"][n] = 1
     # - a fill image that is linked, not embedded, is dropped by the converter with a warning (basic_etc.hwp)
     for k, fill in a.get("borderFills", {}).items():
         if str(fill.get("image", {}).get("src", "")).startswith("missing:") and "image" not in b["borderFills"].get(k, {}):

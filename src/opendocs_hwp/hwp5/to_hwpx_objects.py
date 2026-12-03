@@ -292,9 +292,14 @@ def shape_element(self, node, top: bool, common: Common | None, cap: Element | N
         if ole_rec is None:
             raise R.HwpError("an OLE object has no SHAPE_COMPONENT_OLE record")
         return ole_element(self, el, comp, ole_rec, common, cap)
+    flat = kind in ("line", "connectLine")
+    if flat and common is not None:  # [관찰] 한글 does not draw a HWPX line whose width or height is 0
+        common.width, common.height = max(common.width, 1), max(common.height, 1)
+    org = (max(comp.org[0], 1), max(comp.org[1], 1)) if flat else comp.org
+    cur = (max(comp.cur[0], 1), max(comp.cur[1], 1)) if flat else comp.cur
     el.sub("hp:offset", {"x": comp.x, "y": comp.y})
-    el.sub("hp:orgSz", {"width": comp.org[0], "height": comp.org[1]})
-    el.sub("hp:curSz", {"width": comp.cur[0], "height": comp.cur[1]})
+    el.sub("hp:orgSz", {"width": org[0], "height": org[1]})
+    el.sub("hp:curSz", {"width": cur[0], "height": cur[1]})
     el.sub("hp:flip", {"horizontal": comp.flip & 1, "vertical": comp.flip >> 1 & 1})
     el.sub("hp:rotationInfo", {"angle": comp.angle, "centerX": comp.cx, "centerY": comp.cy, "rotateimage": 1})
     render = el.sub("hp:renderingInfo")

@@ -328,19 +328,27 @@ def test_size_colour_baseline_and_font_edits_are_saved(server, chrome, tmp_path,
     chrome.wait("!document.querySelector('#equation-dialog[open]')")
     page.save()
     (first,) = read_back(path, hwp)
+    # [관찰] the font is a choice of the two faces the viewer draws right, HYhwpEQ (the default) and HancomEQN
+    chrome.js("editor.openEquationDialog()")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    assert chrome.js("document.querySelector('#eq-font').tagName") == "SELECT"
+    assert chrome.js("[...document.querySelectorAll('#eq-font option')].map(o => o.value)") == ["HYhwpEQ", "HancomEQN"]
+    assert chrome.js("document.querySelector('#eq-font').value") == "HYhwpEQ"
+    chrome.js("document.querySelector('#equation-dialog-cancel').click()")
+    chrome.wait("!document.querySelector('#equation-dialog[open]')")
     # edit only the font name, the colour and the baseline: the script and the box stay
     chrome.js("editor.openEquationDialog()")
     chrome.wait("!!document.querySelector('#equation-dialog[open]')")
     chrome.js("""(() => { const set = (id, v) => { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('input')); };
-      set('#eq-font', 'MyEqFont'); set('#eq-color', '#00aa00'); set('#eq-baseline', '40'); })()""")
+      set('#eq-font', 'HancomEQN'); set('#eq-color', '#00aa00'); set('#eq-baseline', '40'); })()""")
     chrome.js("document.querySelector('#equation-dialog-ok').click()")
     chrome.wait("!document.querySelector('#equation-dialog[open]')")
     (e,) = eqs(page)
-    assert (e["eq"]["font"], e["eq"]["color"], e["eq"]["baseLine"]) == ("MyEqFont", "#00AA00", 40)
+    assert (e["eq"]["font"], e["eq"]["color"], e["eq"]["baseLine"]) == ("HancomEQN", "#00AA00", 40)
     assert (e["width"], e["height"]) == (first["width"], first["height"])
     page.save()
     (back,) = read_back(path, hwp)
-    assert (back["eq"]["font"], back["eq"]["color"], back["eq"]["baseLine"]) == ("MyEqFont", "#00AA00", 40)
+    assert (back["eq"]["font"], back["eq"]["color"], back["eq"]["baseLine"]) == ("HancomEQN", "#00AA00", 40)
     assert back["eq"]["script"] == "{a} over {b}" and (back["width"], back["height"]) == (first["width"], first["height"])
     # a bigger size re-measures the box; an explicit baseline is kept
     chrome.js("editor.openEquationDialog()")
@@ -350,5 +358,16 @@ def test_size_colour_baseline_and_font_edits_are_saved(server, chrome, tmp_path,
     chrome.wait("!document.querySelector('#equation-dialog[open]')")
     page.save()
     (big,) = read_back(path, hwp)
-    assert big["eq"]["size"] == 2000 and big["width"] > first["width"] * 1.5 and big["eq"]["font"] == "MyEqFont"
+    assert big["eq"]["size"] == 2000 and big["width"] > first["width"] * 1.5 and big["eq"]["font"] == "HancomEQN"
+    assert page.errors() == []
+
+
+def test_a_font_the_file_already_has_stays_a_choice(server, chrome, tmp_path):
+    page = Page(chrome, server, sample(tmp_path / "u.hwpx"))
+    chrome.js("""(async () => { const m = await import('/js/equation.js');
+      m.openEquationDialog(editor, {eq: {script: 'a', size: 1000, color: '#000000', baseLine: 0, font: 'MyEqFont'}}); })()""")
+    chrome.wait("!!document.querySelector('#equation-dialog[open]')")
+    assert chrome.js("[...document.querySelectorAll('#eq-font option')].map(o => o.value)") == ["HYhwpEQ", "HancomEQN", "MyEqFont"]
+    assert chrome.js("document.querySelector('#eq-font').value") == "MyEqFont"
+    chrome.js("document.querySelector('#equation-dialog-cancel').click()")
     assert page.errors() == []

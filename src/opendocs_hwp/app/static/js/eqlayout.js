@@ -138,7 +138,7 @@ const INFIX = new Set(['over', 'atop', 'choose']);
 // words that start something: they end an unbraced script argument
 const COMMANDS = new Set(['over', 'atop', 'choose', 'binom', 'sqrt', 'root', 'of', 'left', 'right', 'matrix', 'pmatrix',
   'bmatrix', 'dmatrix', 'vmatrix', 'pile', 'lpile', 'rpile', 'cases', 'eqalign', 'rel', 'buildrel', 'from', 'to', 'sub',
-  'sup', 'lsub', 'lsup', 'rm', 'it', 'bold', 'color', 'bigg', 'big', 'not', 'small', 'col', 'lcol', 'rcol', 'ladder',
+  'sup', 'lsub', 'lsup', 'rm', 'it', 'bold', 'color', 'bigg', 'not', 'small', 'col', 'lcol', 'rcol', 'ladder',
   'sladder', 'longdiv', 'scale', 'overbrace', 'underbrace', ...Object.keys(BIGOPS), ...ACCENTS]);
 const DELIMS = { '(': '(', ')': ')', '[': '[', ']': ']', '|': '|', '<': '<', '>': '>', '/': '/', '\\': '\\',
   lline: '|', rline: '|', ldline: '‖', rdline: '‖', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋', langle: '<',
@@ -146,8 +146,9 @@ const DELIMS = { '(': '(', ')': ')', '[': '[', ']': ']', '|': '|', '<': '<', '>'
 const MULTI = ['<->', '->', '<-', '<=', '>=', '!=', '==', '<<', '>>', '+-', '-+'];
 const MULTI_GLYPH = { '<->': ['↔', 'rel'], '->': ['→', 'rel'], '<-': ['←', 'rel'], '<=': ['≤', 'rel'], '>=': ['≥', 'rel'],
   '!=': ['≠', 'rel'], '==': ['≡', 'rel'], '<<': ['≪', 'rel'], '>>': ['≫', 'rel'], '+-': ['±', 'bin'], '-+': ['∓', 'bin'] };
-// sizes (em) of the delimiters big, Big, bigg, Bigg [추정: 한글 documents only BIGG]
-const BIG_SIZE = { big: 1.2, bigg: 2.0 };
+// size (em) of the delimiter after bigg. [스펙] the equation grammar has BIGG only; [관찰] the viewer draws `big` as plain text, so
+// it is not a keyword here either (and the palette never writes it).
+const BIG_SIZE = { bigg: 2.0 };
 
 // What the editor knows, by name (the palette and the tests use these).
 export const KNOWN = {
@@ -463,7 +464,7 @@ class Parser {
     if (w === 'ladder' || w === 'sladder') return this.table('', 'right', false);
     if (w === 'longdiv') return this.table('', 'left', true);
     if (w === 'binom') return { t: 'binom', top: this.operand(), bottom: this.operand() };
-    if (w === 'bigg' || w === 'big') return this.big(w);
+    if (w === 'bigg') return this.big(w);
     if (w === 'not') return { t: 'not', body: this.operand() };
     if (w === 'color') return this.color();
     if (w === 'overbrace' || w === 'underbrace') return { t: 'brace', over: w === 'overbrace', body: this.operand(), label: null };
@@ -501,7 +502,7 @@ class Parser {
       const d = tok.t === 'word' ? (DELIMS[tok.s] ?? DELIMS[tok.s.toLowerCase()]) : (tok.t === 'sym' || tok.t === 'op') ? (DELIMS[tok.s] ?? undefined) : undefined;
       if (d !== undefined && d !== '') { this.next(); return { t: 'bigdelim', ch: d, k: BIG_SIZE[w] }; }
     }
-    return { t: 'big', k: w === 'bigg' ? 1.8 : 1.4, body: this.operand() };
+    return { t: 'big', k: 1.8, body: this.operand() };
   }
 
   // one term: braced group, or an atom with scripts

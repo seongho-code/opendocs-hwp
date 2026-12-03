@@ -438,7 +438,7 @@ eq: {script, size (HWPUNIT, 1000 = 10pt), color "#RRGGBB", lineMode "CHAR"|"LINE
 * 명령 표(`eqlayout.js`의 `KNOWN`, 시험 `tests/test_equation_layout_node.py`의 `COMMANDS`): 분수 `over atop choose binom`, 근호 `sqrt root..of`,
   첨자 `^ _ sup sub lsub lsup`(모든 조합), 큰 연산자 `sum prod coprod union inter int oint dint tint odint otint` + `from..to`/`_ ^`/`small`(`SMALLUNION`처럼 붙여 써도 됨),
   `lim Lim`(+ [추정] `max min det gcd Pr`도 아래 첨자를 아래에), `left..right`(괄호 종류 `( ) [ ] { } | lline rline ldline rdline lceil rceil lfloor rfloor langle rangle < > / \\ none`,
-  자동 크기), `big bigg`(뒤의 괄호를 그만큼 크게), `matrix pmatrix bmatrix dmatrix`(+`col lcol rcol`로 칸 단위 입력), `cases pile lpile rpile eqalign ladder sladder longdiv`,
+  자동 크기), `bigg`(뒤의 괄호를 그만큼 크게. [스펙] 문서에는 BIGG만 있고 [관찰] 뷰어는 `big`을 그냥 글자로 그려 `big`은 명령에서 뺐다), `matrix pmatrix bmatrix dmatrix`(+`col lcol rcol`로 칸 단위 입력), `cases pile lpile rpile eqalign ladder sladder longdiv`,
   장식 `hat check tilde acute grave dot ddot bar vec dyad arch under`, `rm it bold`, `~ ` ` ` `"…"`, `# &`, `not`, `rel buildrel`, `color {R,G,B}`, `scale`(무시).
   그리스 문자 24 + 변형 8(`vartheta varpi varsigma varupsilon varphi varepsilon` [스펙] + `varrho varkappa` [추정]), 관계·화살표·집합·기타 기호는 문서의 이름을 모두 넣었다.
 * 대소문자: [스펙] `lim`과 `Lim`은 구별한다. [관찰/스펙 표] `larrow ←`와 `LARROW ⇐`, `Alpha Α`와 `alpha α`처럼 표에 대소문자 두 형태가 따로 있는 것만 구별한다.
@@ -2359,3 +2359,44 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 ### 실행 스위치
 
 `OPENDOCS_FUZZ_ITERATIONS`(시드 수), `OPENDOCS_FUZZ_SEED`, `OPENDOCS_FUZZ_ROUNDS`, 그리고 큰 크기(수십만 글자·수십만 런)를 켜는 `OPENDOCS_FUZZ_LONG=1`. 기본 실행은 크기를 줄여 추가 시간을 3분 안팎으로 둡니다.
+
+## 한글 뷰어에서 찾은 기능 오류 고치기 (14차, edfix)
+
+한글 뷰어(macOS)로 우리가 만든 파일을 열어 본 결과를 항목별로 따졌습니다. 표시: [스펙] 공개 스펙, [관찰] 한글 뷰어나 한글이 저장한 파일, [추정] 추측.
+
+고친 것:
+
+- **배포용 문서를 압축 없이 저장하면 뷰어가 빈 문서를 보여 줌** (`hwp5/distribution.py`, `make_distribution`). 원본이 압축하지 않은 파일(한글 시료 `basic_*.hwp`는 모두 플래그 0)이면
+  `ViewText`는 암호화만 하고 `BodyText`는 자리표시 문단만 있었는데, 뷰어는 "빈 문서 1"(제목 없음, 0글자)을 보였습니다. 편집기가 만든 압축 파일과 한글이 저장한 시료
+  `distribution.hwp`(플래그 0x5)는 열렸습니다 [관찰]. 이제 압축하지 않은 원본은 `DocInfo`, `Scripts/*`, `DocHistory/*`, `ViewText`(암호화 전), `BodyText`를 deflate하고
+  압축 플래그를 켜서 씁니다. 원본이 이미 압축이면 달라진 것이 없습니다. 압축 여부가 원인이라는 것은 [추정]입니다(압축한 쪽만 열렸다는 관찰뿐, 다른 원인을 가르는 변형 파일은 못 만들었습니다).
+- **HWPX 직선의 너비나 높이가 0이면 뷰어가 그리지 않음** (`app/objects.py` `hwpx_element`, `hwp5/to_hwpx_objects.py` `shape_element`). 원고지 칸 선처럼 가로선(높이 0)과 세로선(너비 0)의 `sz`,
+  `orgSz`, `curSz`가 0이었습니다. 1로 바꾸니 보였습니다 [관찰]. 한글이 저장한 HWP 시료 `basic_선-사각형-타원.hwp`에는 너비나 높이가 0인 직선이 있어서(HWP→HWPX 변환 결과가 1×11932, 15501×1이 됨) 변환 시험은 그 차이를 허용합니다 [관찰].
+  새로 만드는 선·연결선(`line`, `connectLine`)은 상자 크기와 원래 크기, 현재 크기가 모두 1 이상이고 끝점은 그대로(0,0 → 0,3000)입니다. HWP→HWPX 변환도 같은 값을 씁니다.
+  이미 있는 개체의 크기 고침(`changes`)은 건드리지 않았습니다. 새로 만든 선이 HWP에도 같은 요소를 거쳐 가므로 HWP 파일에도 1이 들어갑니다(눈에 안 띔).
+- **수식 글꼴 입력칸이 문자열 입력이었음** (`js/equation.js`). 뷰어는 `HYhwpEQ`와 `HancomEQN`은 두 형식에서 맞게 그리고 `Batang` 같은 글꼴은 깨뜨렸습니다 [관찰]. 이제 선택 상자이고
+  선택지는 `HYhwpEQ`(기본값. 한글 시료 `basic_수식.hwp`, `reader_writer_SimpleEquation.hwpx`가 쓰는 값 [관찰])와 `HancomEQN`입니다. 문서가 이미 가진 다른 글꼴 이름은 "(이 문서의 글꼴)"이라는
+  덧붙임과 함께 선택지로 남아서 설정을 눌러도 값이 바뀌지 않습니다.
+- **수식 명령 `big`이 뷰어에서 글자로 그려짐** (`js/eqlayout.js`). 수식 명세의 명령은 `BIGG`뿐입니다 [스펙: 수식 명세 "BIGG 기호"]. 뷰어도 `bigg`는 먹고 `big`은 `big`이라는 글자로 그렸습니다 [관찰].
+  편집기 조판이 `big`을 명령으로 알던 것을 지워서 미리 보기도 뷰어와 같아졌습니다. 팔레트는 처음부터 `bigg`만 썼습니다. 뷰어가 `bigg`를 크게 그리는지는 이 캡처로는 가릴 수 없었습니다([추정]: 크기 확대는 뒤의 기호가 한 글자일 때만).
+
+고치지 않은 것(이유):
+
+- **라벨 첫 줄이 비어 있음**: 정상입니다. 라벨 만들기를 `start: {row: 2, col: 1}`(시작 위치)로 불러서 첫 줄을 건너뛴 것입니다.
+- **메일 머지 편지 틀의 "위와 같이{{이름}} 청구합니다."**: 정상입니다. 시험 틀(`tests/merge_lib.py`)이 "위와 같이 청구합니다."를 "위와 같이" 바로 뒤에서 잘라 필드를 넣어서 공백이 필드 뒤에 있습니다. 제품 코드의 문제가 아닙니다.
+- **글→표 결과가 틀림**: 편집기가 아니라 파일을 만든 스크립트의 문제였습니다. 스크립트가 `make_table`로 표를 하나 더 만들 때, 마지막 문단이 이미 글→표로 만든 표라서 새 표가 그 앞에 들어갔고
+  (표 목록의 마지막 번호가 옛 표를 가리킴) 글자가 옛 표 칸에 쳐졌으며 그 표를 다시 글로 바꿨습니다. 편집기 쪽은 같은 단계를 직접 따라 해 보니 표 칸 글이 맞았습니다. 올바른 순서로 다시 만든 파일은 `out/text_table.*`입니다.
+- **HWP 3.0 입력 파일(`hwp3_sample_input.hwp`)이 빈 화면**: 우리가 직접 만든 합성 HWP 3.0 파일입니다. 뷰어는 읽지 못하는 파일에 같은 "빈 문서(제목 없음)" 화면을 보입니다 [관찰]. 한글이 저장한
+  진짜 HWP 3.0 파일은 시료에 없어서 뷰어가 HWP 3.0을 읽는지는 가릴 수 없습니다. 변환한 `hwp3_sample.hwp/.hwpx`는 맞게 열렸습니다.
+- **구역을 유지한 문서 끼워 넣기(`insert_sample_sections_into_hwp.hwp`)가 "<I> <II> 1)"만 보임**: 상태 줄이 1/2쪽, 1/2구역, 27글자입니다. 대상 시료(`basic_각주미주.hwp`)의 첫 구역은 각주·미주 표시뿐이고,
+  끼워 넣은 구역은 둘째 쪽이라 캡처에 안 나온 것으로 보입니다 [추정]. 이상은 아닙니다.
+
+못 가린 것(변형 파일을 `out/bisect/`에 두었음):
+
+- **`%pat`(파일 경로) 필드가 `{?}`**: 우리는 명령 문자열에 `$name`(또는 `$path`, `$dir`)을 썼는데 이것은 [추정]이었고 뷰어가 모르는 문자열입니다 [관찰: 한글이 저장한 시료에는 `%smr`의 `$author`만 있고 `%pat`은 없음].
+  `bisect/pat_*.hwp`는 명령 문자열만 다른 열두 개입니다(`bisect/manifest.md`). 뷰어에서 맞게 보이는 것이 나오면 `app/static/js/docfields.js`의 `PATH_KEYS`, `marks.py`와 문서 필드 절을 그 값으로 바꿉니다.
+- **HWP→HWP 문서 끼워 넣기에서 표가 든 원본을 끼우면 뷰어가 빈 화면**(`insert_sample_hwp_into_hwp.hwp`; HWPX→HWP는 열림): 레코드를 비교하면 DocInfo(번호 매핑 3/6/13), 문단 머리, 글자·문단 모양 번호는 맞습니다.
+  한글이 저장한 표와 달라진 곳은 `TAG_TABLE` 속성의 bit 26, 첫 칸 `LIST_HEADER` 길이(65 대 47), 개체 공통 속성 bit 29입니다. 이것들이 원인인지는 [추정]도 못 했고 `bisect/ins_*.hwp`로 대상·원본을 하나씩 바꿔 봐야 합니다.
+
+시험: `tests/test_distribution_write.py`(압축하지 않은 원본과 시료의 배포용 문서가 압축으로 쓰이고 되읽힘), `tests/test_editor_objects.py`(HWPX 직선 상자 ≥ 1, 끝점 유지, HWP→HWPX에서 0인 선), `tests/test_editor_manuscript_e2e.py`(원고지 HWPX의 선 32개 상자 ≥ 1),
+`tests/test_editor_equations_e2e.py`(글꼴 선택 상자, 아는 글꼴 둘과 문서의 글꼴 유지), `tests/test_equation_layout_node.py`(`big`은 명령이 아님).

@@ -21,7 +21,7 @@ from test_editor_tables import FORMATS, known, open_doc, save
 SCRIPTS = [
     "a over b", "a atop b", "sqrt {x^2+1}", "root 3 of {x+1}", "x_i^2 x^2_i x sub 1 sup 2", "sum _{k=1} ^{n} k^2",
     "prod from {i=1} to n a_i", "int _0 ^1 f(x) dx oint dint tint odint otint", "lim _{x -> 0} sin x over x",
-    "left ( a over b right ) left [ x right ] left lbrace y right rbrace left | z right | bigg / big (",
+    "left ( a over b right ) left [ x right ] left lbrace y right rbrace left | z right | bigg / bigg (",
     "matrix {a & b # c & d} pmatrix {1 & 2 # 3 & 4} bmatrix {x & y # z & w} dmatrix {a & b # c & d}",
     "matrix {col {a # b} lcol {c # d} rcol {e # f}}", "cases {x+1 # y} pile {a # bb} lpile {a # bb} rpile {a # bb}",
     "eqalign {x &= 1 # y &= 2}", "hat A bar x vec v dot y ddot z tilde w acute a grave b check c under d dyad e arch AB",

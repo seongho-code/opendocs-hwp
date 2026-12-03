@@ -223,6 +223,16 @@ def make_distribution(hwp_bytes: bytes, *, password: str | None = None, no_print
     header = R.FileHeader.parse(cfb.read("FileHeader"))
     if header.flags & (R.FLAG_DISTRIBUTION | R.FLAG_ENCRYPTED | R.FLAG_DRM | R.FLAG_CERT_ENCRYPTED | R.FLAG_CERT_DRM):
         raise R.HwpError("the document is already protected")
+    if not header.compressed:
+        # [관찰] 한글's viewer shows an empty document for an uncompressed 배포용 문서 (the 한글 sample is compressed), so
+        # the file is always written compressed: DocInfo, the sections, Scripts and DocHistory are deflated here.
+        for name in cfb.streams():
+            if name == "DocInfo" or name.startswith(("Scripts/", "DocHistory/")):
+                cfb.write(name, R.compress(cfb.read(name)))
+        header.flags |= R.FLAG_COMPRESSED
+        uncompressed = True
+    else:
+        uncompressed = False
     seed = secrets.randbits(32)
     area = password_area(password)
     bits = restriction_word(no_print, no_copy)
@@ -231,11 +241,13 @@ def make_distribution(hwp_bytes: bytes, *, password: str | None = None, no_print
         raise R.HwpError("document without sections")
     for name in names:
         real = cfb.read(name)
-        recs = R.parse_records(R.decompress(real) if header.compressed else real)
+        recs = R.parse_records(real if uncompressed else R.decompress(real) if header.compressed else real)
         holder = R.serialize_records(_placeholder(recs))
+        if uncompressed:
+            real = R.compress(real)
         cfb.write("ViewText/" + name.split("/")[1],
                   build_stream(real, seed=seed, restriction_bits=bits, password=area))
-        cfb.write(name, R.compress(holder) if header.compressed else holder)
+        cfb.write(name, R.compress(holder) if header.compressed or uncompressed else holder)
     header.flags |= R.FLAG_DISTRIBUTION
     cfb.write("FileHeader", header.to_bytes())
     return cfb.to_bytes()
