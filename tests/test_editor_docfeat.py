@@ -60,7 +60,7 @@ def toc_model(model: dict, *, width: int = 42520) -> dict:
     out = copy.deepcopy(model)
     tab = len(out["tabDefs"])
     out["tabDefs"].append({"id": tab, "autoLeft": False, "autoRight": False,
-                           "tabs": [{"pos": width, "type": "RIGHT", "leader": "DOT"}]})
+                           "tabs": [{"pos": width, "type": "RIGHT", "leader": "DASH"}]})
     base = out["paraShapes"][0]
     out["paraShapes"].append({**base, "id": len(out["paraShapes"]), "base": 0, "tabDef": tab, "left": 0, "right": 0, "indent": 0})
     ps = len(out["paraShapes"]) - 1
@@ -90,7 +90,7 @@ def test_toc_paragraphs_and_tab_definition(server, tmp_path, hwp):
     got = check(path, hwp)
     # the tab definition survives with its position, type and leader
     assert got["tabDefs"][count] == {"id": count, "autoLeft": False, "autoRight": False,
-                                     "tabs": [{"pos": 42520, "type": "RIGHT", "leader": "DOT"}]}
+                                     "tabs": [{"pos": 42520, "type": "RIGHT", "leader": "DASH"}]}
     ps = got["sections"][0]["paragraphs"]
     entry = ps[-2]
     assert got["paraShapes"][entry["ps"]]["tabDef"] == count
@@ -109,7 +109,7 @@ def test_tab_definition_bytes_hwp5(server, tmp_path):
     save(server, doc, toc_model(doc["model"], width=10000))
     recs = [r for r in HwpFile.open(path.read_bytes()).docinfo if r.tag == R.TAG_TAB_DEF]
     assert len(recs) == count + 1
-    # attr u32, count i32, then pos (doubled) i32, type u8 (1 = RIGHT), leader u8 (3 = DOT), reserved u16
+    # attr u32, count i32, then pos (doubled) i32, type u8 (1 = RIGHT), leader u8 (3 = DASH, fine dots in 한글), reserved u16
     assert recs[-1].data == struct.pack("<IiiBBH", 0, 1, 20000, 1, 3, 0)
     ids = next(r for r in HwpFile.open(path.read_bytes()).docinfo if r.tag == R.TAG_ID_MAPPINGS)
     assert struct.unpack_from("<i", ids.data, 40)[0] == count + 1  # slot 10: tab definitions
@@ -125,8 +125,8 @@ def test_tab_definition_xml_hwpx(server, tmp_path):
     assert f'itemCnt="{count + 1}"' in header.split("<hh:tabProperties", 1)[1].split(">", 1)[0]
     assert (f'<hh:tabPr id="{count}" autoTabLeft="0" autoTabRight="0"><hp:switch>'
             '<hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar">'
-            '<hh:tabItem pos="10000" type="RIGHT" leader="DOT" unit="HWPUNIT"/></hp:case><hp:default>'
-            '<hh:tabItem pos="20000" type="RIGHT" leader="DOT"/></hp:default></hp:switch></hh:tabPr>') in header
+            '<hh:tabItem pos="10000" type="RIGHT" leader="DASH" unit="HWPUNIT"/></hp:case><hp:default>'
+            '<hh:tabItem pos="20000" type="RIGHT" leader="DASH"/></hp:default></hp:switch></hh:tabPr>') in header
 
 
 @FORMATS
@@ -139,7 +139,7 @@ def test_hwpx_tab_definition_survives_conversion_to_hwp(server, tmp_path, hwp):
     status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": toc_model(doc["model"]), "path": str(target)})
     assert status == 200, saved
     got = check(target, True)
-    assert got["tabDefs"][count]["tabs"] == [{"pos": 42520, "type": "RIGHT", "leader": "DOT"}]
+    assert got["tabDefs"][count]["tabs"] == [{"pos": 42520, "type": "RIGHT", "leader": "DASH"}]
 
 
 @FORMATS

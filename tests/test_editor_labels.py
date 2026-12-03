@@ -207,7 +207,7 @@ def test_dotted_guides_and_plain_borders(server, tmp_path):
         (t,) = tables(model)
         cell = next(c for c in t["lists"] if (c["row"], c["col"]) == (0, 0))
         return model["borderFills"][cell["borderFill"]]["sides"]
-    assert sides(dotted)["left"]["type"] == "DOT" and sides(plain)["left"]["type"] == "NONE"
+    assert sides(dotted)["left"]["type"] == "DASH" and sides(plain)["left"]["type"] == "NONE"
 
 
 def test_the_layouts_endpoint(server):

@@ -111,7 +111,7 @@ def test_toc_insert_save_and_refresh(server, chrome, tmp_path, hwp):
     entries = [p for p in paras if any(it.get("kind") == "fieldBegin" and it["target"].startswith("#_Toc") for it in p["items"])]
     assert len(entries) == 12
     tab = got["paraShapes"][entries[0]["ps"]]["tabDef"]
-    assert got["tabDefs"][tab]["tabs"] == [{"pos": 42520, "type": "RIGHT", "leader": "DOT"}]
+    assert got["tabDefs"][tab]["tabs"] == [{"pos": 42520, "type": "RIGHT", "leader": "DASH"}]
     bm = [it["name"] for p in paras for it in p["items"] if it.get("kind") == "bookmark"]
     assert len([n for n in bm if n.startswith("_Toc0")]) == 12 and "_TocBlock1_H2pld" in bm
     if hwp:

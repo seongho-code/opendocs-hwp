@@ -329,14 +329,14 @@ def test_line_break_modes(server, chrome, tmp_path, hwp):  # noqa: F811
     en = "Internationalization of extraordinarily long-winded documentation supercalifragilisticexpialidocious words"
     narrow = {"right": 30000}
     specs = [
-        {"text": ko, "para": {**narrow, "breakNonLatin": "KEEP_WORD"}},
         {"text": ko, "para": {**narrow, "breakNonLatin": "BREAK_WORD"}},
+        {"text": ko, "para": {**narrow, "breakNonLatin": "KEEP_WORD"}},
         {"text": en, "para": {**narrow, "breakLatin": "KEEP_WORD"}},
         {"text": en, "para": {**narrow, "breakLatin": "HYPHENATION"}},
         {"text": en, "para": {**narrow, "breakLatin": "BREAK_WORD"}},
     ]
     open_measured(chrome, server, build(path, hwp, specs))
-    # 어절: every later line starts after a space; 글자: some line starts inside a word
+    # BREAK_WORD = 어절: every later line starts after a space; KEEP_WORD = 글자: some line starts inside a word
     assert all(c == " " for _, c, *_ in line_starts_after_space(chrome, 0))
     assert any(c != " " for _, c, *_ in line_starts_after_space(chrome, 1))
     # 단어: lines break at spaces (or the over-long word is cut where it does not fit);
