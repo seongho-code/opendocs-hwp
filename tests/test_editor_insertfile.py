@@ -281,6 +281,24 @@ def test_bad_requests_are_400s(tmp_path, sources):
     assert sess.insert_document(doc, good)["sections"]  # still fine afterwards
 
 
+@pytest.mark.parametrize("dst_fmt", FORMATS)
+def test_an_hwp3_document_can_be_inserted(tmp_path, dst_fmt):
+    import hwp3_build as B
+
+    src = tmp_path / "old.hwp"
+    src.write_bytes(B.build([B.Para(["옛 문서 첫 줄"]), B.Para([("진하게", B.char_shape(size=300, bold=True))]),
+                             B.Para([B.table([(0, 0, 3000, 500, [B.Para(["칸"])]), (3000, 0, 3000, 500, [B.Para(["칸2"])])])]),
+                             B.Para(["옛 문서 끝"])]))
+    sess = Session()
+    doc = sess.open(str(make_target(tmp_path, dst_fmt)))
+    payload, model = insert(sess, doc, src)
+    assert payload["format"] == "hwpx" and payload["dropped"] == []  # (a 3.0 file is read through its HWPX conversion)
+    out = tmp_path / f"o.{dst_fmt}"
+    sess.save(doc, splice(model, payload), str(out))
+    texts = body_texts(check_file(out))
+    assert "옛 문서 첫 줄" in texts and "옛 문서 끝" in texts
+
+
 def test_a_copy_restricted_distribution_document_is_refused(tmp_path):
     from opendocs_hwp.hwp5.document import HwpFile
 
