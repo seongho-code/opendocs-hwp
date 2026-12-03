@@ -578,10 +578,11 @@ function cartesianSvg(ctx) {
     const lw = (sr.lineWidth === null || sr.lineWidth === undefined ? (sr.kind === 'line' ? 2 : 0) : sr.lineWidth) * PT;
     if (sr.kind === 'col' || sr.kind === 'bar') {
       const bars = barSeries(g);
-      const nb = stackMode ? 1 : bars.length;
+      const nb = bars.length;
       const j = bars.findIndex(([, kk]) => kk === k);
-      const unit = stackMode ? band / (1 + gapW) : band / (nb - (nb - 1) * ovl + gapW);
-      const groupW = stackMode ? unit : unit * (nb - (nb - 1) * ovl);
+      // stacked bars follow the overlap too: 한글 shifts each series sideways when it is not 100 %
+      const unit = band / (nb - (nb - 1) * ovl + gapW);
+      const groupW = unit * (nb - (nb - 1) * ovl);
       const key = `${g}-${sr.kind}`;
       const st = (acc[key] ||= Array.from({ length: n }, () => ({ pos: 0, neg: 0 })));
       sr.values.forEach((v, i) => {
@@ -592,7 +593,7 @@ function cartesianSvg(ctx) {
           const val = percent ? (totals[i] ? v / totals[i] : 0) : v;
           if (val >= 0) { a = st[i].pos; b = a + val; st[i].pos = b; } else { a = st[i].neg; b = a + val; st[i].neg = b; }
         }
-        const off = (band - groupW) / 2 + (stackMode ? 0 : j * unit * (1 - ovl));
+        const off = (band - groupW) / 2 + j * unit * (1 - ovl);
         const fill = sr.pointColors?.[i] || (sr.color === 'none' ? 'none' : color);
         const stroke = sr.line && sr.line !== 'none' ? ` stroke="${sr.line}" stroke-width="${r1((sr.lineWidth || 0.75) * PT)}"${dashAttr(sr.dash, (sr.lineWidth || 0.75) * PT)}` : '';
         const p = lpos || (stackMode ? 'ctr' : 'outEnd');

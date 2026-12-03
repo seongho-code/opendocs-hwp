@@ -47,6 +47,7 @@ def ohlc():
 
 CHARTS = {
     "col": chart("col"), "col-stacked": chart("col", grouping="stacked"), "col-percent": chart("col", grouping="percent"),
+    "col-stacked-o0": chart("col", grouping="stacked", overlap=0), "col-stacked-o100": chart("col", grouping="stacked", overlap=100),
     "bar": chart("bar"), "bar-percent": chart("bar", grouping="percent"), "line": chart("line"), "area": chart("area"),
     "area-stacked": chart("area", grouping="stacked"), "pie": chart("pie"), "doughnut": chart("doughnut"),
     "scatter-marker": chart("scatter", "marker"), "scatter-lines": chart("scatter", "lineMarker"), "scatter-smooth": chart("scatter", "smooth"),
@@ -92,6 +93,11 @@ def test_structure_per_kind(drawn):
     assert drawn["col-stacked"]["rect"] == drawn["col"]["rect"]  # same number of bars
     assert "100%" in drawn["col-percent"]["texts"] and "0%" in drawn["col-percent"]["texts"]
     assert drawn["bar"]["rect"] == drawn["col"]["rect"]
+    # stacked bars follow the overlap as 한글 does: 100 (the default of a stack) puts the series on top of each other,
+    # 0 shifts every series sideways (a staircase)
+    assert drawn["col-stacked-o100"]["len"] == drawn["col-stacked"]["len"]
+    assert drawn["col-stacked-o100"]["rectX"] == drawn["col-stacked"]["rectX"]
+    assert len(drawn["col-stacked-o0"]["rectX"]) > len(drawn["col-stacked"]["rectX"])  # shifted: more distinct x positions
     assert drawn["line"]["path"] >= 3 and drawn["line"]["circle"] >= 12 + 3  # 3 lines, 12 markers + legend markers
     assert drawn["area"]["path"] >= 3
     assert drawn["pie"]["path"] >= 4 and drawn["doughnut"]["path"] >= 4

@@ -20,6 +20,7 @@ any more are dropped from the file on saving.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -135,3 +136,113 @@ def check_markers(model: dict, types: dict[int, str]) -> None:
         if "c" not in it:
             if not _int(it.get("id"), 0) or it.get("paraend", 0) not in (0, 1):
                 raise EditError("a new tracked-change mark needs an id and paraend 0 or 1")
+
+
+# -- accepting or rejecting everything (saving as HWP 5.0) --
+#
+# 한글 refuses an HWP 5.0 file whose FileHeader has the change-tracking bit, and we cannot write the change records
+# without it [관찰], so a document with tracked changes made here is saved as its final text ("final": the deleted
+# text goes) or its original text ("original": the inserted text goes). This is the Python twin of ``resolve`` in
+# js/trackmodel.js with every change picked.
+
+TRACKED_CONTROLS = ("table", "picture", "shape", "equation", "ole", "form", "dutmal", "compose", "footnote", "endnote")
+CHOICES = ("final", "original")
+
+
+def _is_mark(it: dict) -> bool:
+    return "t" not in it and it.get("kind") == "marker" and it.get("name") in MARK_NAMES
+
+
+def _drop_last(lst: list[int], tc: int) -> bool:
+    if tc not in lst:
+        return False
+    del lst[len(lst) - 1 - lst[::-1].index(tc)]
+    return True
+
+
+def _states(items: list[dict]) -> list[tuple[list[int], list[int]]]:
+    """(open insert changes, open delete changes) at each item: a range that is not closed runs on, an end without a
+    begin starts at the paragraph start (trackmodel.js statesOf)."""
+    open_: dict[str, list[int]] = {"i": [], "d": []}
+    init: dict[str, list[int]] = {"i": [], "d": []}
+    for it in items:
+        if not _is_mark(it):
+            continue
+        k = "i" if it["name"].startswith("insert") else "d"
+        if it["name"].endswith("Begin"):
+            open_[k].append(it["tc"])
+        elif not _drop_last(open_[k], it["tc"]):
+            init[k].append(it["tc"])
+    ins, dele = list(init["i"]), list(init["d"])
+    out = []
+    for it in items:
+        if _is_mark(it):
+            lst = ins if it["name"].startswith("insert") else dele
+            if it["name"].endswith("Begin"):
+                lst.append(it["tc"])
+            else:
+                _drop_last(lst, it["tc"])
+        out.append((list(ins), list(dele)))
+    return out
+
+
+def _merge(items: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for it in items:
+        if "t" in it:
+            if not it["t"]:
+                continue
+            if out and "t" in out[-1] and out[-1].get("cs") == it.get("cs"):
+                out[-1] = {**out[-1], "t": out[-1]["t"] + it["t"]}
+                continue
+        out.append(it)
+    return out
+
+
+def _resolve_list(paragraphs: list[dict], mode: str) -> list[dict]:
+    out: list[dict] = []
+    last = None
+    for p in paragraphs:
+        items = p["items"]
+        for it in items:  # nested lists (cells, text boxes, notes) are done first
+            if "t" not in it:
+                for lst in it.get("lists", ()):
+                    lst["paragraphs"] = _resolve_list(lst["paragraphs"], mode)
+        if not any(_is_mark(it) for it in items):
+            out.append(p)
+            continue
+        st = _states(items)
+        keep = []
+        for i, it in enumerate(items):
+            if _is_mark(it):
+                continue
+            if "t" in it or it.get("kind") in TRACKED_CONTROLS:
+                if st[i][1] if mode == "final" else st[i][0]:
+                    continue
+            keep.append(it)
+        q = {**p, "items": _merge(keep)}
+        word = "delete" if mode == "final" else "insert"
+        ends = any(_is_mark(it) and it["name"] == word + "End" and it.get("paraend") for it in items)
+        if not q["items"] and ends:  # the range took the paragraph mark with it
+            last = q
+            continue
+        out.append(q)
+    if not out and last is not None:
+        out.append(last)
+    return out
+
+
+def has_changes(model: dict) -> bool:
+    return bool(marker_items(model))
+
+
+def resolve_all(model: dict, mode: str) -> dict:
+    """A copy of ``model`` with every tracked change accepted (``mode`` "final": deleted text and objects go) or
+    rejected ("original": inserted ones go); the marks are removed either way (the adapter drops the change records
+    nothing refers to any more)."""
+    if mode not in CHOICES:
+        raise EditError("trackChanges must be 'final' or 'original'")
+    out = copy.deepcopy(model)
+    for sec in out["sections"]:
+        sec["paragraphs"] = _resolve_list(sec["paragraphs"], mode)
+    return out

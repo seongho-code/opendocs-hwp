@@ -19,6 +19,7 @@ import { installBorders, openPageBorderDialog } from './borders.js';
 import { installFormat2 } from './format2.js';
 import { setupRuler } from './ruler.js';
 import { FileFormats } from './fileformats.js';
+import { h as el } from './dlgkit.js';
 
 import { registry } from './commands.js';
 import { defineBuiltins } from './cmd-defs.js';
@@ -550,20 +551,58 @@ let saving = false;
 let afterSave = null; // resolves when the save that closing a tab asked for is over: (saved: boolean) => void
 // `opts`: {version: {description, author}} also keeps this state as a version of the 문서 이력, {privacy: true|false} writes or clears
 // the 개인 정보 보안 문서 bit of an .hwp file. Resolves to the server's answer (null when nothing was saved).
+// Tracked changes cannot be saved in an .hwp file (the server answers with TRACK_CHOICE): the user picks the final text (every change
+// accepted), the original text (every change rejected) or cancels. Resolves to 'final', 'original' or null.
+const TRACK_CHOICE = '[track-changes-choice]';
+function askTrackChoice() {
+  return new Promise(resolve => {
+    document.getElementById('track-choice-dialog')?.remove();
+    const dlg = el('dialog', { id: 'track-choice-dialog', class: 'fmt-dialog' });
+    let answer = null;
+    const pick = value => () => { answer = value; dlg.close(); };
+    dlg.append(el('form', { method: 'dialog' }, el('h2', { text: '변경 내용이 있는 문서' }),
+      el('p', { text: 'HWP 5.0(.hwp) 파일에는 변경 내용 기록을 저장할 수 없습니다. 어느 쪽으로 저장할까요? (HWPX로 저장하면 변경 내용이 그대로 남습니다.)' }),
+      el('div', { class: 'buttons' },
+        el('button', { type: 'button', id: 'track-choice-cancel', text: '취소' }),
+        el('button', { type: 'button', id: 'track-choice-original', text: '원본 저장(모두 취소)' }),
+        el('button', { type: 'button', id: 'track-choice-final', class: 'primary', text: '최종본 저장(모두 적용)' }))));
+    document.body.append(dlg);
+    dlg.querySelector('#track-choice-final').addEventListener('click', pick('final'));
+    dlg.querySelector('#track-choice-original').addEventListener('click', pick('original'));
+    dlg.querySelector('#track-choice-cancel').addEventListener('click', pick(null));
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(answer); });
+    dlg.showModal();
+  });
+}
+
 async function save(path = null, opts = {}) {
   if (!state.info) return;
   if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return; }
   if (!path && (!state.info.path || editor.readOnly)) return saveAs();  // a 배포용 문서 is never saved over
   if (saving) return null;
   saving = true;
-  const doc = editor.doc;
+  let doc = editor.doc;
   let saved = false;
   try {
     const body = { model: editor.serialize(), path };
     if (opts.privacy !== undefined) body.privacy = opts.privacy;
-    const res = opts.version
-      ? await call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
-      : await call('POST', `/api/doc/${state.info.id}/save`, body);
+    const send = () => (opts.version
+      ? call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
+      : call('POST', `/api/doc/${state.info.id}/save`, body));
+    let res;
+    try {
+      res = await send();
+    } catch (err) {
+      if (!String(err.message).includes(TRACK_CHOICE)) throw err;
+      const choice = await askTrackChoice();
+      if (!choice) return null;
+      // the editor takes the choice too, so the file and the screen agree (one undo step)
+      if (choice === 'final') editor.acceptChanges('all'); else editor.rejectChanges('all');
+      doc = editor.doc;
+      body.model = editor.serialize();
+      body.trackChanges = choice;
+      res = await send();
+    }
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
     editor.filePath = res.path || '';
     editor.fileName = res.name || '';

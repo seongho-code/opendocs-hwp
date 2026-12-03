@@ -277,6 +277,15 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
            "firstSliceAng": _number(chart.get("firstSliceAng"), "first slice angle", 0, 360, True),
            "holeSize": _number(chart.get("holeSize"), "hole size", 10, 90, True),
            "bubbleScale": _number(chart.get("bubbleScale"), "bubble scale", 0, 300, True)}
+    if old is not None and kind in ("col", "bar") and out["overlap"] == old.get("overlap") and out["grouping"] != old.get("grouping"):
+        # the grouping changed and the overlap was left alone: stacked bars need 100 to sit on top of each other (with 0
+        # 한글 shifts every series sideways, a staircase); back to clustered the default returns
+        was = old.get("grouping") in ("stacked", "percent")
+        now = out["grouping"] in ("stacked", "percent")
+        if now and not was:
+            out["overlap"] = 100
+        elif was and not now and old.get("overlap") == 100:
+            out["overlap"] = None
     if not out["legend"]:  # no legend: its overlay and font size have nowhere to go (a reread gives the defaults)
         out["legendOverlay"], out["legendSize"] = False, None
     if old is not None and old.get("readonlyType"):

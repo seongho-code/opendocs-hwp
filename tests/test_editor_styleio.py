@@ -52,7 +52,8 @@ def source_doc(hwp: bool, red: str = "#FF0000") -> bytes:
         {"level": k + 1, "start": 1, "numFormat": "DIGIT", "format": f"^{k + 1}.", "align": "LEFT", "textOffset": 50,
          "textOffsetPercent": True, "autoIndent": True, "widthAdjust": 0, "useInstWidth": True, "charShape": None} for k in range(7)]}
     ps = dict(m["paraShapes"][3], id=len(m["paraShapes"]), base=3, left=3000, align="CENTER", heading={"type": "NUMBER", "id": nid, "level": 0})
-    ps2 = dict(m["paraShapes"][3], id=len(m["paraShapes"]) + 1, base=3, left=1000)
+    # (paraShapes[3] is the shape of 개요 2: the plain style must not inherit its outline number "가.")
+    ps2 = dict(m["paraShapes"][3], id=len(m["paraShapes"]) + 1, base=3, left=1000, heading={"type": "NONE", "id": 0, "level": 0})
     m["paraShapes"] += [ps, ps2]
     cs = dict(m["charShapes"][0], id=len(m["charShapes"]), base=0, bold=True, color=red, size=1400)
     m["charShapes"].append(cs)
