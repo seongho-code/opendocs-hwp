@@ -11,9 +11,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
 // stroke-dasharray of a dashed line shape for a line of thickness t
 function dashArray(shape, t) {
   switch (shape) {
-    case 'DASH': return `${r1(t * 4)} ${r1(t * 2)}`;
+    // [관찰] 한글 HWPX: DASH = 가는 점, DOT = 짧은 파선 (HWP 2 = 파선 = DOT, 3 = 점선 = DASH).
+    case 'DOT': return `${r1(t * 4)} ${r1(t * 2)}`;
     case 'LONG_DASH': return `${r1(t * 8)} ${r1(t * 3)}`;
-    case 'DOT': return `${r1(t)} ${r1(t * 1.5)}`;
+    case 'DASH': return `${r1(t)} ${r1(t * 1.5)}`;
     case 'CIRCLE': return `${r1(t * 0.1)} ${r1(t * 3.2)}`;
     case 'DASH_DOT': return `${r1(t * 4)} ${r1(t * 1.5)} ${r1(t)} ${r1(t * 1.5)}`;
     case 'DASH_DOT_DOT': return `${r1(t * 4)} ${r1(t * 1.5)} ${r1(t)} ${r1(t * 1.5)} ${r1(t)} ${r1(t * 1.5)}`;
@@ -60,7 +61,7 @@ export function tabLeader(shape, x1, x2, baseline, size, color) {
   const t = Math.max(size * 0.035, 12);
   // dotted leaders sit on the baseline like periods, solid ones just under it
   const y = shape === 'SOLID' ? baseline + size * 0.02 : baseline - t;
-  return lineShape(shape === 'DOT' ? 'CIRCLE' : shape, x1 + size * 0.1, x2 - size * 0.1, y, shape === 'DOT' ? t * 1.6 : t, color);
+  return lineShape(shape === 'DASH' ? 'CIRCLE' : shape, x1 + size * 0.1, x2 - size * 0.1, y, shape === 'DASH' ? t * 1.6 : t, color);
 }
 
 const OUTLINE_DASH = { DOT: '1 2', DASH: '4 2', DASH_DOT: '4 1.5 1 1.5', DASH_DOT_DOT: '4 1.5 1 1.5 1 1.5' };

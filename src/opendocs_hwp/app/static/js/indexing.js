@@ -183,7 +183,7 @@ export function installIndexing(Editor) {
 // ------------------------------------------------------------------- blocks --
 
 const optionFlags = o => `${o.title ? 't' : ''}${o.seconds ? 's' : ''}${o.pageNumbers ? 'p' : ''}${o.groups ? 'g' : ''}${o.ranges ? 'r' : ''}${o.leader !== 'NONE' ? 'd' : ''}`;
-const parseFlags = f => ({ title: f.includes('t'), seconds: f.includes('s'), pageNumbers: f.includes('p'), groups: f.includes('g'), ranges: f.includes('r'), leader: f.includes('d') ? 'DOT' : 'NONE' });
+const parseFlags = f => ({ title: f.includes('t'), seconds: f.includes('s'), pageNumbers: f.includes('p'), groups: f.includes('g'), ranges: f.includes('r'), leader: f.includes('d') ? 'DASH' : 'NONE' });
 
 // The blocks of the document: [{list, start, end (exclusive), n, flags: options, ps}].
 export function findIndexBlocks(doc) {
@@ -280,7 +280,7 @@ function place(editor, doc0, { list, start, end, n, opts, title, cs, basePs, tit
 }
 
 // Make an index at the caret. Returns an error message or null.
-export function insertIndex(editor, { title = '찾아보기', seconds = true, pageNumbers = true, groups = true, ranges = true, leader = 'DOT' } = {}) {
+export function insertIndex(editor, { title = '찾아보기', seconds = true, pageNumbers = true, groups = true, ranges = true, leader = 'DASH' } = {}) {
   const pos = editor.sel.focus;
   if (!/^s\d+$/.test(pos.list)) return '찾아보기는 본문에만 넣을 수 있습니다.';
   const doc = editor.doc;
@@ -363,8 +363,8 @@ export function setupIndexUi({ editor, toast }) {
     const pages = h('input', { id: 'ix-pages', type: 'checkbox', checked: true });
     const groups = h('input', { id: 'ix-groups', type: 'checkbox', checked: true });
     const ranges = h('input', { id: 'ix-ranges', type: 'checkbox', checked: true });
-    const leader = h('select', { id: 'ix-leader' }, h('option', { value: 'DOT', text: '점선 ···' }), h('option', { value: 'SOLID', text: '실선' }),
-      h('option', { value: 'DASH', text: '파선' }), h('option', { value: 'NONE', text: '없음' }));
+    const leader = h('select', { id: 'ix-leader' }, h('option', { value: 'DASH', text: '점선 ···' }), h('option', { value: 'SOLID', text: '실선' }),
+      h('option', { value: 'DOT', text: '파선' }), h('option', { value: 'NONE', text: '없음' }));
     const n = indexMarksOf(editor.doc).filter(m => m.zone === 'body' && m.first).length;
     openDialog(editor, {
       id: 'index-dialog', title: '찾아보기 만들기', okLabel: '만들기',

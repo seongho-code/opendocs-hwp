@@ -350,7 +350,7 @@ class DocInfo:
                 "lineValue": line_value // 2 if fixed else line_value,
                 "heading": {"type": HEADINGS[heading], "id": number_ref, "level": level},
                 "breakLatin": ["KEEP_WORD", "HYPHENATION", "BREAK_WORD"][min(attr1 >> 5 & 3, 2)],
-                "breakNonLatin": "BREAK_WORD" if attr1 >> 7 & 1 else "KEEP_WORD",
+                "breakNonLatin": "KEEP_WORD" if attr1 >> 7 & 1 else "BREAK_WORD",
                 "widowOrphan": bool(attr1 >> 16 & 1), "keepWithNext": bool(attr1 >> 17 & 1),
                 "keepLines": bool(attr1 >> 18 & 1), "pageBreakBefore": bool(attr1 >> 19 & 1),
                 "tabDef": tab_def, "borderFill": border_fill,
@@ -1804,7 +1804,7 @@ class Hwp5Adapter:
         if "breakLatin" in changes:
             attr1 = attr1 & ~(3 << 5) | BREAK_LATIN.index(changes["breakLatin"]) << 5
         if "breakNonLatin" in changes:
-            attr1 = attr1 & ~(1 << 7) | (1 << 7 if changes["breakNonLatin"] == "BREAK_WORD" else 0)
+            attr1 = attr1 & ~(1 << 7) | (1 << 7 if changes["breakNonLatin"] == "KEEP_WORD" else 0)
         if "condense" in changes:
             attr1 = attr1 & ~(0x7F << 9) | changes["condense"] << 9
         if "vAlign" in changes:

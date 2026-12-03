@@ -413,7 +413,7 @@ class ParaPr:
     heading_id_ref: int = 0
     heading_level: int = 0
     break_latin_word: str = "KEEP_WORD"
-    break_non_latin_word: str = "BREAK_WORD"
+    break_non_latin_word: str = "KEEP_WORD"
     widow_orphan: bool = False
     keep_with_next: bool = False
     keep_lines: bool = False

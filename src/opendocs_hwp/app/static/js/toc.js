@@ -134,7 +134,7 @@ const flagsOf = opts => `${opts.pageNumbers ? 'p' : ''}${opts.links ? 'l' : ''}$
 
 function parseMarker(name) {
   const m = MARKER.exec(name || '');
-  return m ? { n: Number(m[1]), kind: m[2], levels: Number(m[3]), opts: { pageNumbers: m[4].includes('p'), links: m[4].includes('l'), leader: m[4].includes('d') ? 'DOT' : 'NONE' } } : null;
+  return m ? { n: Number(m[1]), kind: m[2], levels: Number(m[3]), opts: { pageNumbers: m[4].includes('p'), links: m[4].includes('l'), leader: m[4].includes('d') ? 'DASH' : 'NONE' } } : null;
 }
 
 // Find the blocks of the document: [{list, start, end (exclusive), marker, ...parsed options, ps}].
@@ -207,7 +207,7 @@ function place(editor, doc0, { list, start, end, kind, levels, opts, marker, cs,
 const emptyPara = p => p.items.every(it => ('t' in it && it.t === '') );
 
 // Make a table of contents at the caret. Returns an error message or null.
-export function insertToc(editor, { kind = 'H', levels = 3, pageNumbers = true, links = true, leader = 'DOT', title = '차례' } = {}) {
+export function insertToc(editor, { kind = 'H', levels = 3, pageNumbers = true, links = true, leader = 'DASH', title = '차례' } = {}) {
   const pos = editor.sel.focus;
   if (!/^s\d+$/.test(pos.list)) return '차례는 본문에만 넣을 수 있습니다.';
   const doc = editor.doc;
@@ -271,8 +271,8 @@ export function setupTocUi({ editor, toast, $ }) {
     const levels = h('select', { id: 'toc-levels' }, ...[1, 2, 3, 4, 5, 6, 7].map(n => h('option', { value: String(n), text: `${n}수준까지`, selected: n === 3 })));
     const pages = h('input', { id: 'toc-pages', type: 'checkbox', checked: true });
     const links = h('input', { id: 'toc-links', type: 'checkbox', checked: true });
-    const leader = h('select', { id: 'toc-leader' }, h('option', { value: 'DOT', text: '점선 ···' }), h('option', { value: 'SOLID', text: '실선' }),
-      h('option', { value: 'DASH', text: '파선' }), h('option', { value: 'NONE', text: '없음' }));
+    const leader = h('select', { id: 'toc-leader' }, h('option', { value: 'DASH', text: '점선 ···' }), h('option', { value: 'SOLID', text: '실선' }),
+      h('option', { value: 'DOT', text: '파선' }), h('option', { value: 'NONE', text: '없음' }));
     const title = h('input', { id: 'toc-title', type: 'text', value: '차례' });
     const info = h('div', { class: 'info', id: 'toc-info' });
     const sync = () => {

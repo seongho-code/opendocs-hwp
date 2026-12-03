@@ -7,7 +7,7 @@ import { h, select, number, row } from './dlgkit.js';
 import { openTabDialog } from './tabdlg.js';
 
 const LANG_LABELS = ['한글', '영문', '한자', '일어', '외국어', '기호', '사용자'];
-export const LINE_SHAPES = [['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점 쇄선'],
+export const LINE_SHAPES = [['SOLID', '실선'], ['DOT', '파선'], ['DASH', '점선'], ['DASH_DOT', '일점 쇄선'],
   ['DASH_DOT_DOT', '이점 쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선'], ['DOUBLE_SLIM', '이중선'],
   ['SLIM_THICK', '얇고 굵은 이중선'], ['THICK_SLIM', '굵고 얇은 이중선'], ['SLIM_THICK_SLIM', '삼중선'],
   ['WAVE', '물결선'], ['DOUBLE_WAVE', '이중 물결선']];
@@ -99,7 +99,7 @@ export function charExtTab(cur) {
 // ------------------------------------------------------------- paragraph --
 
 const LATIN_BREAKS = [['KEEP_WORD', '단어'], ['HYPHENATION', '하이픈'], ['BREAK_WORD', '글자']];
-const NON_LATIN_BREAKS = [['KEEP_WORD', '어절'], ['BREAK_WORD', '글자']];
+const NON_LATIN_BREAKS = [['KEEP_WORD', '글자'], ['BREAK_WORD', '어절']];
 const V_ALIGNS = [['BASELINE', '글꼴 기준'], ['TOP', '위'], ['CENTER', '가운데'], ['BOTTOM', '아래']];
 const LINE_WRAPS = [['BREAK', '하지 않음'], ['SQUEEZE', '한 줄로 (글자 폭 줄임)'], ['KEEP', '한 줄로 (그대로)']];
 

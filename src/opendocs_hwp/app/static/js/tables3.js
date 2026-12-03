@@ -55,7 +55,7 @@ export const PRESETS = [
       headSep: L('SOLID', 0.25), footSep: L('SOLID', 0.25) },
     fills: {}, bold: ['header', 'lastRow'], on: ['header'] },
   { id: 'dotted', name: '점선 안쪽', desc: '바깥은 실선, 안쪽은 점선',
-    lines: { outer: L('SOLID', 0.4), innerH: L('DOT', 0.12, '#7f7f7f'), innerV: L('DOT', 0.12, '#7f7f7f'), headSep: L('SOLID', 0.4) },
+    lines: { outer: L('SOLID', 0.4), innerH: L('DASH', 0.12, '#7f7f7f'), innerV: L('DASH', 0.12, '#7f7f7f'), headSep: L('SOLID', 0.4) },
     fills: { header: '#f2f2f2' }, bold: ['header'], on: ['header'] },
   { id: 'band-cols', name: '줄무늬 칸', desc: '세로로 한 칸씩 건너 강조색 음영',
     lines: { outer: L('SOLID', 0.4, ACCENT), innerH: NONE, innerV: NONE, headSep: L('SOLID', 0.25, ACCENT) },

@@ -281,7 +281,7 @@ def build(body: dict, load) -> tuple[bytes, dict]:
     doc = HwpxDocument(page)
     none_fill = doc.header.add_border_fill(BorderFill())
     if opts["border"] == "dotted":
-        dot = BorderLine("DOT", "0.12 mm", "#808080")
+        dot = BorderLine("DASH", "0.12 mm", "#808080")
         label_fill = doc.header.add_border_fill(BorderFill(left=dot, right=dot, top=dot, bottom=dot))
     else:
         label_fill = none_fill

@@ -24,7 +24,7 @@ _BORDER_WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5,
 _NUM_FORMATS = {"decimal": "DIGIT", "upperRoman": "ROMAN_CAPITAL", "lowerRoman": "ROMAN_SMALL", "upperLetter": "LATIN_CAPITAL",
                 "lowerLetter": "LATIN_SMALL", "ganada": "HANGUL_SYLLABLE", "chosung": "HANGUL_JAMO", "circled": "CIRCLED_DIGIT",
                 "none": "DIGIT"}
-_LINE = {"single": "SOLID", "dashed": "DASH", "dotted": "DOT", "double": "DOUBLE_SLIM", "none": "NONE"}
+_LINE = {"single": "SOLID", "dashed": "DOT", "dotted": "DASH", "double": "DOUBLE_SLIM", "none": "NONE"}
 _ALIGN = {"left": "LEFT", "right": "RIGHT", "center": "CENTER", "justify": "JUSTIFY", "distribute": "DISTRIBUTE"}
 MAX_DEPTH = 30
 
@@ -125,7 +125,7 @@ class _Builder:
             ch["italic"] = f.italic
         if f.underline is not None:
             ch["underline"] = Underline() if f.underline == "none" else Underline(
-                "BOTTOM", {"double": "DOUBLE_SLIM", "dash": "DASH", "dot": "DOT"}.get(f.underline, "SOLID"), "#000000")
+                "BOTTOM", {"double": "DOUBLE_SLIM", "dash": "DOT", "dot": "DASH"}.get(f.underline, "SOLID"), "#000000")
         if f.strike is not None:
             ch["strikeout"] = Strikeout("SOLID") if f.strike else Strikeout()
         if f.color:

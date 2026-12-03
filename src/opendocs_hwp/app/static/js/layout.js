@@ -446,7 +446,8 @@ function canBreakBetween(a, b, ps) {
   if (NO_START.has(b.ch) || NO_END.has(a.ch)) return false;
   if (a.runLen && a.runLen === b.runLen && b.runIdx === a.runIdx + 1 && a.runIdx >= 1 && b.runLen - b.runIdx >= 2) return 'hy';
   if (a.cjk || b.cjk) {
-    if (ps.breakNonLatin === 'BREAK_WORD') return true;
+    // [관찰] 한글: KEEP_WORD = 글자 단위(CJK 글자 사이에서 끊는다), BREAK_WORD = 어절 단위.
+    if (ps.breakNonLatin === 'KEEP_WORD') return true;
     return false;
   }
   if (ps.breakLatin === 'BREAK_WORD') return true;

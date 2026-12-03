@@ -484,7 +484,7 @@ class Head:
             el.sub("hh:heading", head)
         latin = ["KEEP_WORD", "HYPHENATION", "BREAK_WORD"][min(attr1 >> 5 & 3, 2)]
         el.sub("hh:breakSetting", {
-            "breakLatinWord": latin, "breakNonLatinWord": "BREAK_WORD" if attr1 >> 7 & 1 else "KEEP_WORD",
+            "breakLatinWord": latin, "breakNonLatinWord": "KEEP_WORD" if attr1 >> 7 & 1 else "BREAK_WORD",
             "widowOrphan": attr1 >> 16 & 1, "keepWithNext": attr1 >> 17 & 1, "keepLines": attr1 >> 18 & 1,
             "pageBreakBefore": attr1 >> 19 & 1, "lineWrap": ["BREAK", "SQUEEZE", "KEEP"][min(attr2 & 3, 2)]})
         el.sub("hh:autoSpacing", {"eAsianEng": attr2 >> 4 & 1, "eAsianNum": attr2 >> 5 & 1})
