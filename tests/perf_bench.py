@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import os
 import sys
 import tempfile
 import threading
@@ -216,4 +217,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # a run outside pytest must not leave autosave copies or recent files in the user's cache
+    os.environ.setdefault("OPENDOCS_HWP_CACHE", tempfile.mkdtemp(prefix="opendocs-cache-"))
     main()

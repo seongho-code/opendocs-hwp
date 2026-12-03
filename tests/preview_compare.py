@@ -25,7 +25,9 @@ import argparse
 import json
 import math
 import struct
+import os
 import sys
+import tempfile
 import threading
 import zipfile
 import zlib
@@ -528,4 +530,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # a run outside pytest must not leave autosave copies or recent files in the user's cache
+    os.environ.setdefault("OPENDOCS_HWP_CACHE", tempfile.mkdtemp(prefix="opendocs-cache-"))
     sys.exit(main())

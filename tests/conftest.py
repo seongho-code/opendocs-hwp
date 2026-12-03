@@ -7,7 +7,17 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pytest  # noqa: E402
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _session_cache(tmp_path_factory):
+    """Servers made by module- or session-scoped fixtures are built before any function fixture runs, so the cache
+    folder has to be private for the whole run too: otherwise they write autosave copies and the recent-files list
+    into the user's real cache, and test runs in parallel (other worktrees) race on that one recent.json."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("OPENDOCS_HWP_CACHE", str(tmp_path_factory.mktemp("cache-session")))
+        yield
+
+
 @pytest.fixture(autouse=True)
-def _private_cache(tmp_path_factory, monkeypatch):
+def _private_cache(_session_cache, tmp_path_factory, monkeypatch):
     """The editor's autosave copies and recent-files list go to a temporary folder, never the user's cache."""
     monkeypatch.setenv("OPENDOCS_HWP_CACHE", str(tmp_path_factory.mktemp("cache")))
