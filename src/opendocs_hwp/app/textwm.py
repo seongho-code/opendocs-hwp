@@ -191,8 +191,9 @@ def _add_shapes(model: dict, spec: dict, paper: tuple[int, int]) -> list[dict]:
     if spec["layout"] == "center":
         place = {"vertAlign": "CENTER", "horzAlign": "CENTER"}
         if spec["kind"] == "textart":
-            # [관찰: 뷰어] a turned text art placed with CENTER/CENTER landed at the bottom right (한글 seems to centre the
-            # unturned box); explicit offsets of the turned box's corner, as the tiles use, put it in the middle
+            # [관찰: 한글 뷰어, A5·A6 가로] explicit offsets of the turned box's corner, as the tiles use, put it in the
+            # middle of the page at its angle (.hwp and .hwpx). CENTER/CENTER was judged off-centre only from an A4
+            # capture that shows the top of the page, so it is not known to be wrong; the offsets are what was checked
             bw, bh = rot_box(cw, ch, spec["angle"])
             place = {"horzOffset": max(0, (pw - bw) // 2), "vertOffset": max(0, (ph - bh) // 2)}
         items.append(_new_shape(spec, 0, cw, ch, place, cs, ps, "wm0"))
