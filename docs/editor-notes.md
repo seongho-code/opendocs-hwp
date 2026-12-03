@@ -1744,3 +1744,47 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   충돌 검출과 바꾸기, 글자 키·예약 키 거절, 한글 조합 중에는 동작하지 않음(합성 이벤트와 실제 조합), 내보내기·가져오기(틀린 파일 10가지 거절), 깨진 저장값 무시, 문단 부호/투명 선/격자가 화면에 그려지고 인쇄 DOM에는 없음, 격자 맞춤(그리기·크기·이동), 격자 간격 대화상자, 보기 메뉴 항목.
 - 속도: `tests/test_editor_perf.py`(증분 조판 = 처음부터 조판)가 통과합니다. 보기 옵션은 그림 캐시 열쇠에만 들어가고 조판에는 들어가지 않습니다.
 - 한글 뷰어 확인은 필요 없습니다(문서 파일이 바뀌지 않음). 백업 복사본이 만드는 `.bak`만 문서 옆의 새 파일입니다.
+
+## DOCX / ODT 내보내기와 불러오기 (다른 이름으로 저장 > Word·OpenDocument, 열기)
+
+공개 표준(ECMA-376 / ISO 29500의 WordprocessingML, ODF 1.2 / ISO 26300)과 직접 확인한 동작만 썼고 다른 프로젝트의 코드는 쓰지 않았습니다. 표준 라이브러리(`zipfile`, `xml.etree`)만 씁니다.
+참고한 공개 문서: https://www.ecma-international.org/publications-and-standards/standards/ecma-376/ , https://docs.oasis-open.org/office/v1.2/OpenDocument-v1.2.html (내용을 옮기지 않고 링크만 둡니다).
+
+### 구조: 중립 모델(IR)을 가운데 둔 허브
+- 형식 쌍마다 변환기를 만들지 않고 `office/ir.py`의 중립 모델(`Doc`/`Section`/`Paragraph`/`Table`/`Style`/`ListDef` 등)을 가운데 둡니다.
+  내보내기: HWPX(또는 HWP 5.0을 `hwp5.to_hwpx.convert`로 바꾼 HWPX) → `office/from_hwpx.py` → IR → `export/docx.py`·`export/odt.py`.
+  불러오기: `importers/docx.py`·`importers/odt.py` → IR → `office/to_hwpx.py` → HWPX 바이트(`HwpxDocument` 작성기 사용, `validate_hwpx` 통과).
+- 길이는 HWPUNIT(1/7200 inch)로 들고, DOCX는 twip(= HWPUNIT/5)·EMU(= HWPUNIT×127), ODT는 cm로 바꿉니다. 글자·문단 서식은 모두 Optional(없으면 상속)이고 문단·글자에는 스타일과 다른 값만 담습니다.
+- 모듈 규약: `export.docx.export(hwpx_or_hwp_bytes) -> bytes`, `export_ex(...) -> (bytes, warnings)`, `importers.docx.import_(bytes) -> HWPX bytes`, `import_ex -> (bytes, warnings)` (odt도 같음).
+  `export/__init__.py`의 `FORMATS`가 형식 이름 → (이름표, 확장자, MIME, export, export_ex)이고 `format_for_path`가 확장자로 고릅니다. 다른 내보내기(TXT·HTML 등)는 이 사전에 한 줄을 더하면 됩니다.
+
+### 편집기 연결
+- 서버(`app/officeio.py` + `app/server.py`): `Session.open`이 파일 내용으로 DOCX/ODT를 알아보고(`sniff`: ODT는 `mimetype`, DOCX는 `[Content_Types].xml`+`word/`) `_open_office`가 HWPX로 바꿔 **저장하지 않은 새 문서**로 엽니다(경로 없음, 이름은 원본 이름의 `.hwpx`, 안내 문구와 생략 건수는 `notice`). 원본 파일은 읽기만 합니다.
+  `POST /api/doc/<id>/export` `{model, path, format?}`는 `scratch_bytes`(편집기가 저장할 바이트를 복사본에서 만듦)로 현재 상태를 얻어 변환하고 임시 파일 → 이름 바꾸기로 씁니다. 열린 문서의 경로·형식·저장 상태는 그대로이고, 배포용 문서는 400입니다. `OfficeError`와 변환 중 예외는 모두 400입니다.
+  `/api/fs`의 기본 확장자에 `.docx`, `.odt`가 늘었습니다.
+- 화면(`js/app.js`, `index.html`): 저장 대화상자의 형식 상자에 Word(.docx)·OpenDocument(.odt)가 있고, 고르거나 이름 끝에 확장자를 쓰면 `save` 대신 `exportOffice`를 부릅니다(토스트에 근사·생략 건수). 열기 대화상자는 목록에 두 형식도 보입니다.
+
+### 내보내기가 담는 것
+- 쪽: 용지 크기·방향·여백·머리말/꼬리말 간격(구역별). 한글은 본문 위쪽 = 위 여백 + 머리말 높이라서 DOCX는 `w:top = 위+머리말`, `w:header = 위`로, ODT는 머리말 스타일의 `min-height`로 옮깁니다. 가로 쪽은 HWPX의 NARROWLY 표시와 맞바꿉니다. [관찰]
+- 문단: 정렬·왼쪽/오른쪽/첫 줄 들여쓰기·줄 간격(퍼센트·고정·최소)·문단 위/아래 간격·쪽 나눔·다단 나눔. 글자: 한글 글꼴 칸(eastAsia / `style:font-name-asian`)·크기·굵게·기울임·밑줄·취소선·색·음영(강조)·위/아래 첨자·자간.
+- 이름 있는 스타일(개요 수준 포함), 글머리표·번호(수준별 들여쓰기는 문단에 명시), 표(병합·열 너비·칸 테두리·배경·세로 맞춤·머리 행), 그림(글자처럼 취급은 인라인, 그 밖은 문단에 붙인 앵커; PNG/JPEG/GIF/BMP만), 머리말·꼬리말(쪽 번호·전체 쪽수 필드), 각주·미주, 하이퍼링크·책갈피, 수식(스크립트 글자로).
+- 담지 않는 것: 글상자는 한 칸짜리 표로, 그 밖의 그리기 개체·OLE·차트·변경 추적·메모·양식 개체·덧말(dutmal)·글자 겹침은 빼고 `warnings`에 건수를 남깁니다. 지원하지 않는 그림 형식(EMF/WMF 등)도 같습니다.
+- DOCX 구성: `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, `styles.xml`, `numbering.xml`, `settings.xml`, `fontTable.xml`, `footnotes.xml`/`endnotes.xml`(구분선 id -1, 0), 머리말·꼬리말 부품과 자체 rels, `word/media/*`, `docProps/*`. 요소 순서는 스키마(rPr·pPr·tblPr·tcPr)를 따릅니다. [스펙]
+- ODT 구성: 첫 항목이 압축 없는 `mimetype`, `META-INF/manifest.xml`, `content.xml`, `styles.xml`, `meta.xml`, `Pictures/*`. 쪽마다 쪽 배치 + 바탕쪽, 구역이 바뀌는 첫 문단·표에 `style:master-page-name`, 제목은 `text:h` + `text:outline-style`. [스펙]
+
+### 불러오기가 읽는 것과 안전 한계
+- DOCX: `docDefaults`와 스타일 상속 사슬, 번호 정의(수준·글머리표), 표 스타일 테두리, `gridSpan`/`vMerge`, `PAGE`/`NUMPAGES`/`HYPERLINK` 필드(복합·간단 모두), `AlternateContent`(Choice만), `sdt`, 글상자(한 칸짜리 표로), `oMath` 글자, 쪽/단 나눔(문단을 나눠 `break_before`로), 각주·미주, 머리말·꼬리말(`first`는 무시), 그림.
+  ODT: 자동 스타일(`P1` 등)을 문단에 접고 가장 가까운 이름 있는 스타일을 씁니다. 반복 열·행, 덮인 칸, 바탕쪽 전환(새 구역·쪽 나눔)을 처리합니다.
+- 모르는 부품·요소는 조용히 무시합니다. 제목 스타일은 한글의 "개요 N"에 맞추지 않고 원본 이름의 사용자 스타일로 둡니다. 고정/최소 줄 간격은 퍼센트로 근사합니다. [추정: 한글에서 열었을 때 줄 높이가 원본 Word와 조금 다를 수 있음]
+- 한계는 `office/safe.py`: HWPX 읽기와 같은 zip 한계(항목 수·풀린 크기·압축비)를 재사용하고, `<!DOCTYPE`·`<!ENTITY`는 거절, XML 128 MB·깊이 200·노드 600만 상한, 경로를 벗어나는 이름은 버리며 표 칸은 25만 개까지입니다. 네트워크는 쓰지 않습니다(외부 그림 링크는 무시).
+
+### 확인
+- LibreOffice(`soffice`, 별도 `-env:UserInstallation`)로 DOCX·ODT를 열어 PDF/PNG로 그려 보고(제목 번호, 글머리표·번호, 병합 표와 머리 행 색, 그림, 각주, 머리말, 쪽 번호), LibreOffice가 만든 DOCX/ODT를 불러와 같은 구조가 나옴을 확인했습니다. [관찰]
+  이 환경의 soffice는 한글 글꼴이 안 보여 그림 확인용 복사본에서만 글꼴 이름을 바꿨고 내보낸 파일의 글꼴 이름은 그대로입니다. 한컴 오피스·Word에서 연 확인은 하지 않았습니다. [추정: Word에서도 열림 — 스키마 순서와 필수 부품은 맞췄지만 직접 열어 보지는 못함]
+- 샘플 60개 중 `distribution.hwp`(배포용)를 뺀 전부가 두 형식으로 오류 없이 내보내지고, 허브(HWPX → IR → HWPX)로 돌려도 `validate_hwpx`와 `HwpxFile.open`을 통과합니다.
+
+### 시험
+- `tests/test_office_export_import.py`: 꾸러미 구성(ODT의 `mimetype` 첫 항목·무압축, 모든 XML 부품 파싱), 내보내기 → 불러오기 왕복(글·병합 표·그림·서식·각주·머리말), 두 번 왕복해도 글이 같음, DOCX ↔ ODT 교차, HWP 입력, 샘플 전부 내보내기(`OPENDOCS_HWP_SAMPLES`),
+  해로운 입력(zip이 아님·부품 없음·잘못된 mimetype·DOCTYPE/엔티티·압축 폭탄·깊은 중첩·거대한 표)이 `OfficeError`, 서버(열면 경로 없는 새 문서와 안내·원본 불변, 깨진 파일 400, 내보내기 후 열린 문서 불변·잘못된 이름/폴더 400, 파일 목록에 두 형식).
+  `OPENDOCS_HWP_SOFFICE=1`이면 LibreOffice로 변환해 되읽는 시험도 돕니다(기본은 건너뜀; 기본 시험은 약 10초).
+- 한글 뷰어 확인: 불러온 문서를 `.hwpx`/`.hwp`로 저장한 파일은 `validate_hwpx`/`validate_hwp`를 통과합니다. 뷰어에서 열어 본 확인은 병합 뒤 메인이 합니다.

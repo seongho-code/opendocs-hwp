@@ -536,6 +536,20 @@ async function save(path = null, opts = {}) {
   }
 }
 
+// 다른 이름으로 저장 > DOCX / ODT: writes a copy; the open document stays what it is (path, format, unsaved state).
+async function exportOffice(path) {
+  if (!state.info) return null;
+  if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return null; }
+  try {
+    const res = await call('POST', `/api/doc/${state.info.id}/export`, { model: editor.serialize(), path });
+    toast(`${res.name}에 내보냈습니다.` + (res.count ? ` (근사하거나 생략한 내용 ${res.count}건)` : ''));
+    return res;
+  } catch (err) {
+    toast(err.message, 'error');
+    return null;
+  }
+}
+
 // ------------------------------------------------------------ file dialog --
 
 const dialog = $('#file-dialog');
@@ -580,7 +594,7 @@ function entry(e, full) {
     else if (dialogMode === 'open') { dialog.close(); openPath(full); }
     else if (dialogMode === 'insert') { dialog.close(); insertPath(full); }
     else if (dialogMode === 'pick') finishPick(full);
-    else $('#fd-name').value = e.name.replace(/\.(hwpx?|HWPX?)$/, '');
+    else $('#fd-name').value = e.name.replace(/\.(hwpx?|docx|odt)$/i, '');
   };
   li.addEventListener('click', () => {
     if (e.dir) browse(full);
@@ -600,7 +614,7 @@ function openDialog(mode) {
   $('#fd-ok').textContent = mode === 'open' ? '열기' : mode === 'insert' ? '다음' : '저장';
   const fmt = $('#fd-format');
   if (mode === 'save') {
-    const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
+    const base = (state.info?.name || '새 문서').replace(/\.(hwpx?|docx|odt)$/i, '');
     $('#fd-name').value = base;
     fmt.value = state.info?.path ? state.info.saveFormat || 'hwpx' : getPrefs().file.format; // a new document: 환경 설정's format
   }
@@ -661,9 +675,10 @@ $('#fd-ok').addEventListener('click', e => {
   const name = $('#fd-name').value.trim();
   if (!name) return;
   const ext = $('#fd-format').value;
-  const file = /\.(hwpx?)$/i.test(name) ? name : `${name}.${ext}`;
+  const file = /\.(hwpx?|docx|odt)$/i.test(name) ? name : `${name}.${ext}`;
   dialog.close();
-  save(`${dialogPath}/${file}`);
+  if (/\.(docx|odt)$/i.test(file)) exportOffice(`${dialogPath}/${file}`);  // a copy in another format: the document keeps its path
+  else save(`${dialogPath}/${file}`);
 });
 dialog.addEventListener('close', () => {
   if (pickResolve) { const resolve = pickResolve; pickResolve = null; resolve(null); }

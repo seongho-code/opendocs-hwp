@@ -79,6 +79,7 @@ from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
 from . import merge as MG
+from . import officeio as OFFICE
 from . import styleio as SIO
 from . import templates as TPL
 from .common import EditError
@@ -268,6 +269,9 @@ class Session:
             raise ApiError(f"cannot read {target.name}: {exc.strerror or exc}") from None
         if is_hwp3(raw):
             return self._open_hwp3(target, raw)
+        kind = OFFICE.sniff(raw, target.suffix)
+        if kind:
+            return self._open_office(target, raw, kind)
         try:
             adapter = load(raw)
         except ApiError:
@@ -291,6 +295,46 @@ class Session:
         doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
                       + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
         return doc
+
+    def _open_office(self, target: Path, raw: bytes, kind: str) -> OpenDocument:
+        """A DOCX or ODT file is converted and opened as a new, unsaved HWPX document (the original is never touched)."""
+        label = kind.upper()
+        try:
+            data, warnings = OFFICE.convert_in(kind, raw)
+            adapter = HwpxAdapter(HwpxFile.open(data))
+        except ApiError:
+            raise
+        except Exception as exc:  # a damaged or hostile file: whatever the converters raise is "cannot open"
+            raise ApiError(f"cannot open {target.name}: {exc}") from None
+        doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx", data)
+        doc.notice = (f"{label} 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
+                      + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
+        return doc
+
+    def export_office(self, doc: OpenDocument, model: dict, path: str, fmt: str | None = None) -> dict:
+        """Save a copy of the document as DOCX or ODT (다른 이름으로 저장). The open document keeps its path and format."""
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ApiError("bad file name")
+        target = Path(path).expanduser()
+        fmt = fmt or OFFICE.format_for_path(target.name)
+        if fmt not in OFFICE.FORMATS:
+            raise ApiError("the file name must end in .docx or .odt")
+        if not target.name.lower().endswith(OFFICE.FORMATS[fmt][1]):
+            target = target.with_name(target.name + OFFICE.FORMATS[fmt][1])
+        if not target.parent.is_dir():
+            raise ApiError(f"no such folder: {target.parent}")
+        if doc.distribution is not None:
+            raise ApiError("배포용 문서는 다른 형식으로 내보낼 수 없습니다. 먼저 일반 문서(.hwp/.hwpx)로 저장하세요.")
+        data = self.scratch_bytes(doc, model)  # the bytes the editor would save, made on a scratch copy
+        try:
+            out, warnings = OFFICE.export_bytes(fmt, data)
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - whatever an unusual document does to the converter
+            raise ApiError(f"cannot export: {exc}") from None
+        self._backup(target)
+        _write_atomically(target, out)
+        return {"path": str(target.resolve()), "name": target.name, "format": fmt, "count": len(warnings), "warnings": warnings[:20]}
 
     def _backup(self, target: Path) -> None:
         """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""
@@ -1051,7 +1095,7 @@ def _write_atomically(target: Path, data: bytes) -> None:
         raise
 
 
-def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx"), dirs_only: bool = False) -> dict:
+def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx", ".docx", ".odt"), dirs_only: bool = False) -> dict:
     folder = Path(path).expanduser() if path else Path.home()
     if folder.is_file():
         folder = folder.parent
@@ -1246,7 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
                     isinstance(e, str) and 2 <= len(e) <= 8 and e.startswith(".") for e in exts)):
                 raise ApiError("bad exts")
             self._json(list_dir(body.get("path") if isinstance(body.get("path"), str) else None,
-                                tuple(e.lower() for e in exts) if exts else (".hwp", ".hwpx"), body.get("dirsOnly") is True))
+                                tuple(e.lower() for e in exts) if exts else (".hwp", ".hwpx", ".docx", ".odt"), body.get("dirsOnly") is True))
         elif method == "GET" and parts == ["recent"]:
             self._json(session.store.recent(session.prefs["recent"]))
         elif method == "POST" and parts == ["recent", "clear"]:
@@ -1268,6 +1312,12 @@ class Handler(BaseHTTPRequestHandler):
                 if privacy is not None and not isinstance(privacy, bool):
                     raise ApiError("privacy must be true or false")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
+            elif method == "POST" and rest == ["export"]:
+                body = self._body()
+                if not isinstance(body.get("model"), dict) or not isinstance(body.get("path"), str):
+                    raise ApiError("model and path are required")
+                fmt = body.get("format")
+                self._json(session.export_office(doc, body["model"], body["path"], fmt if isinstance(fmt, str) else None))
             elif method == "POST" and rest == ["template"]:
                 self._json(session.save_template(doc, self._body()))
             elif method == "POST" and rest == ["insert"]:

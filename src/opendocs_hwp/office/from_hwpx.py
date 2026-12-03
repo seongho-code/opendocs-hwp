@@ -1,0 +1,745 @@
+"""HWPX (or HWP 5.0, converted first) -> the neutral model in ``office.ir``.
+
+What is read: page setup, paragraphs (alignment, indents, spacing, line spacing, breaks), runs (fonts, size, bold,
+italic, underline, strike, colour, shade, super/subscript, character spacing), styles, 글머리표/문단 번호/개요 번호,
+tables (merged cells, widths, borders, fills, vertical alignment, heading rows), pictures (inline and floating),
+머리말/꼬리말, 쪽 번호, 각주/미주, 하이퍼링크, 책갈피, 다단, 수식 (as its script text), 글상자 (as a one-cell table).
+Everything else (other drawing shapes, OLE objects, charts, forms ...) is left out and counted in ``Doc.warnings``.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import xml.etree.ElementTree as ET
+
+from ..hwpx.archive import HwpxPackage
+from ..hwpx.picture import image_info
+from . import ir
+from .safe import OfficeError, local, parse_xml
+
+HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+HH = "http://www.hancom.co.kr/hwpml/2011/head"
+HC = "http://www.hancom.co.kr/hwpml/2011/core"
+HS = "http://www.hancom.co.kr/hwpml/2011/section"
+OPF = "http://www.idpf.org/2007/opf/"
+DC = "http://purl.org/dc/elements/1.1/"
+
+MAX_DEPTH = 24
+_ALIGN = {"JUSTIFY": "justify", "LEFT": "left", "RIGHT": "right", "CENTER": "center", "DISTRIBUTE": "distribute",
+          "DISTRIBUTE_SPACE": "distribute"}
+_NUM_FORMATS = {"DIGIT": "decimal", "CIRCLED_DIGIT": "circled", "ROMAN_CAPITAL": "upperRoman", "ROMAN_SMALL": "lowerRoman",
+                "LATIN_CAPITAL": "upperLetter", "LATIN_SMALL": "lowerLetter", "HANGUL_SYLLABLE": "ganada",
+                "CIRCLED_HANGUL_SYLLABLE": "ganada", "HANGUL_JAMO": "chosung", "CIRCLED_HANGUL_JAMO": "chosung",
+                "CIRCLED_LATIN_CAPITAL": "upperLetter", "CIRCLED_LATIN_SMALL": "lowerLetter"}
+_BORDER = {"NONE": "none", "SOLID": "single", "DASH": "dashed", "LONG_DASH": "dashed", "DASH_DOT": "dashed",
+           "DASH_DOT_DOT": "dashed", "DOT": "dotted", "CIRCLE": "dotted", "DOUBLE_SLIM": "double",
+           "SLIM_THICK": "double", "THICK_SLIM": "double", "SLIM_THICK_SLIM": "double"}
+_UNDERLINE = {"SOLID": "single", "DOUBLE_SLIM": "double", "DASH": "dash", "LONG_DASH": "dash", "DOT": "dot"}
+_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _int(v, default: int = 0) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return default
+
+
+def _color(v) -> str | None:
+    return v.upper() if isinstance(v, str) and _COLOR.match(v) else None
+
+
+def _mm(v: str | None) -> float:
+    try:
+        return float(str(v).split()[0])
+    except (TypeError, ValueError, IndexError):
+        return 0.12
+
+
+def _first(el: ET.Element, name: str, ns: str = HH) -> ET.Element | None:
+    """First descendant ``name`` in document order (for ``hp:switch`` that is the ``hp:case`` branch)."""
+    for e in el.iter("{%s}%s" % (ns, name)):
+        return e
+    return None
+
+
+def hwpx_bytes(data: bytes) -> bytes:
+    """HWPX bytes for HWPX or HWP 5.0 input."""
+    if data[:4] == b"PK\x03\x04":
+        return data
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        from ..hwp5.to_hwpx import convert
+
+        return convert(data)
+    raise OfficeError("not an HWP or HWPX document")
+
+
+class _Head:
+    """The reference tables of ``header.xml``."""
+
+    def __init__(self, root: ET.Element) -> None:
+        self.fonts: dict[str, dict[int, str]] = {}
+        for ff in root.iter("{%s}fontface" % HH):
+            self.fonts[ff.get("lang", "")] = {_int(f.get("id")): f.get("face", "") for f in ff.findall("{%s}font" % HH)}
+        self.border_fills: dict[int, ET.Element] = {_int(b.get("id")): b for b in root.iter("{%s}borderFill" % HH)}
+        self.char_prs: dict[int, ET.Element] = {_int(c.get("id")): c for c in root.iter("{%s}charPr" % HH)}
+        self.para_prs: dict[int, ET.Element] = {_int(c.get("id")): c for c in root.iter("{%s}paraPr" % HH)}
+        self.numberings: dict[int, ET.Element] = {_int(c.get("id")): c for c in root.iter("{%s}numbering" % HH)}
+        self.bullets: dict[int, ET.Element] = {_int(c.get("id")): c for c in root.iter("{%s}bullet" % HH)}
+        self.styles: list[ET.Element] = list(root.iter("{%s}style" % HH))
+        self._cfmt: dict[int, ir.CharFmt] = {}
+        self._pfmt: dict[int, tuple] = {}
+
+    def face(self, lang: str, ref) -> str | None:
+        return self.fonts.get(lang, {}).get(_int(ref)) or None
+
+    def char(self, cid: int) -> ir.CharFmt:
+        if cid in self._cfmt:
+            return self._cfmt[cid]
+        el = self.char_prs.get(cid)
+        f = ir.CharFmt()
+        if el is not None:
+            ref = el.find("{%s}fontRef" % HH)
+            if ref is not None:
+                f.ea = self.face("HANGUL", ref.get("hangul"))
+                f.latin = self.face("LATIN", ref.get("latin"))
+            rel = el.find("{%s}relSz" % HH)
+            scale = _int(rel.get("hangul"), 100) / 100 if rel is not None else 1.0
+            f.size = round(_int(el.get("height"), 1000) / 100 * scale, 1)
+            f.bold = el.find("{%s}bold" % HH) is not None
+            f.italic = el.find("{%s}italic" % HH) is not None
+            u = el.find("{%s}underline" % HH)
+            f.underline = _UNDERLINE.get(u.get("shape", "SOLID"), "single") if u is not None and u.get("type") == "BOTTOM" else "none"
+            s = el.find("{%s}strikeout" % HH)
+            f.strike = s is not None and s.get("shape", "NONE") != "NONE"
+            f.color = _color(el.get("textColor")) or "#000000"
+            f.shade = _color(el.get("shadeColor")) or "none"
+            f.vert = "super" if el.find("{%s}supscript" % HH) is not None else "sub" if el.find("{%s}subscript" % HH) is not None else "base"
+            sp = el.find("{%s}spacing" % HH)
+            f.spacing = round(_int(sp.get("hangul")) / 100 * f.size, 2) if sp is not None else 0.0
+        self._cfmt[cid] = f
+        return f
+
+    def para(self, pid: int) -> tuple[ir.ParaFmt, str, int, int]:
+        """(format, heading type, heading id, heading level) of a paraPr."""
+        if pid in self._pfmt:
+            return self._pfmt[pid]
+        el = self.para_prs.get(pid)
+        f = ir.ParaFmt()
+        htype, hid, hlevel = "NONE", 0, 0
+        if el is not None:
+            a = el.find("{%s}align" % HH)
+            f.align = _ALIGN.get(a.get("horizontal", "JUSTIFY"), "justify") if a is not None else "justify"
+            h = _first(el, "heading")
+            if h is not None:
+                htype, hid, hlevel = h.get("type", "NONE"), _int(h.get("idRef")), _int(h.get("level"))
+            m = _first(el, "margin")
+            if m is not None:
+                def val(name: str) -> int:
+                    e = m.find("{%s}%s" % (HC, name))
+                    return _int(e.get("value")) if e is not None else 0
+
+                f.first, f.left, f.right, f.before, f.after = val("intent"), val("left"), val("right"), val("prev"), val("next")
+            ls = _first(el, "lineSpacing")
+            if ls is not None:
+                kind = ls.get("type", "PERCENT")
+                f.line_kind = {"PERCENT": "percent", "FIXED": "fixed", "AT_LEAST": "atleast"}.get(kind, "percent")
+                f.line = _int(ls.get("value"), 160)
+            b = el.find("{%s}breakSetting" % HH)
+            if b is not None:
+                f.keep_next = b.get("keepWithNext") == "1"
+                f.keep_lines = b.get("keepLines") == "1"
+                f.widow = b.get("widowOrphan") == "1"
+        self._pfmt[pid] = (f, htype, hid, hlevel)
+        return self._pfmt[pid]
+
+
+class _Cx:
+    """The inline content of one paragraph; a hyperlink field collects its text into a Link."""
+
+    def __init__(self) -> None:
+        self.base: list = []
+        self.links: list = []
+        self.after: list = []
+
+    def add(self, item) -> None:
+        (self.links[-1][1] if self.links else self.base).append(item)
+
+    def open(self, target) -> None:
+        self.links.append((target, []))
+
+    def close(self) -> None:
+        if not self.links:
+            return
+        target, kids = self.links.pop()
+        if target:
+            self.add(ir.Link(target, kids))
+        else:
+            for k in kids:
+                self.add(k)
+
+    def close_all(self) -> None:
+        while self.links:
+            self.close()
+
+
+class _Reader:
+    def __init__(self, files: dict[str, bytes], doc: ir.Doc) -> None:
+        self.files = files
+        self.doc = doc
+        self.head = _Head(parse_xml(files["Contents/header.xml"], "header.xml"))
+        self.manifest: dict[str, str] = {}
+        self.outline_id = 1
+        self.skipped: dict[str, int] = {}
+        self.images: dict[str, ir.Image | None] = {}
+        self.note_depth = 0
+
+    # -- package -----------------------------------------------------------------------------------------------
+
+    def read_manifest(self) -> None:
+        hpf = self.files.get("Contents/content.hpf")
+        if hpf is None:
+            return
+        root = parse_xml(hpf, "content.hpf")
+        for item in root.iter("{%s}item" % OPF):
+            if item.get("id") and item.get("href"):
+                self.manifest[item.get("id")] = item.get("href")
+        meta = self.doc.meta
+        for t in root.iter("{%s}title" % OPF):
+            if t.text:
+                meta["title"] = t.text
+        for m in root.iter("{%s}meta" % OPF):
+            name, text = m.get("name"), (m.text or "")
+            if text and name in ("creator", "subject", "description", "keyword"):
+                meta["keywords" if name == "keyword" else name] = text
+
+    def picture_data(self, ref: str | None) -> tuple[bytes, str] | None:
+        if not ref:
+            return None
+        href = self.manifest.get(ref)
+        data = self.files.get(href) if href else None
+        if data is None:
+            for name in self.files:
+                if name.startswith("BinData/") and name.rsplit("/", 1)[-1].rsplit(".", 1)[0] == ref:
+                    data = self.files[name]
+                    break
+        if data is None:
+            return None
+        try:
+            info = image_info(data)
+        except ValueError:
+            return None
+        return data, info.format
+
+    # -- styles, lists -----------------------------------------------------------------------------------------
+
+    def read_styles(self) -> None:
+        doc, head = self.doc, self.head
+        for st in head.styles:
+            if st.get("type", "PARA") != "PARA":
+                continue
+            sid = _int(st.get("id"))
+            name = st.get("name", f"style{sid}")
+            pf, htype, _hid, hlevel = head.para(_int(st.get("paraPrIDRef")))
+            style = ir.Style(f"S{sid}", name, "para", para=pf, char=head.char(_int(st.get("charPrIDRef"))))
+            if htype == "OUTLINE":
+                style.outline = min(hlevel + 1, 9)
+                style.builtin = f"Heading {min(hlevel + 1, 9)}"
+            if sid == 0:
+                style.builtin = "Normal"
+            nxt = _int(st.get("nextStyleIDRef"), sid)
+            style.next = f"S{nxt}"
+            doc.styles[style.id] = style
+        doc.default_style = "S0" if "S0" in doc.styles else next(iter(doc.styles), None)
+        if doc.default_style is None:  # a header without styles: invent one
+            doc.styles["S0"] = ir.Style("S0", "Normal", builtin="Normal", para=ir.ParaFmt(align="justify"), char=head.char(0))
+            doc.default_style = "S0"
+        doc.default_char = doc.styles[doc.default_style].char
+
+    def list_for(self, htype: str, hid: int, level: int) -> tuple[str | None, int]:
+        """(list id, level) for a paragraph heading, defining the list on first use."""
+        doc = self.doc
+        if htype in ("NUMBER", "OUTLINE"):
+            nid = hid if htype == "NUMBER" else self.outline_id
+            key = f"n{nid}"
+            if key not in doc.lists:
+                el = self.head.numberings.get(nid)
+                if el is None:
+                    return None, 0
+                levels = []
+                for ph in sorted(el.findall("{%s}paraHead" % HH), key=lambda e: _int(e.get("level"))):
+                    text = (ph.text or "").strip()
+                    fmt = _NUM_FORMATS.get(ph.get("numFormat", "DIGIT"), "decimal")
+                    text = re.sub(r"\^(\d)", lambda m: "%" + m.group(1), text) if text else f"%{_int(ph.get('level'), 1)}."
+                    if not text.strip():
+                        fmt = "none"
+                    levels.append(ir.ListLevel(fmt, text, _int(ph.get("start"), 1)))
+                doc.lists[key] = ir.ListDef(key, levels)
+            return key, max(0, min(level, 9))
+        if htype == "BULLET":
+            key = f"b{hid}"
+            if key not in doc.lists:
+                el = self.head.bullets.get(hid)
+                ch = (el.get("char") if el is not None else "") or "•"
+                if not ch or 0xE000 <= ord(ch[0]) <= 0xF8FF:
+                    ch = "•"
+                doc.lists[key] = ir.ListDef(key, [ir.ListLevel("bullet", ch)] * 10)
+            return key, max(0, min(level, 9))
+        return None, 0
+
+    # -- borders ---------------------------------------------------------------------------------------------------
+
+    def border_fill(self, bid: int) -> tuple[dict, str | None]:
+        el = self.head.border_fills.get(bid)
+        borders: dict[str, ir.Border] = {}
+        fill = None
+        if el is not None:
+            for side, tag in (("left", "leftBorder"), ("right", "rightBorder"), ("top", "topBorder"), ("bottom", "bottomBorder")):
+                b = el.find("{%s}%s" % (HH, tag))
+                if b is not None:
+                    kind = _BORDER.get(b.get("type", "NONE"), "single")
+                    borders[side] = ir.Border(kind, round(_mm(b.get("width")) * 72 / 25.4, 2) if kind != "none" else 0.0,
+                                              _color(b.get("color")) or "#000000")
+            brush = el.find("{%s}fillBrush" % HC)
+            win = brush.find("{%s}winBrush" % HC) if brush is not None else None
+            if win is not None:
+                fill = _color(win.get("faceColor"))
+        return borders, fill
+
+    # -- body ------------------------------------------------------------------------------------------------------
+
+    def section(self, root: ET.Element, first: bool) -> ir.Section:
+        sec = ir.Section()
+        sec_pr = _first(root, "secPr", HP)
+        if sec_pr is not None:
+            self.outline_id = _int(sec_pr.get("outlineShapeIDRef"), 1) or 1
+            pp = sec_pr.find("{%s}pagePr" % HP)
+            if pp is not None:
+                w, h = _int(pp.get("width"), sec.page.width), _int(pp.get("height"), sec.page.height)
+                land = pp.get("landscape") == "NARROWLY"
+                if land and w < h:
+                    w, h = h, w
+                m = pp.find("{%s}margin" % HP)
+                pg = ir.Page(width=w, height=h, landscape=land)
+                if m is not None:
+                    g = lambda k, d: _int(m.get(k), d)  # noqa: E731
+                    pg.left, pg.right, pg.top, pg.bottom = g("left", pg.left), g("right", pg.right), g("top", pg.top), g("bottom", pg.bottom)
+                    pg.header, pg.footer, pg.gutter = g("header", 0), g("footer", 0), g("gutter", 0)
+                sec.page = pg
+            sn = sec_pr.find("{%s}startNum" % HP)
+            if sn is not None and _int(sn.get("page")) > 0:
+                sec.page_start = _int(sn.get("page"))
+        col = _first(root, "colPr", HP)
+        if col is not None:
+            sec.columns = max(1, min(_int(col.get("colCount"), 1), 16))
+            sec.column_gap = _int(col.get("sameGap"))
+        self._sec = sec
+        self._page_num: tuple | None = None
+        sec.blocks = self.paragraphs(list(root.findall("{%s}p" % HP)), 0, top=True)
+        self.page_number_into(sec)
+        return sec
+
+    def page_number_into(self, sec: ir.Section) -> None:
+        pn = self._page_num
+        if not pn or pn[0] == "NONE":
+            return
+        pos, fmt, side = pn
+        align = "left" if pos.endswith("LEFT") else "center" if pos.endswith("CENTER") else "right"
+        if pos.startswith(("OUTSIDE", "INSIDE")):
+            align = "center"
+        nf = {"ROMAN_CAPITAL": "upperRoman", "ROMAN_SMALL": "lowerRoman", "LATIN_CAPITAL": "upperLetter",
+              "LATIN_SMALL": "lowerLetter"}.get(fmt, "decimal")
+        inl: list = []
+        if side:
+            inl.append(ir.Text(side + " "))
+        inl.append(ir.PageField("page", nf))
+        if side:
+            inl.append(ir.Text(" " + side))
+        target = sec.headers if "TOP" in pos else sec.footers
+        kinds = ["default", "even"] if sec.even_odd else ["default"]
+        for k in kinds:
+            para = ir.Paragraph(self.doc.default_style, ir.ParaFmt(align=align), list(inl))
+            target.setdefault(k, []).append(para)
+
+    def paragraphs(self, elements: list[ET.Element], depth: int, top: bool = False) -> list:
+        blocks: list = []
+        for p in elements:
+            self.paragraph(p, depth, blocks, top)
+        return blocks
+
+    def _skip(self, what: str) -> None:
+        self.skipped[what] = self.skipped.get(what, 0) + 1
+
+    def paragraph(self, p: ET.Element, depth: int, out: list, top: bool) -> None:
+        if depth > MAX_DEPTH:
+            self._skip("너무 깊게 중첩된 내용")
+            return
+        head, doc = self.head, self.doc
+        sid = _int(p.get("styleIDRef"))
+        style_id = f"S{sid}" if f"S{sid}" in doc.styles else doc.default_style
+        style = doc.styles[style_id]
+        pf, htype, hid, hlevel = head.para(_int(p.get("paraPrIDRef")))
+        fmt = pf.diff(style.para)
+        if p.get("pageBreak") == "1":
+            fmt.break_before = "page"
+        elif p.get("columnBreak") == "1":
+            fmt.break_before = "column"
+        list_id, list_level = self.list_for(htype, hid, hlevel)
+        outline = min(hlevel + 1, 9) if htype == "OUTLINE" else None
+        cx = _Cx()
+        state = {"first": True, "blocks": False, "first_block": None}
+
+        def emit(inlines: list) -> None:
+            if state["first"]:
+                out.append(ir.Paragraph(style_id, fmt, inlines, list_id, list_level, outline))
+                state["first"] = False
+            else:
+                out.append(ir.Paragraph(style_id, pf.diff(style.para), inlines))
+
+        def blocks(items: list) -> None:
+            """A table (or other block) in the middle of the paragraph: what came before it is its own paragraph."""
+            if cx.base:
+                emit(cx.base)
+                cx.base = []
+            if state["first_block"] is None and state["first"]:
+                state["first_block"] = items[0]
+            state["blocks"] = True
+            out.extend(items)
+
+        for run in p.findall("{%s}run" % HP):
+            cf = head.char(_int(run.get("charPrIDRef"))).diff(style.char)
+            for child in run:
+                name = local(child.tag)
+                if name == "t":
+                    self.text(child, cf, cx.add)
+                elif name == "ctrl":
+                    for inner in child:
+                        self.control(inner, cf, cx, top, depth)
+                elif name == "tbl":
+                    items = self.table(child, depth + 1)
+                    if items:
+                        blocks(items)
+                elif name == "pic":
+                    cap = self.picture(child, cx.add, depth)
+                    cx.after.extend(cap)
+                elif name == "equation":
+                    sc = _first(child, "script", HP)
+                    if sc is not None and sc.text:
+                        cx.add(ir.Text(sc.text, cf))
+                elif name in ("rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "textart", "container",
+                              "ole", "chart", "switch"):
+                    items = self.shape(child, cx.add, depth)
+                    if items:
+                        blocks(items)
+                elif name in ("secPr", "linesegarray"):
+                    pass
+                else:
+                    self._skip(name)
+        cx.close_all()
+        if cx.base or not state["blocks"]:
+            emit(cx.base)
+        elif fmt.break_before and isinstance(state["first_block"], ir.Table):
+            # the paragraph held only a table: the break goes to the first paragraph of its first cell
+            t = state["first_block"]
+            if t.rows and t.rows[0].cells and t.rows[0].cells[0].blocks and isinstance(t.rows[0].cells[0].blocks[0], ir.Paragraph):
+                t.rows[0].cells[0].blocks[0].fmt.break_before = fmt.break_before
+        out.extend(cx.after)
+
+    # -- inline content -------------------------------------------------------------------------------------------
+
+    def text(self, t: ET.Element, cf: ir.CharFmt, add) -> None:
+        if t.text:
+            add(ir.Text(t.text, cf))
+        for sub in t:
+            n = local(sub.tag)
+            if n == "tab":
+                add(ir.Tab(cf))
+            elif n == "lineBreak":
+                add(ir.Br("line", cf))
+            elif n in ("nbSpace", "fwSpace"):
+                add(ir.Text(" " if n == "nbSpace" else " ", cf))
+            elif n == "hyphen":
+                add(ir.Text("­", cf))
+            if sub.tail:
+                add(ir.Text(sub.tail, cf))
+
+    def control(self, c: ET.Element, cf: ir.CharFmt, cx: "_Cx", top: bool, depth: int) -> None:
+        n = local(c.tag)
+        sec = self._sec
+        if n in ("header", "footer"):
+            if not top:
+                return
+            apply = c.get("applyPageType", "BOTH")
+            sub = c.find("{%s}subList" % HP)
+            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+            target = sec.headers if n == "header" else sec.footers
+            if apply == "BOTH":
+                target["default"] = blocks
+            elif apply == "ODD":
+                target["default"] = blocks
+                sec.even_odd = True
+            else:
+                target["even"] = blocks
+                sec.even_odd = True
+        elif n in ("footNote", "endNote"):
+            if self.note_depth >= 1:
+                return
+            sub = c.find("{%s}subList" % HP)
+            self.note_depth += 1
+            try:
+                blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+            finally:
+                self.note_depth -= 1
+            cx.add(ir.Note("footnote" if n == "footNote" else "endnote", blocks))
+        elif n == "autoNum":
+            nt = c.get("numType", "PAGE")
+            fmt_el = c.find("{%s}autoNumFormat" % HP)
+            ftype = fmt_el.get("type", "DIGIT") if fmt_el is not None else "DIGIT"
+            nf = {"ROMAN_CAPITAL": "upperRoman", "ROMAN_SMALL": "lowerRoman", "LATIN_CAPITAL": "upperLetter",
+                  "LATIN_SMALL": "lowerLetter"}.get(ftype, "decimal")
+            if nt == "PAGE":
+                cx.add(ir.PageField("page", nf, cf))
+            elif nt == "TOTAL_PAGE":
+                cx.add(ir.PageField("pages", nf, cf))
+            elif nt in ("FOOTNOTE", "ENDNOTE") and self.note_depth:
+                cx.add(ir.NoteRef())
+            else:
+                cx.add(ir.Text(str(_int(c.get("num"), 1)), cf))
+        elif n == "pageNum":
+            if top:
+                self._page_num = (c.get("pos", "BOTTOM_CENTER"), c.get("formatType", "DIGIT"), c.get("sideChar", ""))
+        elif n == "colPr":
+            if top:
+                sec.columns = max(1, min(_int(c.get("colCount"), 1), 16))
+                sec.column_gap = _int(c.get("sameGap"))
+        elif n == "bookmark":
+            if c.get("name"):
+                cx.add(ir.Bookmark(c.get("name")))
+        elif n == "fieldBegin":
+            target = None
+            if c.get("type") == "HYPERLINK":
+                cmd = ""
+                for sp in c.iter("{%s}stringParam" % HP):
+                    if sp.get("name") == "Command":
+                        cmd = sp.text or ""
+                target = _link_target(cmd) or None
+            cx.open(target)
+        elif n == "fieldEnd":
+            cx.close()
+        elif n in ("newNum", "pageHiding", "pageNumCtrl", "indexmark", "hiddenComment"):
+            pass
+        else:
+            self._skip(n)
+
+    # -- objects ---------------------------------------------------------------------------------------------------
+
+    def picture(self, el: ET.Element, add, depth: int) -> list:
+        """Add the picture to the paragraph; the blocks to put after the paragraph (a caption) are returned."""
+        img = el.find("{%s}img" % HC)
+        got = self.picture_data(img.get("binaryItemIDRef") if img is not None else None)
+        if got is None:
+            self._skip("그림(지원하지 않는 형식이거나 파일이 없음)")
+            return []
+        data, ext = got
+        sz = el.find("{%s}sz" % HP)
+        cur = el.find("{%s}curSz" % HP)
+        w = _int(sz.get("width")) if sz is not None else 0
+        h = _int(sz.get("height")) if sz is not None else 0
+        if not (w and h) and cur is not None:
+            w, h = _int(cur.get("width")), _int(cur.get("height"))
+        if w <= 0 or h <= 0:
+            info = image_info(data)
+            w, h = info.width_px * 75, info.height_px * 75
+        pos = el.find("{%s}pos" % HP)
+        image = ir.Image(data, ext, w, h, True)
+        cm = el.find("{%s}shapeComment" % HP)
+        if cm is not None and cm.text and cm.text.strip():
+            first = cm.text.strip().splitlines()[0]
+            image.alt = "" if first.startswith("그림입니다") else first
+        if pos is not None and pos.get("treatAsChar") != "1":
+            horz, vert = pos.get("horzRelTo", "COLUMN"), pos.get("vertRelTo", "PARA")
+            wrap = {"SQUARE": "square", "TIGHT": "square", "THROUGH": "square", "TOP_AND_BOTTOM": "topbottom",
+                    "BEHIND_TEXT": "behind", "IN_FRONT_OF_TEXT": "front"}.get(el.get("textWrap", "SQUARE"), "square")
+            ho, vo = _int(pos.get("horzOffset")), _int(pos.get("vertOffset"))
+            image.inline = False
+            image.anchor = {
+                "h_rel": "page" if horz in ("PAPER", "PAGE") else "column",
+                "h_align": {"LEFT": "left", "CENTER": "center", "RIGHT": "right"}.get(pos.get("horzAlign", "LEFT")) if ho == 0 else None,
+                "h_off": ho,
+                "v_rel": "page" if vert in ("PAPER", "PAGE") else "paragraph",
+                "v_align": {"TOP": "top", "CENTER": "center", "BOTTOM": "bottom"}.get(pos.get("vertAlign", "TOP"))
+                if vert in ("PAPER", "PAGE") and vo == 0 else None,
+                "v_off": vo, "wrap": wrap}
+        add(image)
+        cap = el.find("{%s}caption" % HP)
+        sub = cap.find("{%s}subList" % HP) if cap is not None else None
+        return self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+
+    def shape(self, el: ET.Element, add, depth: int) -> list:
+        """Text boxes become one-cell tables (returned as blocks); pictures inside shapes are added inline."""
+        name = local(el.tag)
+        if name == "switch":  # a chart / OLE with a fallback picture
+            for pic in el.iter("{%s}pic" % HP):
+                self.picture(pic, add, depth)
+                return []
+            self._skip("차트/개체")
+            return []
+        items: list = []
+        drew = False
+        for dt in el.iter("{%s}drawText" % HP):
+            sub = dt.find("{%s}subList" % HP)
+            if sub is None:
+                continue
+            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1)
+            if not blocks:
+                continue
+            sz = el.find("{%s}sz" % HP)
+            width = _int(sz.get("width")) if sz is not None else 0
+            if width <= 0:
+                width = 20000
+            border = ir.Border("single", 0.5, "#000000")
+            cell = ir.Cell(blocks, 0, 0, 1, 1, width, "top", {s: border for s in ("left", "right", "top", "bottom")}, None)
+            items.append(ir.Table([width], [ir.Row([cell])]))
+            drew = True
+            self.doc.warn("글상자는 한 칸짜리 표로 바꾸었습니다")
+        for pic in el.iter("{%s}pic" % HP):
+            self.picture(pic, add, depth)
+            drew = True
+        if not drew:
+            self._skip({"line": "선", "rect": "도형", "ellipse": "도형"}.get(name, "도형/개체"))
+        return items
+
+    # -- tables ----------------------------------------------------------------------------------------------------
+
+    def table(self, tbl: ET.Element, depth: int):
+        if depth > MAX_DEPTH:
+            self._skip("너무 깊게 중첩된 표")
+            return None
+        rows_el = tbl.findall("{%s}tr" % HP)
+        raw: list[tuple[int, int, int, int, int, ET.Element]] = []
+        for ri, tr in enumerate(rows_el):
+            for tc in tr.findall("{%s}tc" % HP):
+                addr = tc.find("{%s}cellAddr" % HP)
+                span = tc.find("{%s}cellSpan" % HP)
+                sz = tc.find("{%s}cellSz" % HP)
+                col = _int(addr.get("colAddr")) if addr is not None else 0
+                row = _int(addr.get("rowAddr")) if addr is not None else ri
+                cs = max(1, _int(span.get("colSpan"), 1)) if span is not None else 1
+                rs = max(1, _int(span.get("rowSpan"), 1)) if span is not None else 1
+                raw.append((row, col, rs, cs, _int(sz.get("width")) if sz is not None else 0, tc))
+        if not raw:
+            return None
+        ncols = max(_int(tbl.get("colCnt")), max(c + s for _r, c, _rs, s, _w, _t in raw))
+        nrows = max(_int(tbl.get("rowCnt")), max(r + s for r, _c, s, _cs, _w, _t in raw))
+        if ncols > 200 or nrows > 5000:
+            self._skip("너무 큰 표")
+            return None
+        widths = _column_widths(raw, ncols)
+        table = ir.Table(widths, [ir.Row() for _ in range(nrows)])
+        sz = tbl.find("{%s}sz" % HP)
+        pos = tbl.find("{%s}pos" % HP)
+        if pos is not None:
+            table.inline = pos.get("treatAsChar") == "1"
+            ha = pos.get("horzAlign", "LEFT")
+            table.align = {"CENTER": "center", "RIGHT": "right"}.get(ha)
+        header_rows = set()
+        for row, col, rs, cs, width, tc in raw:
+            sub = tc.find("{%s}subList" % HP)
+            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+            borders, fill = self.border_fill(_int(tc.get("borderFillIDRef")))
+            va = (sub.get("vertAlign", "TOP") if sub is not None else "TOP")
+            mar = tc.find("{%s}cellMargin" % HP)
+            cell = ir.Cell(blocks, col, row, cs, rs, width or sum(widths[col:col + cs]), {"CENTER": "center", "BOTTOM": "bottom"}.get(va, "top"),
+                           borders, fill, tuple(_int(mar.get(k)) for k in ("left", "right", "top", "bottom")) if mar is not None else None)
+            if row < nrows:
+                table.rows[row].cells.append(cell)
+            sz_el = tc.find("{%s}cellSz" % HP)
+            if rs == 1 and sz_el is not None and _int(sz_el.get("height")) > 0:
+                r = table.rows[row]
+                r.height = max(r.height or 0, _int(sz_el.get("height")))
+            if tc.get("header") == "1":
+                header_rows.add(row)
+        for r in range(nrows):
+            cells = table.rows[r].cells
+            cells.sort(key=lambda c: c.col)
+            if r in header_rows and cells and all(c.row == r for c in cells):
+                table.rows[r].header = True
+        # a header row only counts from the first row on (Word repeats a leading run of heading rows)
+        lead = 0
+        while lead < nrows and table.rows[lead].header:
+            lead += 1
+        for r in range(lead, nrows):
+            table.rows[r].header = False
+        cap = tbl.find("{%s}caption" % HP)
+        result: list = [table]
+        if cap is not None:
+            sub = cap.find("{%s}subList" % HP)
+            if sub is not None:
+                cb = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1)
+                result = (cb + [table]) if cap.get("side", "BOTTOM") == "TOP" else ([table] + cb)
+        return result
+
+
+def _column_widths(raw: list, ncols: int) -> list[int]:
+    widths: list[int | None] = [None] * ncols
+    for _r, col, _rs, cs, w, _t in raw:
+        if cs == 1 and col < ncols and w > 0 and widths[col] is None:
+            widths[col] = w
+    # spanned cells give the rest: distribute what is left of a span over its unknown columns
+    for _ in range(3):
+        for _r, col, _rs, cs, w, _t in raw:
+            if cs > 1 and w > 0 and col + cs <= ncols:
+                known = sum(x or 0 for x in widths[col:col + cs])
+                unknown = [i for i in range(col, col + cs) if widths[i] is None]
+                if unknown and w > known:
+                    share = (w - known) // len(unknown)
+                    for i in unknown:
+                        widths[i] = share
+    return [x if x else 2000 for x in widths]
+
+
+def _link_target(command: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and i + 1 < len(command):
+            out.append(command[i + 1])
+            i += 2
+            continue
+        if c == ";":
+            break
+        out.append(c)
+        i += 1
+    target = "".join(out)
+    return target[:-2] if target.endswith("|-") else target
+
+
+def read(data: bytes) -> ir.Doc:
+    """The model of an HWPX (or HWP 5.0) document."""
+    from .safe import read_zip
+
+    package = hwpx_bytes(data)
+    try:
+        files = read_zip(package)
+    except OfficeError:
+        raise
+    if "Contents/header.xml" not in files:
+        raise OfficeError("not an HWPX package: no Contents/header.xml")
+    doc = ir.Doc()
+    r = _Reader(files, doc)
+    r.read_manifest()
+    r.read_styles()
+    names = sorted((n for n in files if re.fullmatch(r"Contents/section\d+\.xml", n)),
+                   key=lambda n: int(re.findall(r"\d+", n)[0]))
+    for i, name in enumerate(names):
+        doc.sections.append(r.section(parse_xml(files[name], name), i == 0))
+    if not doc.sections:
+        doc.sections.append(ir.Section())
+    for what, n in r.skipped.items():
+        doc.warn(f"{what} {n}개는 내보내지 않았습니다")
+    return doc
