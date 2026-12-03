@@ -49,6 +49,7 @@ import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
 import { setupDrawlibUi } from './drawlib.js';
+import { setupLabelsUi } from './labels.js';
 import { setupCompareUi } from './compare.js';
 import { setupPrivacyUi, privacyNotice } from './privacy.js';
 import { setupHistoryUi } from './history.js';
@@ -754,6 +755,10 @@ setupMergeUi({
   editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
   pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
   confirmOpen: () => !editor.dirty || confirm('메일 머지 결과를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
+});
+setupLabelsUi({
+  editor, registry, toast, call, getInfo: () => state.info, show: payload => show(payload), pickFile: o => pickPath('pick', o),
+  confirmOpen: () => !editor.dirty || confirm('라벨 문서를 새 문서로 열면 지금 문서의 저장하지 않은 변경은 사라집니다. 계속할까요?'),
 });
 const memoUi = setupMemoUi({ editor, toast, $ });
 setupBoilerplateUi({ editor, toast });
