@@ -21,6 +21,9 @@ import { installMarks } from './marks.js';
 import { installMemo } from './memo.js';
 import { installTextObj } from './textobj.js';
 import { installBoilerplate } from './boilerplate.js';
+import { installEditConv } from './editconv.js';
+import { installDropCap } from './dropcap.js';
+import { installAutoCorrect } from './autocorrect.js';
 import { installTrack } from './track.js';
 
 const PX = 96 / 7200; // CSS px per HWPUNIT at 100%
@@ -1051,7 +1054,9 @@ export class Editor {
     e.preventDefault();
     const frag = this.selectedFragment();
     e.clipboardData.setData('text/plain', frag.text);
-    e.clipboardData.setData(MIME, JSON.stringify({ doc: this.docId, shapes: this.doc.charShapes.length, chunks: frag.chunks, paraShapes: frag.shapes }));
+    const raw = JSON.stringify({ doc: this.docId, shapes: this.doc.charShapes.length, chunks: frag.chunks, paraShapes: frag.shapes });
+    e.clipboardData.setData(MIME, raw);
+    this.lastCopy = { text: frag.text, raw }; // 골라 붙이기 (js/editconv.js) when the system clipboard cannot be read
     if (cut) {
       const r = this.withoutSelection();
       this.commit(r.doc, { anchor: r.pos, focus: r.pos });
@@ -1067,24 +1072,8 @@ export class Editor {
       this.onPasteImage(image);
       return;
     }
-    const raw = e.clipboardData.getData(MIME);
-    if (raw) {
-      try {
-        const data = JSON.parse(raw);
-        if (data.doc === this.docId && data.shapes <= this.doc.charShapes.length) {
-          const { doc, pos } = this.withoutSelection();
-          const keys = M.controlKeys(doc);
-          const chunks = data.chunks.map(items => items.filter(it => 't' in it || !keys.has(it.c)));
-          const r = M.insertChunks(doc, pos, chunks, data.paraShapes);
-          this.commit(r.doc, { anchor: r.pos, focus: r.pos });
-          return;
-        }
-      } catch (err) {
-        console.warn('paste', err);
-      }
-    }
-    const text = e.clipboardData.getData('text/plain');
-    if (text) this.insertText(text);
+    this.pasteSource({ html: e.clipboardData.getData('text/html'), text: e.clipboardData.getData('text/plain'),
+      raw: e.clipboardData.getData(MIME) }, 'keep'); // js/editconv.js
   }
 
   // -------------------------------------------------------------- events --
@@ -1368,6 +1357,9 @@ installMarks(Editor);
 installMemo(Editor);
 installTextObj(Editor);
 installBoilerplate(Editor);
+installEditConv(Editor);
+installDropCap(Editor);
+installAutoCorrect(Editor);
 installTableProps(Editor);
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);

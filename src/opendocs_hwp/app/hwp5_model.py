@@ -30,6 +30,7 @@ from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
+from .. import dropcap as DC
 from .. import ole as OLE
 import xml.etree.ElementTree as ET
 from .hwpx_model import mat_mul, table_shell
@@ -497,6 +498,14 @@ def object_common(data: bytes) -> dict:
 SX_ARC_TYPES = ("NORMAL", "PIE", "CHORD")
 
 
+def _description(data: bytes) -> str:
+    """The object description (개체 설명문) of an object CTRL_HEADER: a WORD length and the WCHARs at offset 44."""
+    if len(data) < 46:
+        return ""
+    (n,) = struct.unpack_from("<H", data, 44)
+    return data[46:46 + 2 * n].decode("utf-16-le", "replace") if len(data) >= 46 + 2 * n else ""
+
+
 def _oid(data: bytes) -> int:
     """The instance id of a drawing object (CTRL_HEADER offset 36), which connect lines refer to."""
     return struct.unpack_from("<I", data, 36)[0] if len(data) >= 40 else 0
@@ -865,6 +874,9 @@ class Hwp5Adapter:
                         lists = []
                 if lists:
                     item["lists"] = lists
+                dropcap = DC.style_of(None, _description(data))
+                if dropcap and item.get("shape", {}).get("text"):
+                    item["dropcap"] = dropcap
                 if comp is not None:
                     try:
                         xf = self._transform(comp)

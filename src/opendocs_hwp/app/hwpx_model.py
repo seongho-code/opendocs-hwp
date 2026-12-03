@@ -35,6 +35,7 @@ from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
 from .. import chart as CH
+from .. import dropcap as DC
 from .. import ole as OLE
 from . import sections as secs
 from . import masterpage as MP
@@ -729,6 +730,10 @@ class HwpxAdapter:
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
+            note = el.find(HP + "shapeComment")
+            dropcap = DC.style_of(el.get("dropcapstyle"), note.text if note is not None else None)
+            if dropcap and item["shape"].get("text"):
+                item["dropcap"] = dropcap
             xf = self._transform(el)
             del xf["m"], xf["orig"]  # a shape carries its matrix in ``shape.m``
             item.update(xf)

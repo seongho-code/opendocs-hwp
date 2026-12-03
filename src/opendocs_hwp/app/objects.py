@@ -30,6 +30,7 @@ from ..hwpx.section import WriteContext
 from ..hwpx.xmlwriter import Element
 from ..hwp5 import shape_ext as SX
 from . import shapes3 as S3
+from .. import dropcap as DC
 from .common import BORDER_TYPES, EditError
 
 HP = "{%s}" % ns.HP
@@ -350,6 +351,13 @@ def check_new_shape(it: dict) -> dict:
             raise EditError("bad vertical alignment")
     elif any(not lst.get("caption") for lst in it.get("lists") or ()):
         raise EditError("only a text box holds paragraph lists")
+    dropcap = it.get("dropcap")
+    if dropcap is not None:
+        if dropcap not in DC.DROPCAPS:
+            raise EditError(f"bad drop cap style: {dropcap!r}")
+        if not spec["text"] or spec["inline"]:
+            raise EditError("a drop cap is a floating text box")
+        spec["dropcap"] = dropcap
     return spec
 
 
@@ -413,7 +421,8 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     pos = spec.get("pos") or {}
     attrs = {"id": oid, "zOrder": ctx.new_z(), "numberingType": "PICTURE" if not level else "NONE",
              "textWrap": pos.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": pos.get("textFlow", "BOTH_SIDES"),
-             "lock": 0, "dropcapstyle": "None", "href": "", "groupLevel": level, "instid": oid}
+             "lock": 0, "dropcapstyle": spec.get("dropcap") or "None", "href": "", "groupLevel": level,
+             "instid": oid}
     if typ == "rect":
         attrs["ratio"] = spec["radius"]
     elif typ == "ellipse":
@@ -483,7 +492,8 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
                       "horzRelTo": p["horzRelTo"], "vertAlign": p["vertAlign"], "horzAlign": p["horzAlign"],
                       "vertOffset": p["vertOffset"], "horzOffset": p["horzOffset"]})
     el.sub("hp:outMargin", dict(zip(("left", "right", "top", "bottom"), spec["outMargin"])))
-    el.sub("hp:shapeComment", children=[DESCRIPTIONS["textbox" if spec["text"] else typ]])
+    el.sub("hp:shapeComment", children=[DC.comment(spec["dropcap"]) if spec.get("dropcap")
+                                         else DESCRIPTIONS["textbox" if spec["text"] else typ]])
     return el
 
 

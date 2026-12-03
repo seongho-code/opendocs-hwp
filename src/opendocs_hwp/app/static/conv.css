@@ -1,0 +1,10 @@
+/* Dialogs of the editing conveniences: 조판 부호 지우기, 골라 붙이기, 빠른 교정, 문단 첫 글자 장식 */
+.ctl-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 8px 0; }
+.ctl-row { display: flex; align-items: center; gap: 4px; }
+.ctl-row .ctl-count { color: var(--muted); }
+.ac-table { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+.ac-table table { width: 100%; border-collapse: collapse; }
+.ac-table th { text-align: left; font-weight: 600; font-size: 12px; padding: 4px 6px; position: sticky; top: 0; background: #f6f7fb; }
+.ac-table td { padding: 2px 4px; }
+.ac-table input[type="text"] { width: 100%; box-sizing: border-box; font: inherit; padding: 2px 4px; }
+.ac-tools { display: flex; gap: 6px; padding: 6px; }

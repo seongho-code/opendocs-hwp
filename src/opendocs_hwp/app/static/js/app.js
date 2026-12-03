@@ -39,6 +39,7 @@ import { setupDraw3Ui } from './draw3.js';
 import { setupEquationUi } from './equation.js';
 import { setupMemoUi } from './memo.js';
 import { setupBoilerplateUi } from './boilerplate.js';
+import { setupConvUi } from './editconv.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupTableResize } from './table-resize.js';
@@ -657,6 +658,7 @@ setupChartUi(editor);
 setupMarksUi({ editor, toast, $ });
 const memoUi = setupMemoUi({ editor, toast, $ });
 setupBoilerplateUi({ editor, toast });
+setupConvUi({ editor, toast });
 setupTableResize(editor);
 editor.onNotice = message => toast(message, 'error');
 
