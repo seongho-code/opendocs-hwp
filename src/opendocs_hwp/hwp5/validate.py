@@ -89,8 +89,11 @@ def validate_hwp(source: str | PathLike | bytes) -> list[Issue]:
                       key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
     if not sections:
         error("BodyText", "no sections")
-    storage_ids = {struct.unpack_from("<H", r.data, 2)[0] for r in docinfo
-                   if r.tag == R.TAG_BIN_DATA and len(r.data) >= 4 and struct.unpack_from("<H", r.data)[0] & 0xF != 0}
+    bins = [r for r in docinfo if r.tag == R.TAG_BIN_DATA and len(r.data) >= 2]
+    storage_ids = {struct.unpack_from("<H", r.data, 2)[0] for r in bins
+                   if len(r.data) >= 4 and struct.unpack_from("<H", r.data)[0] & 0xF != 0}
+    # a LINK record (type 0) has no storage id; it is referred to by its place in the list [추정]
+    storage_ids |= {k + 1 for k, r in enumerate(bins) if struct.unpack_from("<H", r.data)[0] & 0xF == 0}
     videos = 0
     for stream in sections:
         recs = records(stream)

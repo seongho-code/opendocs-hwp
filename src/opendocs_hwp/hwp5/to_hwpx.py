@@ -114,8 +114,9 @@ def _binaries(hwp: HwpFile, head: Head, warnings: list[str]) -> list[BinaryItem]
     out = []
     for bin_id, item in head.bins.items():
         if item["kind"] == "link":
-            if bin_id in head.used_bins:
-                raise R.HwpError("a picture is linked to a file outside the document; only embedded pictures convert")
+            if bin_id in head.used_bins:  # listed with isEmbeded="0" and the path as href, as 한글 writes a linked video
+                ext = item["ext"]
+                out.append(BinaryItem(item["id"], ext, "image/" + ext, b"", embedded=False, link=item["href"]))
             continue
         wanted = f"{item['stream']}{item['ext']}".lower()
         name = streams.get(wanted) or next((s for low, s in streams.items() if low.startswith(item["stream"].lower())), None)

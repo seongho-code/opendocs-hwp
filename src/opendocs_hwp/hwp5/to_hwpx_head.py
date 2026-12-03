@@ -205,12 +205,17 @@ class Head:
         record that names the ``BinData/BINnnnn`` stream), never to the record's position in the list; the two are
         the same in most files and differ in a file whose ids do not run 1, 2, 3 ... in record order."""
         out: dict[int, dict] = {}
+        links = []
         for k, r in enumerate(self.by_tag.get(R.TAG_BIN_DATA, [])):
             rd = Rd(r.data)
             attr = rd.u16()
             kind = attr & 0xF
-            if kind == 0:  # a link to a file outside the document
-                out[-(k + 1)] = {"kind": "link", "index": k}
+            if kind == 0:  # a link to a file outside the document: absolute path, then relative path [스펙 표 17]
+                try:
+                    paths = [rd.wstr(), rd.wstr()]
+                except Exception:
+                    paths = ["", ""]
+                links.append((k, paths[0] or paths[1]))
                 continue
             bin_id = rd.u16()
             ext = rd.wstr().lower().lstrip(".") if kind == 1 and rd.left() >= 2 else ("ole" if kind == 2 else "")
@@ -219,6 +224,14 @@ class Head:
             name = f"ole{n}" if kind == 2 else f"video{n}" if ext in ("mp4", "webm", "mov", "avi", "wmv") else f"image{n}"
             out[bin_id] = {"kind": "embed" if kind == 1 else "storage", "id": name, "ext": ext, "compress": attr >> 4 & 3,
                            "stream": f"BinData/BIN{bin_id:04X}.", "href": f"BinData/{name}.{ext}"}
+        # A link has no storage id; it is referred to by its place in the list (1-based) [추정: our writer numbers
+        # every item that way]. One whose place is taken by a storage id stays unreachable, as before.
+        for k, path in links:
+            ext = path.rsplit(".", 1)[-1].lower() if "." in path.replace("\\", "/").rsplit("/", 1)[-1] else "bin"
+            n = len(out) + 1
+            name = f"video{n}" if ext in ("mp4", "webm", "mov", "avi", "wmv") else f"image{n}"
+            out[k + 1 if k + 1 not in out else -(k + 1)] = {"kind": "link", "index": k, "id": name, "ext": ext,
+                                                            "href": path}
         return out
 
     def bin_ref(self, bin_id: int) -> str:
@@ -230,7 +243,7 @@ class Head:
 
     def fill_bin_ref(self, bin_id: int) -> str | None:
         """Like :meth:`bin_ref` for an image fill; one that points at a linked or missing file is dropped with a warning."""
-        if bin_id in self.bins:
+        if bin_id in self.bins and self.bins[bin_id]["kind"] != "link":
             return self.bin_ref(bin_id)
         self.warnings.append(f"an image fill refers to BinData {bin_id}, which is not an embedded picture; the image was dropped")
         return None

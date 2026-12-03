@@ -215,6 +215,7 @@ class DocInfoWriter:
         self.track_changes = track_changes
         self.section_count = section_count
         self.bin_items = bin_items  # (manifest id, extension) in BinData order
+        self.links: dict[str, str] = {}  # manifest id -> path of a linked file (a LINK record, no stream)
         ref = head.find(HH + "refList")
         self.ref = ref if ref is not None else ET.Element(HH + "refList")
         self.fonts = {lang: [] for lang in LANGS}
@@ -254,7 +255,11 @@ class DocInfoWriter:
             len(self.bullets), len(self.para_prs), len(self.styles), 0, len(self.changes), len(self.authors)]
         out = [_rec(R.TAG_DOCUMENT_PROPERTIES, 0, props),
                _rec(R.TAG_ID_MAPPINGS, 0, struct.pack("<18i", *counts))]
-        for k, (_, ext) in enumerate(self.bin_items):
+        for k, (bid, ext) in enumerate(self.bin_items):
+            if bid in self.links:  # LINK (type 0): absolute path, relative path [스펙 표 17]; we only know one path
+                path = self.links[bid]
+                out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<H", 0x0000) + _wstr(path) + _wstr(path)))
+                continue
             if ext == "ole":  # STORAGE (type 2), storage id k+1 and the extension as 한글 writes it [관찰: basic_ole.hwp]
                 out.append(_rec(R.TAG_BIN_DATA, 1, struct.pack("<HH", 0x0002, k + 1) + _wstr("OLE")))
                 continue
@@ -1640,9 +1645,15 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     pkg = HwpxPackage.open(source)
     head = pkg.xml(pkg.header_name()).root
     sections = [pkg.xml(name).root for name in pkg.section_names()]
-    binaries = [m for m in pkg.manifest() if m.href.startswith("BinData/") and m.href in pkg]
-    bin_items = [(m.id, m.href.rsplit(".", 1)[-1].lower()) for m in binaries]
+    # embedded files, and linked ones (isEmbeded="0", the href a path outside the package: 한글 writes a linked
+    # video this way); a link becomes a LINK record that takes its place in the numbering but has no stream
+    binaries = [m for m in pkg.manifest()
+                if (m.href.startswith("BinData/") and m.href in pkg)
+                or (m.element.get("isEmbeded") == "0" and m.href not in pkg and not m.href.startswith("Contents/"))]
+    links = {m.id: m.href for m in binaries if m.href not in pkg}
+    bin_items = [(m.id, m.href.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()) for m in binaries]
     info = DocInfoWriter(head, len(sections), bin_items, track_changes)
+    info.links = links
     # a picture refers to the storage id of its BIN_DATA record; the records written above get 1, 2 ... in this order
     writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
 
@@ -1668,6 +1679,8 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     info.bin_items += [(f"chart{n + 1}", "ole") for n in range(len(writer.new_bins))]
     cfb.write("DocInfo", stream(info.records()))
     for k, m in enumerate(binaries):
+        if m.id in links:
+            continue
         data = pkg.read(m.href)
         name = f"BinData/BIN{k + 1:04X}." + ("OLE" if bin_items[k][1] == "ole" else bin_items[k][1])
         cfb.write(name, R.compress(data) if compress and bin_items[k][1] not in VIDEO_EXTS else data)

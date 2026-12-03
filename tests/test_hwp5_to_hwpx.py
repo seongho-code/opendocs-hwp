@@ -66,6 +66,9 @@ def normalize(model: dict, adapter, other: dict) -> dict:
                     continue
                 if k == "src":  # the storage id of HWP5 and the manifest id of HWPX name the same picture
                     out[k] = digest(v)
+                elif k in ("file", "poster") and path.endswith("/video") and v:  # the same, for a video
+                    d = digest(v)  # a linked video file is in neither package: compare that it is missing in both
+                    out[k] = "missing" if d.startswith("missing:") else d
                 elif isinstance(v, float):
                     out[k] = round(v, 6)  # OWPML stores matrices as text
                 else:

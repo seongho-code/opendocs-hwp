@@ -2142,7 +2142,7 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - **HWPX**: `hp:video`. 속성 `videotype`(`Local`/`Web`), `fileIDRef`(manifest의 동영상 항목), `imageIDRef`(manifest의 포스터), `tag`(웹)이고 공통 개체 속성과 `offset/orgSz/curSz/flip/rotationInfo/renderingInfo` + `sz/pos/outMargin`을 둡니다.
   **[관찰]**: 한글이 저장한 hwpxlib의 `testFile/reader_writer/SimpleVideo.hwpx`의 `hp:video`도 같은 속성 이름·순서, `videotype="Local"`이고 끝에 `hp:shapeComment`("동영상입니다.")가 있습니다.
   다른 점: 한글은 동영상 항목을 `imageN` id, `media-type="image/avi"`처럼 `image/확장자`로 올리고, 이 표본은 동영상을 파일 밖에 연결(`isEmbeded="0"`, href는 만든 사람 컴퓨터의 절대 경로)했습니다.
-  이 편집기가 쓴 `videoN`·`video/mp4` 항목도 한글 뷰어에서 포스터와 재생 단추가 보입니다(2026-12-03 확인). 연결된 동영상은 읽고 HWPX로 다시 저장할 수 있지만 HWP 5.0으로 바꾸기는 아직 거절합니다(연결 BinData 미구현).
+  이 편집기가 쓴 `videoN`·`video/mp4` 항목도 한글 뷰어에서 포스터와 재생 단추가 보입니다(2026-12-03 확인). 연결된 동영상은 HWP 5.0으로 바꿀 때 LINK 종류 BIN_DATA 기록(속성 종류 0, 절대 경로·상대 경로 [스펙 표 17], 우리는 같은 경로를 두 번 씀)이 되고 BinData 흐름은 없습니다. 동영상은 이 기록을 목록 순서 번호(1부터)로 가리킵니다 [추정: 연결 항목의 번호 매김을 보여 주는 한글 표본이 없음]. HWP 5.0 → HWPX는 그 기록을 다시 `isEmbeded="0"`·href=경로인 매니페스트 항목으로 만듭니다. 한글 뷰어에서 연결 기록이 든 HWP를 열어 보는 확인은 남았습니다.
   읽을 때는 `videotype`/`videoType` 대소문자를 가리지 않습니다. 파일은 `BinData/videoN.mp4`로 manifest에 `video/mp4` 등으로 올립니다(`content.hpf`의 `media-type`).
 - 웹 동영상의 `tag`는 스펙대로 "웹 태그"입니다. 편집기는 주소(URL)나 퍼가기(embed) 코드를 그대로 `tag`에 넣고, 화면용 `url`은 그 안의 첫 `http(s)://` 주소입니다. 한글이 `tag`에 어떤 형식(주소만, `<iframe>` 코드)을 기대하는지는 모릅니다 [추정].
 
