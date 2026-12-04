@@ -13,6 +13,12 @@ from test_editor_track import FORMATS, check, sample_file, shown, tracked_file
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
+@pytest.fixture(autouse=True)
+def _keep_hwp_records(server):
+    """These tests make tracked files with the editor protocol, .hwp ones too (the dialog test turns the policy on)."""
+    server.session.keep_hwp_track = True
+
+
 DRAWN = "[...document.querySelectorAll('.page svg.content text')].map(t => t.textContent).join('').replace(/\\s/g, '')"
 SHOWN = """(p => editor.doc.sections[0].paragraphs[p].items.filter(i => 't' in i || i.kind === 'marker')
   .map(i => 't' in i ? i.t : `<${i.name}${i.tc}>`).join(''))"""
@@ -237,4 +243,28 @@ def test_recording_a_replaced_selection_and_the_author_dialog(server, chrome, tm
     page.save()
     out = check(path, hwp)
     assert [a["name"] for a in out["track"]["authors"]] == ["이몽룡"]
+    assert page.errors() == []
+
+
+def test_saving_tracked_changes_as_hwp_asks_final_or_original(server, chrome, tmp_path):
+    path, _ = tracked_file(server, tmp_path, True)
+    server.session.keep_hwp_track = False  # the default policy
+    before = path.read_bytes()
+    page = Page(chrome, server, path)
+    assert doc_shown(chrome).startswith("안녕<deleteBegin1>")
+    chrome.js("window.onSaveAnswer = editor.onSaveRequest(false); 1")  # Ctrl+S
+    chrome.wait("!!document.getElementById('track-choice-dialog')")
+    assert path.read_bytes() == before  # nothing was written
+    # cancel: still dirty-as-before, the document keeps its changes
+    click_button(chrome, "track-choice-cancel")
+    chrome.wait("!document.getElementById('track-choice-dialog')")
+    assert doc_shown(chrome).startswith("안녕<deleteBegin1>") and path.read_bytes() == before
+    # the original text
+    chrome.js("editor.onSaveRequest(false); 1")
+    chrome.wait("!!document.getElementById('track-choice-dialog')")
+    click_button(chrome, "track-choice-original")
+    chrome.wait("!editor.dirty && !document.getElementById('track-choice-dialog')")
+    assert doc_shown(chrome) == "안녕하세요 세계끝"  # the screen agrees with the file
+    out = check(path, True)
+    assert shown(out["sections"][0]["paragraphs"][0]["items"]) == "안녕하세요 세계끝"
     assert page.errors() == []
