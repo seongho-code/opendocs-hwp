@@ -75,3 +75,31 @@ def test_the_column_definition_may_come_before_the_section_definition():
     with pytest.raises(EditError):  # after text it is not the section's definition
         sections.check_model({"sections": [{"key": "s0", "paragraphs": [
             {"key": "p0", "items": [{"t": "글"}, {"kind": "secd", "c": "c0"}]}]}]})
+
+
+def _with_stored_lines(xml: str, text: str, starts: list[int]) -> str:
+    """The paragraph 가나다라 with ``text`` as its hp:t content and line segments starting at ``starts``."""
+    segs = "".join(f'<hp:lineseg textpos="{t}" vertpos="{k * 1600}" vertsize="1000" textheight="1000" baseline="850" '
+                   f'spacing="600" horzpos="0" horzsize="42520" flags="393216"/>' for k, t in enumerate(starts))
+    return xml.replace("<hp:t>가나다라</hp:t></hp:run>",
+                       f"<hp:t>{text}</hp:t></hp:run><hp:linesegarray>{segs}</hp:linesegarray>", 1)
+
+
+@pytest.mark.parametrize("text, starts, expect", [
+    # 가나 highlighted, the second line starting at 다: model offsets begin 0, 가 1, 나 2, end 3, 다 4, 라 5
+    ('<hp:markpenBegin color="#FFFF00"/>가나<hp:markpenEnd/>다라', [0, 2], [0, 4]),
+    # the second line starting inside the highlight, at 다: 가 0, begin 1, 나 2, 다 3, end 4, 라 5
+    ('가<hp:markpenBegin color="#FFFF00"/>나다<hp:markpenEnd/>라', [0, 2], [0, 3]),
+    # the highlight beginning where the second line begins goes with that line
+    ('가나<hp:markpenBegin color="#FFFF00"/>다라<hp:markpenEnd/>', [0, 2], [0, 2]),
+])
+def test_highlighter_marks_take_no_text_position_in_stored_lines(text, starts, expect):
+    from opendocs_hwp.app.server import load
+    doc = HwpxDocument()
+    doc.add_paragraph("앞")
+    doc.add_paragraph("가나다라")
+    hwpx = _patch_section(doc.to_bytes(), lambda s: _with_stored_lines(s, text, starts))
+    model = load(hwpx).export()
+    para = next(p for p in model["sections"][0]["paragraphs"]
+                if "가" in "".join(it.get("t", "") for it in p["items"]))
+    assert [line["start"] for line in para["lines"]] == expect

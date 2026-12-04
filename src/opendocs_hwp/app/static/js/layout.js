@@ -2214,7 +2214,10 @@ export function flatten(page, env) {
     // [관찰] a page number at the bottom sits on the bottom of the footer area (한글 preview of a file with 쪽 번호
     // 가운데 아래: the digits' center is 6.8 pt above the footer's lower edge, our old place was 21 pt higher);
     // the baseline is 0.33 em above the edge. The top positions keep the old, centered place [추정].
-    const y = pos.startsWith('TOP') ? box.y + box.h / 2 + size * 0.35 : box.y + box.h - size * 0.33;
+    // [관찰] a 한글-saved form with a 0 footer margin: the number hangs below the body into the bottom margin, its
+    // baseline 1.45 em below the footer area's top; so a footer area too short for the number does not push it up.
+    const y = pos.startsWith('TOP') ? box.y + box.h / 2 + size * 0.35
+      : Math.max(box.y + box.h - size * 0.33, box.y + size * 1.45);
     const anchor = pos.endsWith('LEFT') ? 'start' : pos.endsWith('RIGHT') ? 'end' : 'middle';
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
     out.push({ k: 'text', x, y, text, cs, anchor });

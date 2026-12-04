@@ -203,6 +203,9 @@ def table_shell(item: dict) -> ET.Element:
     return tbl
 
 
+# hp:t children that take no text position in a line segment's textpos
+ZERO_WIDTH_MARKS = frozenset({"markpenBegin", "markpenEnd"})
+
 class HwpxAdapter:
     format = "hwpx"
 
@@ -606,21 +609,27 @@ class HwpxAdapter:
         self.baseline[key] = shallow(paragraph)
         cache = p.find(HP + "linesegarray")
         if cache is not None and len(cache):
-            # text positions count like HWP 5.0: a tab or any control takes 8
+            # text positions count like HWP 5.0: a tab or any control takes 8, except the highlighter's begin and end
+            # marks, which take none ([관찰] a 한글-saved form: the line after "<markpenBegin/>…<markpenEnd/>…" starts
+            # at the text length; in HWP 5.0 the highlighter is a range tag outside the text)
             offsets: dict[int, int] = {}
             wpos = moff = 0
             for it in items:
-                if "c" in it:
-                    offsets[wpos] = moff
+                if "c" in it and it.get("kind") == "marker" and it.get("name") in ZERO_WIDTH_MARKS:
+                    if it["name"] == "markpenBegin":  # a line that starts here starts with it; an end mark stays behind
+                        offsets.setdefault(wpos, moff)
+                    moff += 1
+                elif "c" in it:
+                    offsets.setdefault(wpos, moff)
                     wpos += 8
                     moff += 1
                 else:
                     for ch in it["t"]:
-                        offsets[wpos] = moff
+                        offsets.setdefault(wpos, moff)
                         n = 2 if ord(ch) > 0xFFFF else 1
                         wpos += 8 if ch == "\t" else n
                         moff += n
-            offsets[wpos] = moff
+            offsets.setdefault(wpos, moff)
             segs = [tuple(_int(s.get(k)) for k in ("textpos", "vertpos", "vertsize", "textheight", "baseline",
                                                    "spacing", "horzpos", "horzsize", "flags")) for s in cache]
             lines = line_list(segs, offsets)

@@ -6,11 +6,13 @@ Skipped when Chrome or Chromium is not installed (see test_editor_e2e.py).
 
 from __future__ import annotations
 
+import re
 import threading
 
 import pytest
 
 from cdp import Chrome, CDPError, find_chrome
+from helpers import read_part, rebuild_zip
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer
 from test_editor_e2e import Page
@@ -94,6 +96,37 @@ def test_page_number_sits_on_the_bottom_of_the_footer_area(server, chrome, tmp_p
     assert abs(got["y"] - (got["bottom"] - got["size"] * 0.33)) < 0.5
     assert got["y"] > got["mid"] + got["size"]
 
+
+
+def test_page_number_hangs_below_a_footer_area_too_short_for_it(server, chrome, tmp_path):
+    """[관찰] a 한글-saved form with a 0 footer margin: 쪽 번호 가운데 아래 is drawn below the body, baseline 1.45 em under
+    the footer area's top (not on the last text line); its spaces are 0.5 em moves, not the substitute's space glyph."""
+    path = table_doc(tmp_path / "t.hwpx")
+    xml = read_part(path.read_bytes(), "Contents/section0.xml").decode("utf-8")
+    xml, n = re.subn(r'(<hp:margin [^>]*?)footer="\d+"', r'\1footer="0"', xml)
+    assert n == 1
+    path.write_bytes(rebuild_zip(path.read_bytes(), replace={"Contents/section0.xml": xml.encode("utf-8")}))
+    Page(chrome, server, path)
+    got = chrome.js(PATCH + """;(async () => {
+      const L = await import('/js/layout.js');
+      const doc = editor.doc;
+      const sec = doc.sections[0];
+      sec.paragraphs = sec.paragraphs.map((p, k) => k ? p : {...p, items: [...p.items, {kind: 'pageNum', c: 'pn1', cs: 0, pos: 'BOTTOM_CENTER', format: 'DIGIT', sideChar: '-'}]});
+      editor.update();
+      const page = editor.layout.pages[0];
+      const out = L.flatten(page, editor.env);
+      const t = out.find(e => e.k === 'text');
+      const g = page.g;
+      editor.visible.add(0);
+      editor.paintPages();
+      const html = editor.pageEls[0].innerHTML;
+      return {y: t.y, text: t.text, top: g.footerBox.y, h: g.footerBox.h, body: g.body.y + g.body.h,
+              size: editor.env.cs(t.cs).size, dx: [...html.matchAll(/<tspan dx="([0-9.]+)"/g)].map(m => +m[1])};
+    })()""")
+    assert got["h"] == 0 and got["text"] == "- 1 -"
+    assert abs(got["y"] - (got["top"] + got["size"] * 1.45)) < 0.5
+    assert got["y"] > got["body"] + got["size"]
+    assert got["dx"] == [got["size"] * 0.5] * 2
 
 def test_hairline_borders_are_one_device_pixel(server, chrome, tmp_path):
     """[관찰] 한글 draws 0.1/0.12 mm borders as one solid pixel (the stored previews have black 1 px lines)."""
