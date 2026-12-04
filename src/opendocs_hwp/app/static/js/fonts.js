@@ -293,6 +293,17 @@ export function ksWidth(face, ch) {
   return ch === ' ' ? 0.5 : 1;
 }
 
+// The width of the ordinary space (and the no-break space) in em, before 장평 and 자간. [관찰] 한글 gives U+0020 half an em
+// of the drawn size whatever the face when "글꼴에 어울리는 빈칸" (useFontSpace) is off, which is the usual case: 맑은 고딕
+// 20pt with 자간 -14 % has a space advance of 740 = 0.5 em - 0.14 em, while a substitute's own space glyph (0.26 em)
+// would give 246. [추정] With useFontSpace on, the face's own space width is used when the face is installed (a missing
+// face has no width of its own to follow, so it keeps the half em).
+export function spaceEm(face, bold, italic, useFontSpace) {
+  if (!useFontSpace || !face || ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n))) return 0.5;
+  const w = width100(face, bold, italic, ' ') / 100;
+  return w > 0 ? w : 0.5;
+}
+
 export function clearFontCache() {
   ksCache.clear();
   scaleCache.clear();

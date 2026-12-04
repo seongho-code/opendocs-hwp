@@ -4,7 +4,7 @@
 // layoutDocument(doc, env) returns pages; flatten(page) turns a page into an
 // absolute display list used both for drawing and for hit testing.
 
-import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth } from './fonts.js';
+import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth, spaceEm } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
@@ -261,22 +261,34 @@ export function drawSize(shape, lang) {
   return size;
 }
 
+// [관찰] The ordinary space is 0.5 em of the drawn size plus the 자간 (fonts.js spaceEm), whatever face is drawn: 맑은
+// 고딕 bold 20pt with 자간 -14 % advances 720, not the substitute's own 0.26 em space. [추정] 장평 applies to it like to
+// other characters, but not the glyphScale stretch (that corrects a substitute's hangul, not its space). The no-break
+// space (묶음 빈칸, hp:nbSpace, U+00A0) is laid out as the ordinary space. The fixed-width space (고정폭 빈칸, hp:fwSpace,
+// U+2007) is always 0.5 em, as its name says, whatever useFontSpace is. Only U+0020 stretches in a justified line
+// and is dropped at a line end (`space`); the other two are fixed text.
+const NBSP = '\u00a0';
+const FWSP = '\u2007';
+const SHY = '\u00ad';
+
 function charWidth(ch, shape, lang) {
   const size = drawSize(shape, lang);
   const face = faceOf(shape, lang);
   const ratio = (shape.ratio?.[lang] ?? 100) / 100 * glyphScale(face, lang);
   const spacing = (shape.spacing?.[lang] ?? 0) / 100;
-  if (ch === '­') return 0;
-  if (ch === ' ') return size / 2;
+  if (ch === SHY) return 0;
+  if (ch === ' ' || ch === NBSP || ch === FWSP) {
+    const em = ch === FWSP ? 0.5 : spaceEm(face, shape.bold, shape.italic, shape.useFontSpace);
+    return em * size * (shape.ratio?.[lang] ?? 100) / 100 + spacing * shape.size;
+  }
   const ks = ksWidth(face, ch);
   if (ks !== null) return ks * size * ratio + spacing * shape.size;
-  const glyph = ch === ' ' ? ' ' : shownChar(ch);
-  return width100(face, shape.bold, shape.italic, glyph) / 100 * size * ratio + spacing * shape.size;
+  return width100(face, shape.bold, shape.italic, shownChar(ch)) / 100 * size * ratio + spacing * shape.size;
 }
 
 // The 자간 part of a character's advance (the rest is the glyph's own width, which a squeezed line scales).
 function charSpacing(ch, shape, lang) {
-  if (ch === '­' || ch === ' ') return 0;
+  if (ch === SHY) return 0;
   return (shape.spacing?.[lang] ?? 0) / 100 * shape.size;
 }
 
