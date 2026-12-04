@@ -905,6 +905,17 @@ export function layoutParagraph(p, width, env, obs = null) {
   return L;
 }
 
+// [관찰] a paragraph of nothing but a table above/below the text (자리 차지, relative to the paragraph): 한글 puts the
+// table at the paragraph's top, without the paragraph's 문단 위 간격, and the next paragraph's first line right below
+// the table's 바깥 여백, without that paragraph's 문단 위 간격 either (a 한글-saved form with 500 above both: the line
+// after the table is stored exactly 141 = 바깥 여백 below it; another form: the same for the paragraph after). The
+// table is an obstacle the text is pushed past, not a line of its own. Seen in the body, for paragraphs without
+// stored lines (한글 writes none for them); cells keep the old spacing [추정].
+function obstacleOnly(L) {
+  return L.objectOnly && !L.stored && L.blocks.every(b => b.obj.kind === 'table' &&
+    (b.item.pos?.textWrap || 'TOP_AND_BOTTOM') === 'TOP_AND_BOTTOM' && (b.item.pos?.vertRelTo || 'PARA') === 'PARA');
+}
+
 // --------------------------------------------------------------- objects --
 
 const tableCache = new WeakMap();
@@ -1428,6 +1439,7 @@ function layoutCore(doc, env, prev = null) {
   let anchor = null;
   let lastV = null;
   let lastH = 0; // height of that line
+  let pushed = false; // the paragraph above was only a table the text is pushed past (obstacleOnly)
   let dirty = false;
 
   const syncCols = () => {
@@ -1748,7 +1760,7 @@ function layoutCore(doc, env, prev = null) {
     page, pageIdx: page.index, items: page.items.length, notes: page.notes.length, notesH: page.notesH, number: page.number,
     header: page.header, footer: page.footer, pnum: page.pageNum, hide: page.hide, pageNo, headers, footers, pageNum, y, empty,
     col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial, regionForced, regionMeasured, serial,
-    anchor, lastV, lastH, dirty, g, si, wraps,
+    anchor, lastV, lastH, pushed, dirty, g, si, wraps,
   });
   const sameFurniture = (a, b) => a === b || (a.BOTH === b.BOTH && a.ODD === b.ODD && a.EVEN === b.EVEN);
   const sameHide = (a, b) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
@@ -1764,7 +1776,7 @@ function layoutCore(doc, env, prev = null) {
   const liveWraps = list => list.filter(o => o.pg === page.index && o.serial === serial);
   // Is the flow, right now, in the state `o` was taken in?
   const sameState = (o, wraps) => o.pageIdx === page.index && o.y === y && o.pageNo === pageNo && o.empty === empty && o.col === col &&
-    o.cx === cx && o.cw === cw && o.number === page.number && o.serial === serial && o.anchor === anchor && o.lastV === lastV && o.lastH === lastH &&
+    o.cx === cx && o.cw === cw && o.number === page.number && o.serial === serial && o.anchor === anchor && o.lastV === lastV && o.lastH === lastH && o.pushed === pushed &&
     o.dirty === dirty && o.notes === page.notes.length && o.notesH === page.notesH && o.regionTop === regionTop &&
     o.regionMax === regionMax && o.rowTop === rowTop && o.regionSerial === regionSerial && o.regionForced === regionForced &&
     o.regionMeasured === regionMeasured && o.colsKey === colsKey && o.si === si && o.pageNum === pageNum &&
@@ -1799,7 +1811,7 @@ function layoutCore(doc, env, prev = null) {
     delete page.flat;
     delete page.idx;
     ({ pageNo, headers, footers, pageNum, y, empty, col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial,
-      regionForced, regionMeasured, serial, anchor, lastV, lastH, dirty, g, si } = o);
+      regionForced, regionMeasured, serial, anchor, lastV, lastH, pushed, dirty, g, si } = o);
   };
   // The old layout from `o` on is what this one would give: take its pages over.
   // `shift`: {list, by} when paragraphs were added/removed: the entries of that list after them get new indices.
@@ -1901,7 +1913,9 @@ function layoutCore(doc, env, prev = null) {
         }
       }
       activeWraps.push(...mine);
-      y += L.before;
+      const obstacle = obstacleOnly(L);
+      if (!obstacle && !pushed) y += L.before;
+      pushed = obstacle;
       const top = { y, page, x: cx, w: cw, cs: serial };
       let blank = true; // no visible text and no objects: an empty line (한글 lets it stand past the bottom)
       for (const it of p.items) if ('t' in it ? it.t.trim() !== '' : !INVISIBLE.has(it.kind)) { blank = false; break; }
@@ -1990,7 +2004,7 @@ function layoutCore(doc, env, prev = null) {
         if (li === breakAt && !empty) advance();
         putLine(line, li);
       });
-      y += L.after;
+      if (!obstacle) y += L.after;
       for (const f of L.floats) {
         const keep = page;
         page = paraPage;

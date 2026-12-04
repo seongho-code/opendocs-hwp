@@ -154,6 +154,44 @@ def test_a_paper_page_border_is_drawn_around_the_body(server, chrome, tmp_path):
     c = got["CONTENT"]["border"]
     assert (c["x"], c["y"], c["w"]) == (1417, 1417, got["CONTENT"]["width"] - 2834)
 
+
+def test_a_paragraph_of_only_a_table_takes_no_paragraph_spacing(server, chrome, tmp_path):
+    """[관찰] 한글-saved forms: a paragraph holding only a 자리 차지 table (no stored lines) puts the table at the
+    paragraph's top without its 문단 위 간격, and the next paragraph's first line right below the table's 바깥 여백,
+    without its 문단 위 간격 (the stored line after the table is exactly table + margins below the line above)."""
+    doc = HwpxDocument()
+    doc.add_paragraph("위")
+    doc.add_table(3, 1, data=[["표"], ["표"], ["표"]])
+    doc.add_paragraph("아래")
+    path = tmp_path / "t.hwpx"
+    path.write_bytes(doc.to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js(PATCH + """;(async () => {
+      patch(it => it.kind === 'table' ? {...it, inline: false, outMargin: [141, 141, 141, 141],
+        pos: {...(it.pos || {}), textWrap: 'TOP_AND_BOTTOM', vertRelTo: 'PARA', vertOffset: 0}} : it);
+      const shapes = editor.doc.paraShapes;
+      const sec = editor.doc.sections[0];
+      const at = before => {
+        // a paragraph shape of its own for the three body paragraphs (the cells keep theirs)
+        editor.doc.paraShapes = [...shapes, {...shapes[sec.paragraphs[0].ps], before}];
+        sec.paragraphs = sec.paragraphs.map(p => ({...p, ps: shapes.length}));
+        editor.update();
+        const page = editor.layout.pages[0];
+        const paras = sec.paragraphs;
+        const pi = paras.findIndex(p => p.items.some(it => it.t === '아래'));
+        const t = page.items.find(e => e.k === 'table');
+        const below = page.items.find(e => e.k === 'line' && e.pi === pi);
+        const above = page.items.find(e => e.k === 'line' && e.pi === pi - 2);
+        return {table: t.y, below: below.y, above: above.y, h: t.T.h};
+      };
+      return {zero: at(0), five: at(500)};
+    })()""")
+    z, f = got["zero"], got["five"]
+    assert f["above"] - z["above"] == 500  # the line above keeps its own spacing
+    assert f["table"] - z["table"] == 500  # the table: no 문단 위 간격 of its own
+    assert f["below"] - z["below"] == 500  # the line below: none either
+    assert abs(z["below"] - (z["table"] + z["h"] + 141)) < 1
+
 def test_hairline_borders_are_one_device_pixel(server, chrome, tmp_path):
     """[관찰] 한글 draws 0.1/0.12 mm borders as one solid pixel (the stored previews have black 1 px lines)."""
     Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
