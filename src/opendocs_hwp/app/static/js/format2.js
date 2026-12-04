@@ -10,7 +10,7 @@ const LANG_LABELS = ['한글', '영문', '한자', '일어', '외국어', '기�
 export const LINE_SHAPES = [['SOLID', '실선'], ['DOT', '파선'], ['DASH', '점선'], ['DASH_DOT', '일점 쇄선'],
   ['DASH_DOT_DOT', '이점 쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선'], ['DOUBLE_SLIM', '이중선'],
   ['SLIM_THICK', '얇고 굵은 이중선'], ['THICK_SLIM', '굵고 얇은 이중선'], ['SLIM_THICK_SLIM', '삼중선'],
-  ['WAVE', '물결선'], ['DOUBLE_WAVE', '이중 물결선']];
+  ['WAVE', '물결선'], ['DOUBLEWAVE', '이중 물결선']];
 const OUTLINES = [['NONE', '없음'], ['SOLID', '실선'], ['DOT', '점선'], ['THICK', '굵은 실선'], ['DASH', '파선'],
   ['DASH_DOT', '일점 쇄선'], ['DASH_DOT_DOT', '이점 쇄선']];
 const SHADOWS = [['NONE', '없음'], ['DROP', '비연속'], ['CONTINUOUS', '연속']];

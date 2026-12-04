@@ -102,3 +102,40 @@ def test_non_latin_break_meaning():
     assert not any(_bit7(hwp2))
     assert {p["breakNonLatin"] for p in load(hwp2).export()["paraShapes"]} == {"BREAK_WORD"}
     assert 'breakNonLatinWord="BREAK_WORD"' in zipfile.ZipFile(io.BytesIO(convert(hwp2))).read("Contents/header.xml").decode()
+
+
+def test_bare_tab_item_is_hwpunit():
+    """[관찰: 15차 뷰어] a tabItem outside an hp:switch is read by 한글 as HWPUNIT (10500 = 3.7 cm); HWP stores twice that."""
+    doc = HwpxDocument()
+    tab = doc.header.add_tab_pr(TabPr())
+    doc.add_paragraph("가")
+    hwpx = _patch_header(doc.to_bytes(), lambda s: re.sub(
+        r'(<hh:tabPr id="%d"[^>]*?)/>' % tab, lambda m: m.group(1) + '><hh:tabItem pos="10500" type="RIGHT" leader="NONE"/></hh:tabPr>', s, count=1))
+    hwp = hwpx_to_hwp(hwpx)
+    stops = [struct.unpack_from("<iBB", d, 8)[0] for d in _docinfo(hwp, R.TAG_TAB_DEF) if struct.unpack_from("<i", d, 4)[0] == 1]
+    assert stops == [21000]
+    assert any(t["pos"] == 10500 for d in load(hwpx).export()["tabDefs"] for t in d["tabs"])
+    assert any(t["pos"] == 10500 for d in load(hwp).export()["tabDefs"] for t in d["tabs"])
+
+
+def test_double_wave_name_and_tab_switch_rule():
+    """[관찰: 15차 뷰어] OWPML writes the double wave as DOUBLEWAVE (DOUBLE_WAVE draws nothing); in an hp:switch the case
+    (HWPUNIT) value wins over the default branch."""
+    assert "DOUBLEWAVE" in BORDER_TYPES and "DOUBLEWAVE" in LINE_SHAPES and "DOUBLE_WAVE" not in list(BORDER_TYPES)
+    assert BORDER_TYPES.index("DOUBLE_WAVE") == BORDER_TYPES.index("DOUBLEWAVE") == 13  # the old spelling still loads
+    hwpx = _doc(strike="DOUBLE_WAVE", border="DOUBLE_WAVE", leader="DOUBLE_WAVE")
+    model = load(hwpx).export()
+    assert any(c.get("strikeShape") == "DOUBLEWAVE" for c in model["charShapes"] if c.get("strike"))
+    hwp = hwpx_to_hwp(hwpx)
+    header = zipfile.ZipFile(io.BytesIO(convert(hwp))).read("Contents/header.xml").decode()
+    assert 'leader="DOUBLEWAVE"' in header and "DOUBLE_WAVE" not in header
+    doc = HwpxDocument()
+    tab = doc.header.add_tab_pr(TabPr())
+    doc.add_paragraph("가")
+    sw = ('<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar"><hh:tabItem pos="5250" '
+          'type="RIGHT" leader="NONE" unit="HWPUNIT"/></hp:case><hp:default><hh:tabItem pos="21000" type="RIGHT" leader="NONE"/>'
+          '</hp:default></hp:switch>')
+    data = _patch_header(doc.to_bytes(), lambda s: re.sub(
+        r'(<hh:tabPr id="%d"[^>]*?)/>' % tab, lambda m: m.group(1) + ">" + sw + "</hh:tabPr>", s, count=1))
+    stops = [struct.unpack_from("<iBB", d, 8)[0] for d in _docinfo(hwpx_to_hwp(data), R.TAG_TAB_DEF) if struct.unpack_from("<i", d, 4)[0] == 1]
+    assert stops == [10500]

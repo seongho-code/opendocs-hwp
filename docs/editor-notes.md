@@ -2545,12 +2545,20 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
   HWP에서는 테두리 값 2 = 파선, 3 = 점선으로 그려서, 우리 표가 위치로 짝지어 둘을 서로 바꿔 쓰고 있었습니다.
 - 그래서 HWP 값 2 ↔ HWPX `DOT`, 3 ↔ `DASH`. `BORDER_TYPES`(`app/common.py`, `hwp5/writer.py`)는 `NONE, SOLID, DOT, DASH, DASH_DOT, ...`, 밑줄·취소선 모양 `LINE_SHAPES`는 `SOLID, DOT, DASH, ...`(스펙 표 25, 테두리보다 한 칸 앞)로 바꿨습니다.
   변환기(`to_hwpx_head/body/objects`)와 HWP 어댑터가 모두 이 표를 쓰므로 테두리·탭 채움·밑줄/취소선·도형 선·쪽 테두리·단 구분선·각주 구분선이 함께 따라옵니다.
-  취소선·밑줄 모양을 테두리 표에서 한 칸 밀어 같게 짝지은 것은 [추정]입니다(뷰어 이분 탐색으로 확인 중, 아래 표).
+  취소선·밑줄 모양(`LINE_SHAPES`)은 테두리보다 한 칸 앞서고 같은 짝이라는 것을 확인했습니다 [관찰: 15차 뷰어 36pt 이분 탐색 파일, HWP 색인 ↔ HWPX 이름 행마다 같은 그림].
 - 그리기(`charfx.js`, `render.js`, `table-style.js`, `export/html.py`, `office/*`)와 선택 상자(`DOT` = "파선", `DASH` = "점선")도 한글 그림에 맞췄습니다. 차례/찾아보기의 기본 채움 모양은 `DASH`(가는 점), 표 모양 "점선 안쪽"과 라벨 점선 테두리도 `DASH`입니다.
 - 이분 탐색 파일: `tests/`에는 두지 않고 개발 때만 만들었습니다(표 한 장, 행마다 한 종류: 칸 아래 테두리 + 취소선 + 탭 채움; HWPX와 변환한 HWP 한 쌍).
-- 나머지 종류(`LONG_DASH`, `CIRCLE`, `DOUBLE_SLIM`, ...)의 짝은 뷰어 결과로 확인하는 중입니다 [추정: 위치 그대로].
+- 나머지 종류도 위치 그대로가 맞았습니다 [관찰: 15차 뷰어, 테두리·탭 채움·밑줄·취소선]: SOLID, DOT(짧은 파선), DASH(가는 점), DASH_DOT, DASH_DOT_DOT, LONG_DASH(긴 파선), CIRCLE(굵은 점),
+  DOUBLE_SLIM(두 줄), SLIM_THICK(위 가늘고 아래 굵음), THICK_SLIM, SLIM_THICK_SLIM(가늘고 굵고 가늚), WAVE(물결). 편집기 그림(`charfx.js`)이 이미 이 모양과 같습니다.
+- **이중 물결선 이름은 `DOUBLEWAVE`** (밑줄 없음) [관찰: 15차 뷰어]. `DOUBLE_WAVE`로 쓰면 HWPX에서 테두리·탭 채움·밑줄·취소선 모두 아무것도 그려지지 않고, HWP 색인 13(밑줄·취소선은 12)은 이중 물결로 그려집니다.
+  `BORDER_TYPES`/`LINE_SHAPES`(`opendocs_hwp/linenames.py`의 `LineNames`)는 `DOUBLEWAVE`를 쓰고, 옛 철자 `DOUBLE_WAVE`는 읽을 때(`in`, `index`, HWPX 어댑터 `canon`)만 받아 `DOUBLEWAVE`로 바꿉니다.
+- `THICK_3D`, `THICK_3D_REVERS`, `3D`, `3D_REVERS`는 HWPX에서도 HWP(색인 14~17)에서도 아무것도 그려지지 않았습니다 [관찰]. 이름이 다른지 한글이 그리지 않는 값인지는 모릅니다 [추정: 건드리지 않음].
+- **탭 위치 단위** [관찰: 15차 뷰어 `tabpos_bisect`]: HWP `TAB_DEF`의 위치는 HWPUNIT의 2배(저장 10500 = 1.9 cm, 21000 = 3.7 cm). HWPX는 `hp:switch` 밖의 `tabItem`(맨몸)을 HWPUNIT으로 읽고(10500 = 3.8 cm),
+  `hp:switch`가 있으면 `case`(HWPUNIT) 값이 이깁니다(case 5250 / default 10500 → 1.9 cm). 그래서 읽기·쓰기(`hwpx_model.py`, `hwp5/writer.py` `_tab_def`)를 고쳤습니다:
+  맨몸 = HWPUNIT(HWP에는 2배), switch는 case 우선. 이전에는 맨몸 값을 2배로 간주해(추정이었음) 맨몸 `tabItem`을 우리 라이브러리로 쓴 HWP의 탭이 절반 위치에 그려졌습니다.
+  한글이 저장한 HWP/HWPX와 편집기가 쓰는 switch 형태는 원래 맞았습니다.
 
-**시험**: `tests/test_linefix15.py`(HWPX → HWP → HWPX에서 DASH/DOT의 HWP 숫자와 이름, 줄 나눔 비트 7, 새 문서 기본값), `test_editor_format2_e2e.py::test_line_break_modes`(편집기 조판이 `BREAK_WORD` = 어절, `KEEP_WORD` = 글자).
+**시험**: `tests/test_linefix15.py`(HWPX → HWP → HWPX에서 DASH/DOT의 HWP 숫자와 이름, 줄 나눔 비트 7, 새 문서 기본값, 맨몸 탭 단위, `DOUBLEWAVE` 이름과 옛 철자, switch의 case 우선), `test_editor_format2_e2e.py::test_line_break_modes`(편집기 조판이 `BREAK_WORD` = 어절, `KEEP_WORD` = 글자).
 
 ## 개체·필드·변경 추적·스타일 바로잡기 (15차, objfix)
 
