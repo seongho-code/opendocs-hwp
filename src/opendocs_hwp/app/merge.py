@@ -526,6 +526,8 @@ def _clear_last(node: Node) -> None:
 def copy_hwp5(data: bytes, count: int) -> tuple[bytes, int, int]:
     """Like ``copy_hwpx`` for an HWP 5.0 document."""
     ad = Hwp5Adapter(HwpFile.open(data))
+    if ad.memo_list:  # 한글's memos keep their paragraphs at the end of the last section: copies would share them
+        raise MergeError("a template with memos (메모) cannot be copied for a merge: delete the memos first")
     trees = ad.trees
     counter = [_hwp5_top(trees)]
     per_sections = len(trees)

@@ -16,6 +16,8 @@ import pytest
 
 from opendocs_hwp.app import memo, textobj
 from opendocs_hwp.app.server import EditorServer, load
+from opendocs_hwp.hwp5 import memo5 as M5
+from opendocs_hwp.hwp5 import records as R
 from opendocs_hwp.hwp5.document import HwpFile
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.validate import validate_hwpx
@@ -90,7 +92,8 @@ def test_new_memos_with_two_authors(server, tmp_path, hwp):
     back = check(path, hwp)
     found = memos(back)
     assert [(f["author"], f["date"], [text_in(p) for p in f["lists"][0]["paragraphs"]]) for f in found] == [
-        ("홍길동", "2026-12-03 14:05", ["첫 메모"]), ("김철수", "2026-12-04", ["둘째 메모 첫 줄", "둘째 줄"]),
+        ("홍길동", "2026-12-03 14:05", ["첫 메모"]),
+        ("김철수", "2026-12-04 00:00", ["둘째 메모 첫 줄", "둘째 줄"]),  # (the Command has a FILETIME, so a time)
         ("홍길동", "", ["끝"])]
     assert len(of_kind(back, "fieldEnd")) == 3
     assert text_in(back["sections"][0]["paragraphs"][1]).endswith("하나 그리고 둘 점 메모")
@@ -111,22 +114,30 @@ def test_hwpx_encoding_of_a_memo(server, tmp_path):
     save(server, doc, with_items(doc["model"], memo_items("내용", "홍길동", "2026-12-03 14:05")))
     xml = read_part(path.read_bytes(), "Contents/section0.xml").decode()
     assert 'type="MEMO"' in xml and 'editable="1"' in xml
-    assert '<hp:stringParam name="Author">홍길동<' in xml and '<hp:stringParam name="CreateDateTime">2026-12-03 14:05<' in xml
+    # the seven parameters of 한글 2024 [관찰, public description]
+    assert '<hp:parameters cnt="7"' in xml and '<hp:stringParam name="Author">홍길동<' in xml
+    assert '<hp:stringParam name="CreateDateTime">2026-12-03T14:05:00Z<' in xml and '<hp:stringParam name="ID">memo1<' in xml
+    assert '<hp:integerParam name="Number">1<' in xml and '<hp:stringParam name="MemoShapeIDRef">65535<' in xml
+    assert "<hp:stringParam name=\"Command\">MEMO/65535/1/" in xml and "/홍길동/\\;;<" in xml
     # the memo's paragraphs are the sub list of the field begin
     begin = xml.split("<hp:fieldBegin", 1)[1].split("</hp:fieldBegin>", 1)[0]
     assert "<hp:subList" in begin and "내용" in begin
 
 
 def test_hwp5_encoding_of_a_memo(server, tmp_path):
+    """The layout 한글 writes (hwp5/memo5.py; the details are checked in test_memo_hancom.py)."""
     path = make_file(tmp_path, True)
     doc = open_doc(server, path)
     save(server, doc, with_items(doc["model"], memo_items("내용", "홍길동", "2026-12-03 14:05")))
     recs = HwpFile.open(path.read_bytes()).records("BodyText/Section0")
-    at = next(i for i, r in enumerate(recs) if r.tag == 71 and r.data[:4] == b"em%%")
-    n = struct.unpack_from("<H", recs[at].data, 9)[0]
-    assert recs[at].data[11: 11 + 2 * n].decode("utf-16-le") == memo.command("홍길동", "2026-12-03 14:05")
-    assert recs[at + 1].tag == 72  # the list header of the memo text follows its field
-    assert "내용" in b"".join(r.data for r in recs[at + 2: at + 4]).decode("utf-16-le", "ignore")
+    at = next(i for i, r in enumerate(recs) if r.tag == 71 and r.data[:4] == b"knu%")  # %unk, not %%me
+    info = M5.parse_command(M5.command_of(recs[at].data))
+    assert (info["author"], info["number"], M5.date_of(info["low"], info["high"])) == ("홍길동", 1, "2026-12-03 14:05")
+    assert not recs[at].data[:4] == b"em%%" and not any(r.data[:4] == b"em%%" for r in recs if r.tag == 71)
+    # the memo paragraphs are at the end of the last section, with a MEMO_LIST in front
+    tail = next(i for i, r in enumerate(recs) if r.tag == R.TAG_MEMO_LIST)
+    assert [r.tag for r in recs[tail: tail + 3]] == [R.TAG_MEMO_LIST, R.TAG_LIST_HEADER, R.TAG_PARA_HEADER]
+    assert "내용" in b"".join(r.data for r in recs[tail + 3: tail + 5]).decode("utf-16-le", "ignore")
 
 
 @FORMATS

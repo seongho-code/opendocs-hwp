@@ -13,6 +13,7 @@ from typing import Iterable
 
 from ..hwpx import namespaces as ns
 from ..hwpx.xmlwriter import Element
+from . import memo5 as M5
 from . import records as R
 from . import track as TRACK
 from .document import EXTENDED_CONTROLS, decode_text
@@ -96,6 +97,7 @@ class Section:
         self.fields: list[tuple[str, str, str]] = []  # open fields: (control id as stored, our id, fieldid)
         self.masters: list[tuple[Element, int]] = []  # (hm:masterPage element, ...) collected from the secPr
         self.chart_part = chart_part
+        self.memos: dict[int, tuple[Node, list[Node]]] = {}  # 한글's memos: number -> (LIST_HEADER, paragraphs)
 
     # -- sections and lists --
 
@@ -361,6 +363,9 @@ class Section:
         command = rd.wstr()
         inst = rd.u32() if rd.left() >= 4 else 0
         kind = FIELD_TYPES.get(cid)
+        memo = M5.number_of(d) if cid == "%unk" else None
+        if memo is not None:
+            return self.memo_begin(node, memo, attr, inst)
         if kind is None:
             raise R.HwpError(f"field type {cid!r} cannot be converted to HWPX")
         fid = self.ids.next_field()
@@ -391,6 +396,30 @@ class Section:
         params.sub("hp:integerParam", {"name": "Prop"}, [str(prop)])
         params.sub("hp:stringParam", {"name": "Command"}, [command])
         el.append(params)
+        return el
+
+    def memo_begin(self, node: Node, number: int, attr: int, inst: int) -> Element:
+        """한글's memo as the editor writes it to HWPX (app/memo.py, [추정]): author and creation time as parameters and
+        the memo's paragraphs as the sub list of the field begin."""
+        info = M5.parse_command(M5.command_of(node.data))
+        fid = self.ids.next_field()
+        self.fields.append(("%%me", fid, str(inst)))
+        el = Element("hp:fieldBegin", {"id": fid, "type": "MEMO", "name": "", "editable": attr & 1,
+                                       "dirty": attr >> 15 & 1, "zorder": -1, "fieldid": inst})
+        from ..app import memo as MEMO
+
+        params = Element("hp:parameters", {"cnt": 7, "name": ""})
+        date = M5.date_of(info["low"], info["high"])
+        for name, text, string in MEMO.hwpx_params(number, info["author"], date):  # [관찰, public description]
+            if name == "Command":  # the file's own command, byte for byte
+                text = M5.command_of(node.data)
+            params.sub("hp:stringParam" if string else "hp:integerParam", {"name": name}, [text] if text else [])
+        el.append(params)
+        group = self.memos.pop(number, None)  # (a number used twice keeps its text once)
+        if group is not None:
+            el.append(self.sub_list(group[0], group[1]))
+        else:
+            self.warnings.append(f"memo {number} has no text in the file")
         return el
 
     def field_end(self, raw: bytes) -> "Element | None":

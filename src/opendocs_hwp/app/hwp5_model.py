@@ -50,6 +50,7 @@ from ..hwp5 import formobj as FO
 from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
+from ..hwp5 import memo5 as M5
 from . import docinfo
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -577,6 +578,19 @@ def _whole_chars(item: dict) -> dict:
     return {**item, "t": _SURROGATE_PAIR.sub(lambda m: chr(0x10000 + ((ord(m[1]) - 0xD800) << 10) + ord(m[2]) - 0xDC00), text)}
 
 
+class _MemoBlock:
+    """The paragraphs of one memo at the end of the last section (hwp5/memo5.py): MEMO_LIST, LIST_HEADER, paragraphs."""
+
+    __slots__ = ("number", "head", "lh", "paras", "shown")
+
+    def __init__(self, number: int, head: Node, lh: Node, paras: list[Node]) -> None:
+        self.number, self.head, self.lh, self.paras = number, head, lh, paras
+        self.shown = False  # a memo field exported it
+
+    def records(self) -> list[R.Record]:
+        return [self.head.rec, self.lh.rec] + flatten(self.paras)
+
+
 class Hwp5Adapter:
     format = "hwp"
 
@@ -604,6 +618,25 @@ class Hwp5Adapter:
         names.sort(key=lambda s: int(s.rsplit("Section", 1)[1] or 0))
         self.streams = names
         self.trees = [build_tree(file.records(s)) for s in names]
+        # 한글's memos: their paragraphs are records after the last paragraph of the last section; they are kept apart
+        # from the tree (whose last paragraph would otherwise own them) and written back behind it
+        self.memo_blocks: dict[int, _MemoBlock] = {}
+        self.memo_list: list[_MemoBlock] = []  # in file order
+        self.memo_owner: int | None = None  # index of the section that has them
+        self.memo_dirty = False
+        self.memo_canonical = True
+        self._memo_top: int | None = None
+        self._memo_new = False  # a memo was made since the last save (marks.build_hwp5)
+        if names:
+            body, tail = M5.split_tail(file.records(names[-1]))
+            if tail:
+                self.trees[-1] = build_tree(body)
+                for number, head, lh, paras in M5.groups(build_tree(tail)):
+                    block = _MemoBlock(number, head, lh, paras)
+                    self.memo_blocks[number] = block
+                    self.memo_list.append(block)
+                self.memo_owner = len(names) - 1
+        self.memo_base = [id(b) for b in self.memo_list]
 
     # -- export --
 
@@ -623,6 +656,9 @@ class Hwp5Adapter:
         self.eq_base = {}
         self.form_base = {}
         self.cap_base = {}
+        self._memo_seen: list[int] = []  # the numbers of the memo fields in document order
+        for block in self.memo_list:
+            block.shown = False
         model = {
             "format": "hwp",
             "charShapes": info.char_shapes(), "paraShapes": info.para_shapes(),
@@ -642,6 +678,8 @@ class Hwp5Adapter:
             self.note_base[key] = copy.deepcopy(sec["noteShapes"])
             model["sections"].append(secs.keyed(self, key, sec))
         self.reg.end_export()
+        shown = [b.number for b in self.memo_list if b.shown]
+        self.memo_canonical = self._memo_seen == shown
         return model
 
     # -- tracked changes (app/track.py, layouts: hwp5/track.py) --
@@ -876,6 +914,10 @@ class Hwp5Adapter:
             if cid == "%%me":
                 item.update(MEMO.export_hwp5(node, _field_command(data)))
                 item["lists"] = self._lists(node)
+            elif cid == "%unk" and M5.number_of(data) is not None:
+                item["fieldType"] = "MEMO"
+                item.pop("command", None)
+                item.update(self._memo_field(data))
             if cid == "%clk" and len(data) >= 11:
                 item.update({"dirty": bool(struct.unpack_from("<I", data, 4)[0] & FIELD_DIRTY),
                              "guide": field_guide(_field_command(data)),
@@ -1160,6 +1202,19 @@ class Hwp5Adapter:
                 i += 1
         return groups
 
+    def _memo_field(self, data: bytes) -> dict:
+        """The editor's fields of a 한글 memo: author, date and its paragraph list (the block at the end of the file)."""
+        info = M5.parse_command(M5.command_of(data))
+        number = M5.number_of(data)
+        out = {"author": info["author"], "date": M5.date_of(info["low"], info["high"]), "lists": []}
+        self._memo_seen.append(number)
+        block = self.memo_blocks.get(number)
+        if block is not None and not block.shown:
+            block.shown = True
+            out["lists"] = [{"key": self.reg.key(block.lh), "vAlign": "TOP",
+                             "paragraphs": [self._paragraph(p) for p in block.paras]}]
+        return out
+
     def _lists(self, node: Node) -> list[dict]:
         out = []
         for lh, paragraphs in self._list_groups(node):
@@ -1401,6 +1456,9 @@ class Hwp5Adapter:
         final: list[tuple[int | None, list[Node], bool]] = []
         new_keys: list[str] = []
         saved = [list(r) for r in self.trees]
+        # the memo numbers the file's fields have (a block no field has is kept as it is): before anything changes
+        self._memo_present = {n for roots in self.trees for rec in flatten(roots) if rec.tag == R.TAG_CTRL_HEADER
+                              and (n := M5.number_of(rec.data)) is not None} if self.memo_list else set()
         try:
             for si, (index, sec) in enumerate(zip(plan, model["sections"])):
                 self._changed = False
@@ -1448,13 +1506,17 @@ class Hwp5Adapter:
             self.style_map = dict(style_plan.map)
         if style_plan is not None and style_plan.renumbers:
             # styles were deleted: every paragraph header (also in unchanged sections) takes its new id
-            moved = styles.hwp5_renumber([roots for _, roots, _ in final], style_plan)
+            memo_paras = [b.paras for b in self.memo_blocks.values()]  # (the memo paragraphs too)
+            moved = styles.hwp5_renumber([roots for _, roots, _ in final] + memo_paras, style_plan)
+            if any(k >= len(final) for k in moved):
+                self.memo_dirty = True
             final = [(i, roots, changed or k in moved) for k, (i, roots, changed) in enumerate(final)]
+        final, memo_records = self._finish_memos(model, final)
         names = [f"BodyText/Section{i}" for i in range(len(final))]
         pending = {}
-        for name, (index, roots, changed) in zip(names, final):
+        for k, (name, (index, roots, changed)) in enumerate(zip(names, final)):
             if changed or (index is not None and self.streams[index] != name):
-                pending[name] = flatten(roots)
+                pending[name] = flatten(roots) + (memo_records if k == len(final) - 1 else [])
         for name, recs in pending.items():
             self.file._records[name] = recs
             self.file.mark_dirty(name)
@@ -1875,6 +1937,119 @@ class Hwp5Adapter:
             out.append(node)
         return out
 
+    def _apply_memo(self, ctrl: Node, it: dict) -> None:
+        """Write back the paragraphs of a memo field of 한글's layout (the block of its number)."""
+        block = self.memo_blocks.get(M5.number_of(ctrl.rec.data) or -1)
+        lists = it.get("lists") or []
+        if block is None or not lists:
+            return
+        lst = lists[0]
+        if not lst.get("key") or self.reg.get(lst["key"]) is not block.lh:
+            raise EditError(f"list {lst.get('key')} is not the list of memo {it['c']}")
+        outer, self._changed = self._changed, False
+        try:
+            new = self._apply_list(lst["paragraphs"], 1, block.paras[0] if block.paras else block.lh)
+            if [id(n) for n in new] != [id(n) for n in block.paras]:
+                block.paras = new
+                block.lh.rec.data = struct.pack("<H", len(new)) + block.lh.rec.data[2:]
+                self._changed = True
+            if self._changed:
+                self.memo_dirty = True
+        finally:
+            self._changed = outer
+
+    def memo_number(self) -> int:
+        """The next free memo number: above every number in the file."""
+        if self._memo_top is None:
+            top = max(self.memo_blocks, default=0)
+            for roots in self.trees:
+                for rec in flatten(roots):
+                    if rec.tag == R.TAG_CTRL_HEADER and rec.data[:4] == M5.CTRL_ID:
+                        top = max(top, M5.number_of(rec.data) or 0)
+            self._memo_top = top
+        self._memo_top += 1
+        return self._memo_top
+
+    def _memo_node(self, it: dict) -> Node | None:
+        key = it.get("c") or self.created.get(str(it.get("tmp")))
+        try:
+            node = self.reg.get(key) if key else None
+        except EditError:
+            return None
+        return node if isinstance(node, Node) and node.rec.tag == R.TAG_CTRL_HEADER else None
+
+    def _memo_order(self, model: dict) -> list[int]:
+        """Numbers of the memos (of 한글's layout) in the model in document order."""
+        order: list[int] = []
+
+        def visit(o: Any) -> None:
+            if isinstance(o, dict):
+                if o.get("kind") == "fieldBegin" and o.get("fieldType") == "MEMO":
+                    node = self._memo_node(o)
+                    n = M5.number_of(node.rec.data) if node is not None else None
+                    if n is not None and n not in order:
+                        order.append(n)
+                    return
+                for v in o.values():
+                    visit(v)
+            elif isinstance(o, list):
+                for v in o:
+                    visit(v)
+
+        visit(model.get("sections", ()))
+        return order
+
+    def _finish_memos(self, model: dict, final: list) -> tuple[list, list[R.Record]]:
+        """Decide which memo blocks the file keeps and in which order; mark the sections that must be written again.
+        Returns (final, the records of the memo blocks that follow the last section's own records)."""
+        if not self.memo_list and not self._memo_new:
+            return final, []
+        self._memo_new = False
+        order = self._memo_order(model)
+        original = {id(b) for b in self.memo_list}
+        orphans = {id(b) for b in self.memo_list if b.number not in self._memo_present}
+        used = [self.memo_blocks[n] for n in order if n in self.memo_blocks]
+        used_ids = {id(b) for b in used}
+        kept = [b for b in self.memo_list if id(b) in used_ids or id(b) in orphans]
+        added = [b for b in used if id(b) not in original]
+        deleted = any(id(b) not in used_ids and id(b) not in orphans for b in self.memo_list)
+        moved = self.memo_canonical and ([b for b in kept if id(b) in used_ids]
+                                        != [b for b in used if id(b) in original])
+        want = used + [b for b in self.memo_list if id(b) in orphans] if added or deleted or moved else kept
+        dirty = self.memo_dirty or [id(b) for b in want] != self.memo_base
+        last = len(final) - 1
+        if want and last >= 0 and final[last][0] != self.memo_owner:
+            dirty = True
+        if dirty and last >= 0:
+            final = [(i, roots, changed or (k == last and bool(want)) or (i is not None and i == self.memo_owner))
+                     for k, (i, roots, changed) in enumerate(final)]
+        if added:
+            self._ensure_memo_shape()
+        self.memo_list = want
+        self.memo_blocks = {b.number: b for b in want}
+        self.memo_base = [id(b) for b in want]
+        self.memo_owner = last if want else None
+        self.memo_dirty = False
+        self.memo_canonical = self.memo_canonical or bool(added or deleted or moved)
+        return final, [rec for b in want for rec in b.records()]
+
+    def _ensure_memo_shape(self) -> None:
+        """DocInfo needs one MEMO_SHAPE and the ID_MAPPINGS count for it (한글 has them in every file with a memo)."""
+        recs = self.file.docinfo
+        if any(r.tag == R.TAG_MEMO_SHAPE for r in recs):
+            return
+        mapping = next((r for r in recs if r.tag == R.TAG_ID_MAPPINGS), None)
+        if mapping is None:
+            raise EditError("this document's DocInfo has no ID_MAPPINGS record to count the memo shape in")
+        data = bytearray(mapping.data.ljust(4 * (M5.SHAPE_MAPPING + 1), b"\x00"))
+        struct.pack_into("<i", data, 4 * M5.SHAPE_MAPPING, struct.unpack_from("<i", data, 4 * M5.SHAPE_MAPPING)[0] + 1)
+        mapping.data = bytes(data)
+        styles_at = [i for i, r in enumerate(recs) if r.tag == R.TAG_STYLE]
+        if not styles_at:
+            raise EditError("this document's DocInfo has no place for a memo shape")
+        recs.insert(styles_at[-1] + 1, R.Record(R.TAG_MEMO_SHAPE, 1, M5.DEFAULT_SHAPE))
+        self.file.mark_dirty("DocInfo")
+
     def _apply_fields(self, pj: dict) -> None:
         """Write back what the editor changed in the fields and bookmarks of a paragraph (app/marks.py)."""
         for it in pj["items"]:
@@ -1901,6 +2076,9 @@ class Hwp5Adapter:
                 continue  # a new control was built (with its lists) by _rebuild
             ctrl = self.reg.get(it["c"])
             if not isinstance(ctrl, Node):
+                continue
+            if it.get("kind") == "fieldBegin" and it.get("fieldType") == "MEMO" and ctrl.rec.data[:4] == M5.CTRL_ID:
+                self._apply_memo(ctrl, it)  # 한글's layout: the paragraphs are at the end of the last section
                 continue
             if it["c"] in self.cap_base and self._apply_caption(ctrl, it) and para:
                 self._reset_lines(para)

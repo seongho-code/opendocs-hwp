@@ -31,6 +31,7 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 
+from ..hwp5 import memo5 as M5
 from ..hwp5 import records as R
 from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr
 from ..hwpx import namespaces as ns
@@ -345,6 +346,25 @@ def _hwpx_ids(ad) -> int:
     return cur + 1
 
 
+def _hwpx_memo_number(ad) -> int:
+    """The next memo number of an HWPX document (above the ``Number`` of every memo it has)."""
+    cur = getattr(ad, "_memo_no", None)
+    if cur is None:
+        cur = 0
+        for section in ad.file.sections:
+            for el in section.root.iter(HP + "fieldBegin"):
+                if el.get("type") != "MEMO":
+                    continue
+                cur = max(cur, 1)
+                n, c = _param(el, "Number"), _param(el, "Command")
+                info = M5.parse_command((c.text or "") if c is not None else "")
+                for v in ((n.text or "") if n is not None else "", str(info["number"]) if info else ""):
+                    if v.isdigit():
+                        cur = max(cur, int(v))
+    ad._memo_no = cur + 1
+    return cur + 1
+
+
 def _hwpx_known(ad) -> dict:
     if getattr(ad, "_marks_refs", None) is None:
         ad._marks_refs = {}
@@ -406,11 +426,9 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     elif generic:
         add("Prop", str(GENERIC_PROP), False)
         add("Command", it["command"]).set(XML_SPACE, "preserve")
-    elif memo:
-        add("Prop", "0", False)
-        add("Command", "")
-        add("Author", it.get("author", ""))
-        add("CreateDateTime", it.get("date", ""))
+    elif memo:  # the seven parameters 한글 2024 writes (app/memo.py hwpx_params)
+        for name, text, string in MEMO.hwpx_params(_hwpx_memo_number(ad), it.get("author", ""), it.get("date", "")):
+            add(name, text, string)
     elif click:
         guide, memo = it.get("guide", ""), it.get("memo", "")
         add("Prop", "9", False)
@@ -535,11 +553,20 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_hwpx(field)
-        for key, name, check in (("author", "Author", MEMO.check_author), ("date", "CreateDateTime", MEMO.check_date)):
-            new = _wanted(it, key, now[key], check)
-            if new is not None:
-                _set_param(field, name, new)
-                changed = True
+        author = _wanted(it, "author", now["author"], MEMO.check_author)
+        date = _wanted(it, "date", now["date"], MEMO.check_date)
+        if author is not None or date is not None:
+            who = now["author"] if author is None else author
+            when = now["date"] if date is None else date
+            cmd = _param(field, "Command")
+            info = M5.parse_command((cmd.text or "") if cmd is not None else "")
+            if info is not None:  # the Command keeps its number, group and (when the date is not changed) its time
+                low, high = (info["low"], info["high"]) if date is None else M5.filetime_of(when)
+                cmd.text = M5.make_command(info["number"], low, high, who, info["group"])
+            _set_param(field, "Author", who)
+            seven = info is not None or _param(field, "ID") is not None
+            _set_param(field, "CreateDateTime", MEMO.iso_of(when) if seven else when)
+            changed = True
     elif ftype == "HYPERLINK":
         new = _wanted(it, "target", link_target(command), check_target)
         if new is not None:
@@ -643,6 +670,21 @@ def _hwp5_begin_of(ad, key: str) -> tuple[bytes, int, int] | None:
     return data[:4], data[8], struct.unpack_from("<I", data, 4)[0]
 
 
+def _hwp5_memo_block(ad, lst: dict, number: int) -> None:
+    """The paragraphs of a new memo as a block at the end of the last section (hwp5/memo5.py)."""
+    from .hwp5_model import Node, _MemoBlock
+
+    lh = Node(R.Record(R.TAG_LIST_HEADER, 1, M5.list_header(1)))
+    lst["key"] = ad.reg.key(lh)
+    if lst.get("tmp"):
+        ad.created[str(lst["tmp"])] = lst["key"]
+    template = Node(R.Record(R.TAG_PARA_HEADER, 1, b"\x00" * 22))  # 한글's memo paragraph headers have 22 bytes
+    paras = ad._apply_list(lst["paragraphs"], 1, template)
+    lh.rec.data = M5.list_header(len(paras))
+    head = Node(R.Record(R.TAG_MEMO_LIST, 1, struct.pack("<I", number)))
+    ad.memo_blocks[number] = _MemoBlock(number, head, lh, paras)
+
+
 def build_hwp5(ad, it: dict, level: int):
     """(the control's WCHARs, its record tree at ``level`` or None) of a new field begin/end, bookmark or
     hidden comment."""
@@ -666,19 +708,26 @@ def build_hwp5(ad, it: dict, level: int):
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, cid))
         _hwp5_list(ad, node, it["lists"][0], level, struct.pack("<HI", 0, 0) + b"\x00" * 8)
         raw = _ctrl_chars(15, cid)
+    elif kind == "fieldBegin" and it["fieldType"] == "MEMO":  # 한글's layout (hwp5/memo5.py)
+        if not MEMO.WRITE_HWP5:
+            raise EditError(MEMO.HWP5_REFUSED)
+        author = it.get("author", "")
+        M5.check_author(author)
+        number = ad.memo_number()
+        state["id"] += 1
+        node = Node(R.Record(R.TAG_CTRL_HEADER, level, M5.header_data(number, author, it.get("date", ""), state["id"])))
+        _hwp5_memo_block(ad, it["lists"][0], number)
+        state["begin"][str(it["tmp"])] = (M5.CTRL_ID, 0, M5.ATTR)
+        state.setdefault("memo", {})[str(it["tmp"])] = number
+        ad._memo_new = True
+        raw = M5.begin_chars()
     elif kind == "fieldBegin":
         ftype = it["fieldType"]
         cid = _cid(FIELD_IDS[ftype])
         click = ftype == "CLICK_HERE"
         attr = (1 if click else 0) | (FIELD_DIRTY if it.get("dirty") else 0)
         prop = 9 if click else GENERIC_PROP if ftype in GENERIC_FIELDS else 0
-        memo = ftype == "MEMO"
-        if memo:
-            if not MEMO.WRITE_HWP5:
-                raise EditError(MEMO.HWP5_REFUSED)
-            attr, prop = 1, 0
-            command = MEMO.command(it.get("author", ""), it.get("date", ""))
-        elif ftype == "MAILMERGE":
+        if ftype == "MAILMERGE":
             command = it["name"]  # [추정] see the docstring of app/merge.py
         elif ftype in GENERIC_FIELDS:
             command = it["command"]
@@ -687,8 +736,6 @@ def build_hwp5(ad, it: dict, level: int):
         state["id"] += 1
         data = cid + struct.pack("<IB", attr, prop) + _wstr(command) + struct.pack("<II", state["id"], 0)
         node = Node(R.Record(R.TAG_CTRL_HEADER, level, data))
-        if memo:
-            _hwp5_list(ad, node, it["lists"][0], level, struct.pack("<HI", 0, 0) + b"\x00" * 8)
         if it.get("name"):
             node.children.append(Node(R.Record(R.TAG_CTRL_DATA, level + 1, SectionWriter.param_set(it["name"]))))
         state["begin"][str(it["tmp"])] = (cid, prop, attr)
@@ -698,9 +745,17 @@ def build_hwp5(ad, it: dict, level: int):
         if ref is None:
             raise EditError("a field end must come after its field begin")
         cid, prop, attr = ref
-        flag = 1 if attr & (FIELD_DIRTY | 1) else 0
-        info = cid[:3] + bytes([prop & 0xFF]) + struct.pack("<I", flag)
-        raw = struct.pack("<H", 4) + info.ljust(12, b"\x00")[:12] + struct.pack("<H", 4)
+        if cid == M5.CTRL_ID:  # the end of a memo carries its number
+            number = state.get("memo", {}).get(str(it["begin"]))
+            if number is None:
+                number = M5.number_of(ad.reg.get(it["begin"]).rec.data)
+            if number is None:
+                raise EditError("a memo end must come after its memo begin")
+            raw = M5.end_chars(number)
+        else:
+            flag = 1 if attr & (FIELD_DIRTY | 1) else 0
+            info = cid[:3] + bytes([prop & 0xFF]) + struct.pack("<I", flag)
+            raw = struct.pack("<H", 4) + info.ljust(12, b"\x00")[:12] + struct.pack("<H", 4)
         key = ad.reg.key(_Inline(raw, 4))
         ad.raw[key] = raw
         ad.created[str(it["tmp"])] = key
@@ -737,6 +792,9 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         _refuse_extras(it, ())
         return False
     ftype = {"%clk": "CLICK_HERE", "%hlk": "HYPERLINK", "%%me": "MEMO", "%mmg": "MAILMERGE", **HWP5_GENERIC}.get(cid, cid)
+    memo5 = cid == "%unk" and M5.number_of(data) is not None
+    if memo5:
+        ftype = "MEMO"
     _refuse_extras(it, _edit_fields(it, ftype))  # other kinds (교정 부호 ...) keep the id: their command is shown only
     command = hwp5_command(data)
     (attr,) = struct.unpack_from("<I", data, 4)
@@ -766,6 +824,19 @@ def hwp5_edit(ad, it: dict, node: object) -> bool:
         new = _wanted(it, "command", command, lambda v, t=ftype: check_command(t, v))
         if new is not None:
             data = _with_command(data, new)
+            changed = True
+    elif ftype == "MEMO" and memo5:
+        info = M5.parse_command(command)
+        now = {"author": info["author"], "date": M5.date_of(info["low"], info["high"])}
+        author = _wanted(it, "author", now["author"], MEMO.check_author)
+        date = _wanted(it, "date", now["date"], MEMO.check_date)
+        if date is not None and M5.filetime_of(date) == (info["low"], info["high"]):
+            date = None  # the same time, written another way (a date without a time)
+        if author is not None or date is not None:
+            who = now["author"] if author is None else author
+            M5.check_author(who)
+            low, high = (info["low"], info["high"]) if date is None else M5.filetime_of(date)
+            data = _with_command(data, M5.make_command(info["number"], low, high, who, info["group"]))
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_command(command)

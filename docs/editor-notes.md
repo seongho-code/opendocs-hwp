@@ -1163,7 +1163,7 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - 저장([추정], 표본이 없다): [스펙] 컨트롤 ID `%%me`, DocInfo `MEMO_SHAPE`, 마지막 구역 끝의 `HWPTAG_MEMO_LIST`가 있다는 것만 공개돼 있다.
   이 편집기는 다른 필드를 본떠서 만든다. HWPX는 `hp:fieldBegin type="MEMO"`에 `hp:parameters`(Prop, Command, Author, CreateDateTime)와 안의 `hp:subList`,
   HWP는 `%%me` CTRL_HEADER(명령 `Memo:set:..:Author:wstring:..: Date:wstring:..:`)에 자식 LIST_HEADER와 문단, 인라인 필드 끝.
-  MEMO_SHAPE와 MEMO_LIST는 쓰지 않는다. [관찰] 한글은 이 배치를 열지 못했다: HWP 5.0에는 새 메모를 쓰지 않고(아래 "HWP 5.0 … 바로잡기 (14차)"), 이미 있는 메모만 읽고 고친다.
+  MEMO_SHAPE와 MEMO_LIST는 쓰지 않는다. [관찰] 한글은 이 HWP 배치를 열지 못했다. **지금은 HWP 5.0에 한글이 쓰는 배치로 쓴다**(아래 "메모, 한글이 저장하는 모양 (15차)"); 이 문단의 HWP 쪽 설명은 옛 추측이고, 그 옛 배치는 읽기만 한다.
 - 오른쪽 여백의 `#memo-pane`에 메모마다 풍선 카드(번호, 작성자 색, 작성자, 날짜, 달린 글, 내용 입력 칸)가 있고 달린 글 높이에 놓인다. 쪽에는 달린 글의 색 강조,
   점선, 오른쪽 가장자리의 번호 표시가 그려진다(인쇄에는 안 나온다). 내용 칸을 고치면(change) 저장 모양으로 바뀌고 Ctrl+Enter는 확정, Esc는 본문으로 돌아간다.
   머리 줄 더블클릭은 작성자·날짜 대화상자, ✕는 지우기. 이전/다음 메모는 창 끝에서 돌아 처음/끝으로. 보이기/숨기기는 `opendocs-memo-hidden`에 기억한다.
@@ -2568,3 +2568,60 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 ### 스타일 가져오기 뒤 "가." (바로잡을 것 없음)
 - [관찰] `r12_styles_import_new.hwpx`의 본문2 줄 앞에 "가."가 보였습니다. 원인은 시험 파일의 원본 문서: 본문2의 문단 모양을 개요 2의 모양(`paraShapes[3]`, 개요 수준 1)에서 복사해 개요 번호가 따라왔습니다.
   한글이 맞게 그렸고 가져오기도 원본 그대로 옮긴 것입니다. `tests/test_editor_styleio.py`의 `source_doc`가 본문2의 번호 모양을 없음으로 두도록 고쳤습니다(파일 `out/r12_styles_import_new.hwp(x)` 다시 만듦).
+
+## 메모, 한글이 저장하는 모양 (15차, memo)
+
+한글이 저장한 HWP 5.0 파일(버전 5.1.1.0, 메모 여러 개)의 레코드 배치를 본 뒤 메모를 한글 모양으로 읽고 쓰게 했습니다. 파일 자체는 개인 문서라 저장소에 없고, 시험은 이 배치를 직접 만든 합성 파일로 합니다.
+코드는 `hwp5/memo5.py`(배치 상수와 변환), `app/hwp5_model.py`(읽기·고치기·지우기·덧붙이기), `app/marks.py`(새 메모와 작성자·날짜 고치기), `hwp5/writer.py`(HWPX→HWP), `hwp5/to_hwpx_body.py`·`to_hwpx.py`(HWP→HWPX)입니다.
+
+### 한글의 HWP 5.0 배치 [관찰]
+- **달린 글**(본문·표 칸 문단): `PARA_TEXT`에 필드 시작(문자 3)·끝(문자 4) 확장 문자가 있고 문단 머리 컨트롤 마스크의 비트 3·4(0x18)가 섭니다.
+  시작 문자의 정보 12바이트는 `656d2525`("%%me"를 거꾸로 저장) + 0 8바이트. 끝 문자의 정보 12바이트는 `656d2500 01ffff00 NN000000`(NN은 메모 번호 u32; 앞 3바이트 "em%", 넷째 0).
+- 시작 문자와 짝인 `CTRL_HEADER`는 `%%me`가 **아니라 `%unk`**(저장 바이트 `6b6e7525`)이고 **자식 레코드가 없습니다**. 데이터: 컨트롤 id 4 + 속성 u32 `0x00008001` + 1바이트 `00` + 명령 길이 u16(WCHAR 수) + UTF-16LE 명령
+  `MEMO/65535/<번호>/<FILETIME 아래 u32 십진수>/<FILETIME 위 u32 십진수>/<작성자>/\;;`(끝은 역슬래시 하나와 세미콜론 둘) + 필드 id u32(번호마다 비슷한 값) + 메모 번호 u32.
+  예: `MEMO/65535/1/3342074896/31088774/user/\;;` = 2024-02-16 03:18:14 UTC.
+- **번호**는 1부터이고 만든 차례로 보입니다. 한 파일의 문서 순서는 1, 2, 5, 3, 4, 6이었습니다.
+- **메모 본문**은 **마지막 구역의 마지막 0수준 문단** 뒤(그 문단의 `PARA_TEXT`·`CHAR_SHAPE`·`LINE_SEG`·`CTRL_HEADER` 자식 다음)에 메모마다, 필드가 문서에 나오는 순서대로 이어집니다:
+  `MEMO_LIST`(태그 93 = HWPTAG_BEGIN+77, 수준 1, u32 번호), `LIST_HEADER`(수준 1, 16바이트: 문단 수 u16 + 0 14바이트), 메모 문단들(`PARA_HEADER` 수준 1, 그 자식은 수준 2, 마지막 문단에 0x80000000 비트).
+  메모 문단 머리는 22바이트입니다(예: `25000000 00000000 3900 00 00 0300 0000 0100 00000000`). 빈 문단은 `PARA_TEXT` 없이 머리·`CHAR_SHAPE`·`LINE_SEG`만 있습니다. 마지막 0수준 문단의 "마지막" 비트는 그대로입니다.
+- **DocInfo**: `MEMO_SHAPE`(태그 92, 22바이트 `e73c0000 01 01 00000000 ccff9900 ffff9900 00000000` = 너비 15591, 선 종류 1, 굵기 1, 선 색 0, 채움 #CCFF99, 활성 채움 #FFFF99, 종류 0)가 하나 있고
+  `ID_MAPPINGS`(72바이트, 개수 18개)의 15번 개수가 1입니다. 메모가 없는 한글 파일에도 이 `MEMO_SHAPE`와 개수 1이 있는 것이 여럿 있습니다.
+- 앞서 뷰어 시험(14차 "메모")과 맞습니다: 필드는 자식 없이, `MEMO_LIST`는 구역 끝에.
+
+### 편집기 모델
+- 한글 메모는 기존 메모 필드와 같은 모델로 보입니다: `fieldBegin {fieldType:'MEMO', ctrlId:'%unk', author, date, lists:[{key, vAlign, paragraphs}]}` … `fieldEnd`. `lists[0]`은 구역 끝의 그 번호 블록(`LIST_HEADER`가 키)입니다.
+  `date`는 FILETIME(UTC)을 **현지 시간**으로 바꾼 `YYYY-MM-DD HH:MM`(초가 0이 아니면 `:SS`), FILETIME 0이면 빈 문자열. [추정] 한글도 만든 시각을 현지 시간으로 보여 준다(확인 전).
+  날짜만 쓴 값(`2026-12-04`)은 FILETIME에 시각이 있으므로 HWP에서는 `2026-12-04 00:00`으로 되읽힙니다.
+- 어댑터는 읽을 때 마지막 구역의 메모 블록을 레코드 트리에서 떼어 `memo_blocks`(번호 → 블록)에 둡니다. 트리의 마지막 문단은 그 블록을 모르므로 `_rebuild`가 순서를 흩지 못합니다. 쓸 때 마지막 구역의 레코드 뒤에 붙입니다.
+  블록이 정확히 위 모양(MEMO_LIST, LIST_HEADER, 끝 비트가 있는 문단들)이 아니면 손대지 않고(예전 그대로 마지막 문단의 자식) 메모로 읽지 않습니다.
+- 고치지 않은 저장은 레코드 스트림이 그대로입니다(블록·필드가 바뀌지 않으면 구역을 다시 쓰지 않음). 메모 하나의 글을 고치면 그 블록만 다시 쓰고(다른 블록·본문 레코드는 그대로), 필드를 지우면 그 필드와 블록이 사라집니다.
+  필드나 블록이 늘거나 줄거나 필드 순서가 바뀌면 블록을 문서 순서로 다시 놓습니다. 한글이 문서 순서와 다르게 놓은 파일은 늘거나 줄지 않는 한 순서를 건드리지 않습니다(`memo_canonical`). 필드가 없는 블록(고아)은 맨 끝에 그대로 둡니다.
+  마지막 구역이 바뀌는 경우(구역을 뒤에 더함)에도 블록이 새 마지막 구역으로 옮겨 갑니다.
+- 작성자·날짜 고치기(`marks.hwp5_edit`): 명령만 다시 쓰고 번호·필드 id·그룹(65535)·바뀌지 않은 시각은 그대로. 작성자에 `/`, `\`, `;`는 쓸 수 없습니다(HWP만, 400): 명령에 이스케이프가 없어 모호해집니다 [추정].
+- **새 메모**: 번호는 파일의 모든 번호보다 큰 다음 수(`Hwp5Adapter.memo_number`), 필드 id는 다른 필드 id 다음 값, 명령 그룹은 65535. 블록은 22바이트 문단 머리로 씁니다. `MEMO_SHAPE`가 없으면 한글 값 그대로 넣고 `ID_MAPPINGS` 15번 개수를 올립니다
+  (개수가 16개 미만이면 0으로 늘림; 위치는 마지막 `STYLE` 다음 [추정]). 필드 id·FILETIME 외에는 한글 파일과 같은 모양입니다. `app/memo.py`의 `WRITE_HWP5`를 켜 두었습니다(끄면 예전처럼 400).
+- 옛 추측 배치(`%%me` 필드 + 자식 `LIST_HEADER`·문단)는 읽고 고치기만 합니다(기존 시험용 파일이 그렇다). 새로 쓰지 않습니다.
+- 메일 머지 서식에 메모가 있으면(한글 배치) 복사본이 블록을 나누게 되어 `MergeError`로 거절합니다.
+
+### 변환
+- HWPX→HWP(`writer.py`): `hp:fieldBegin type="MEMO"`를 한글 배치로 씁니다. 번호는 문서에 나온 차례 1, 2, 3…, 작성자·`CreateDateTime`(현지 시간 문자열)을 FILETIME으로, `subList`의 문단을 블록으로
+  (마지막 구역 끝, 문단 머리 22바이트). `DocInfo`는 `hh:memoPr`가 있으면 그 값으로, 없고 본문에 메모가 있으면 한글 기본 `MEMO_SHAPE`를 쓰고 개수를 맞춥니다. 메모 없는 변환은 그대로입니다(`memoPr`만 있는 HWPX는 이제 `MEMO_SHAPE`를 얻음).
+- HWP→HWPX(`to_hwpx_body.py`, `to_hwpx.py`): 이전에는 한글 배치 메모가 글까지 사라졌습니다(`%unk`를 필드로 바꾸지 못해 오류, 또는 본문이 마지막 문단의 자식으로 무시됨). 이제 편집기의 HWPX 메모와 같은 모양으로 바꿉니다:
+  `hp:fieldBegin type="MEMO" editable dirty fieldid` + `hp:parameters`(Prop 0, 빈 Command, Author, CreateDateTime) + 안의 `hp:subList`(블록의 문단) + `hp:fieldEnd`. 블록이 없는 필드는 경고 `memo N has no text in the file`.
+- **HWPX 쪽 모양** [관찰, public description]: 처음에는 4개 매개변수(Prop, 빈 Command, Author, CreateDateTime)로 추측해 썼는데 뷰어에서 작성자가 비고 시각만("14:36") 보였습니다(`m1_new.hwpx`, `m3_hwp_to_hwpx.hwpx`).
+  그래서 한글 2024가 쓴다고 공개된 설명(python-hwpx `docs/internals/memo-structure.md` https://github.com/airmang/python-hwpx, rhwp `tests/cases/issue_5866_memo_field_hwpx.rs` https://github.com/edwardkim/rhwp; 코드는 옮기지 않음)대로 쓴다:
+  `hp:fieldBegin type="MEMO"` 안 `hp:parameters cnt="7"`: `Prop`=0(정수), `Command`=HWP와 같은 `MEMO/65535/<n>/<FILETIME 아래>/<위>/<작성자>/\;;`(UTC, 초 단위), `ID`=`memo<n>`, `Number`=n(정수),
+  `Author`(작성자 없으면 빈 요소), `MemoShapeIDRef`=65535, `CreateDateTime`=**현지 시간** `YYYY-MM-DDTHH:MM:SSZ`(Z는 UTC가 아님). 글은 필드의 `hp:subList`, 한글 2024는 `hp:memogroup`을 쓰지 않는다.
+  구역의 메모 모양은 `hp:secPr@memoShapeIDRef`(0=기본)가 머리의 `hh:memoPr`를 가리키고 필드는 늘 65535를 가진다(우리는 `secPr`을 건드리지 않음). 뷰어로 이 형태를 다시 확인하기 전까지 위 모양 자체는 공개 설명을 믿은 것입니다.
+- 읽기: Command가 메모 명령이면 작성자·날짜를 거기서 먼저 읽고(날짜는 FILETIME을 현지 시간으로), 아니면 Author·CreateDateTime에서 읽습니다(옛 4개 형태와 빈 Command도 그대로 읽고, 고치지 않으면 바이트 동일).
+  작성자·날짜를 고치면 Command(번호·그룹·안 바뀐 시각 유지), Author, CreateDateTime을 함께 고칩니다. 새 메모 번호는 문서의 `Number`·Command 번호 중 가장 큰 값 다음입니다.
+  HWPX→HWP는 Command의 작성자와 FILETIME을 그대로 쓰고(없을 때만 Author·CreateDateTime), HWP→HWPX는 파일의 Command 문자열을 그대로 옮깁니다.
+
+### 본문 글(`HwpFile.text`)
+- 메모 문단은 구역 끝에 있으므로 `HwpFile.text`와 문단 순회에 본문 글 뒤로 나옵니다(스펙 구조 그대로). [추정] 검색·추출에 메모 글이 들어가는 것이 맞다고 봅니다. 따로 빼려면 `memo5.split_tail`로 나누면 됩니다.
+
+### 시험·한계
+- `tests/test_memo_hancom.py`: 합성 한글 모양 파일(본문·표 칸, 번호 1·3·2)의 읽기, 고치지 않은 저장의 바이트 동일, 메모 하나 고치기(다른 블록·본문 레코드 그대로)·작성자·날짜 고치기, 지우기, 새 메모(번호, 22바이트 머리, 문단 마스크, 필드 끝 정보, `MEMO_SHAPE`·`ID_MAPPINGS`),
+  새 HWP 문서, 구역을 뒤에 더하기, 옛 배치 읽기·고치기, HWPX↔HWP 변환과 왕복. 고친 시험: `test_editor_memo.py`(HWP 레코드 확인, 날짜만 쓴 값), `conftest.py`(옛 배치 스위치 없앰), `fuzz_new.py`(날짜에 시각).
+- 한계: 필드 id는 한글 값과 달라도 되는지 모릅니다(번호 옆 값으로 둠). 메모 문단의 글자·문단 모양은 한글 파일(문단 모양 0x39, 글자 모양 3개)과 달리 편집기 값(보통 0)입니다. 모양 변경 추적 표시, 메모 안의 컨트롤은 지원하지 않습니다.
+  뷰어 확인용 파일: `agent-memo/out/m1_new.hwp`·`m1_new.hwpx`·`m2_hwpx_to_hwp.hwp`·`m3_hwp_to_hwpx.hwpx`·`m4_edit.hwp`(결과는 뷰어 확인 뒤 보탬).
