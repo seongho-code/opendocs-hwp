@@ -2286,7 +2286,11 @@ function pageBorder(page, env, hide = {}) {
   const g = page.g;
   const [ol, or, ot, ob] = entry.offset || [1417, 1417, 1417, 1417];
   let border;
-  if (entry.textBorder === 'PAPER') border = { x: ol, y: ot, w: g.width - ol - or, h: g.height - ot - ob };
+  // [관찰] page borders stored 종이 기준 (HWP attribute bit 0 = 1, HWPX textBorder="PAPER") in a 한글-saved form and in
+  // reader_writer_PageFunctions.hwpx: 한글's preview draws them `offset` outside the body on all four sides (left
+  // 8504 - 1417, top 5668 + 4252 - 1417), not `offset` in from the paper edge. CONTENT, never seen in a file, is
+  // taken to be the other place, from the paper edge [추정]. The value stored is not changed.
+  if (entry.textBorder === 'CONTENT') border = { x: ol, y: ot, w: g.width - ol - or, h: g.height - ot - ob };
   else {
     const top = entry.headerInside ? g.headerBox.y : g.body.y;
     const bottom = entry.footerInside ? g.footerBox.y + g.footerBox.h : g.body.y + g.body.h;

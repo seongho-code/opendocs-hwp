@@ -128,6 +128,32 @@ def test_page_number_hangs_below_a_footer_area_too_short_for_it(server, chrome, 
     assert got["y"] > got["body"] + got["size"]
     assert got["dx"] == [got["size"] * 0.5] * 2
 
+
+def test_a_paper_page_border_is_drawn_around_the_body(server, chrome, tmp_path):
+    """[관찰] reader_writer_PageFunctions.hwpx (textBorder="PAPER", offsets 1417) and a 한글-saved HWP form (bit 0 = 1):
+    the preview draws the border 1417 outside the body on every side, not 1417 in from the paper edge."""
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      const id = editor.borderFillWith(Number(Object.keys(editor.doc.borderFills)[0]) || 1,
+        { sides: Object.fromEntries(['left', 'right', 'top', 'bottom'].map(k => [k, { type: 'SOLID', width: 0.4, color: '#000000' }])), fill: null });
+      const out = {};
+      for (const tb of ['PAPER', 'CONTENT']) {
+        editor.setPageBorder('BOTH', { textBorder: tb, headerInside: false, footerInside: false, fillArea: 'PAPER',
+          offset: [1417, 1417, 1417, 1417], borderFill: id });
+        editor.update();
+        const page = editor.layout.pages[0];
+        const e = L.flatten(page, editor.env).find(x => x.k === 'pageBorder');
+        out[tb] = {border: e.border, body: page.g.body, width: page.g.width, height: page.g.height};
+      }
+      return out;
+    })()""")
+    p, b = got["PAPER"]["border"], got["PAPER"]["body"]
+    assert (p["x"], p["y"], p["x"] + p["w"], p["y"] + p["h"]) == (
+        b["x"] - 1417, b["y"] - 1417, b["x"] + b["w"] + 1417, b["y"] + b["h"] + 1417)
+    c = got["CONTENT"]["border"]
+    assert (c["x"], c["y"], c["w"]) == (1417, 1417, got["CONTENT"]["width"] - 2834)
+
 def test_hairline_borders_are_one_device_pixel(server, chrome, tmp_path):
     """[관찰] 한글 draws 0.1/0.12 mm borders as one solid pixel (the stored previews have black 1 px lines)."""
     Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
