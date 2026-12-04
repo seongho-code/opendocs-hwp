@@ -83,6 +83,19 @@ CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer"
 _MARK_CODES = frozenset((HTRACK.CODE_BEGIN, HTRACK.CODE_END))
 
 
+def picture_dim(data: bytes, spans: list | None) -> tuple[int, int] | None:
+    """The original image size of a SHAPE_COMPONENT_PICTURE record: the two u32 right after the picture effects
+    (spec table 116). [관찰] 한글 5.1 writes one more byte after them (91-byte records without effects), so the
+    size is not simply the last 8 bytes. None when the record has no size or the effects cannot be read."""
+    if spans is None:
+        return None
+    end = spans[-1][2] if spans else PFX.POSITION_OFFSET + 4
+    if len(data) < end + 8:
+        return None
+    dim = struct.unpack_from("<2I", data, end)
+    return dim if dim[0] and dim[1] else None
+
+
 class Node:
     __slots__ = ("rec", "children")
 
@@ -949,11 +962,12 @@ class Hwp5Adapter:
                 item["kind"] = "picture"
                 item["src"] = str(struct.unpack_from("<H", pic.rec.data, 71)[0])
                 item.update(self._transform(comp))
-                dim = struct.unpack_from("<2I", pic.rec.data, len(pic.rec.data) - 8)
-                if dim[0] and dim[1]:
+                fields, spans = PFX.parse_hwp5(pic.rec.data)
+                dim = picture_dim(pic.rec.data, spans)
+                if dim:
                     item["imgDim"] = list(dim)
                     item["crop"] = list(struct.unpack_from("<4i", pic.rec.data, 44))
-                item.update(PFX.parse_hwp5(pic.rec.data)[0])
+                item.update(fields)
                 self.pic_base[key] = (item["width"], item["height"])
                 self.obj_base[key] = OBJ.snapshot(item)
             elif comp is not None and comp.child(R.TAG_SHAPE_COMPONENT_OLE) is not None \
