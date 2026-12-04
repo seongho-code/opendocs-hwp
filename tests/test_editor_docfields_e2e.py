@@ -199,7 +199,7 @@ def test_document_fields_dialog_live_summary_and_save(server, chrome, tmp_path, 
     pick(chrome, "dt-list", 2)
     press(chrome, "date-dialog-ok")
     closed(chrome, "date-dialog")
-    assert not any(c["type"] == "DATE" for c in computed(chrome))
+    assert not any(c["type"] in ("DATE", "DOC_DATE") and c["command"] == "yyyy-MM-dd" for c in computed(chrome))
     plain = chrome.js("editor.doc.sections[0].paragraphs[1].items.map(i => i.t ?? '').join('')")
     assert re.search(r"\d{4}-\d{2}-\d{2}$", plain)
     end_of(chrome, 1)
@@ -208,7 +208,11 @@ def test_document_fields_dialog_live_summary_and_save(server, chrome, tmp_path, 
     check(chrome, "dt-field")
     press(chrome, "date-dialog-ok")
     closed(chrome, "date-dialog")
-    got = {c["type"]: c for c in computed(chrome)}
+    # a new 날짜 field is a DOC_DATE one with the plain pattern (한글 draws DATE empty [관찰])
+    by_cmd = {c["command"]: c for c in computed(chrome)}
+    got = {c["type"]: c for c in computed(chrome) if c["command"] != "yyyy-MM-dd"}
+    got["DATE"] = by_cmd["yyyy-MM-dd"]
+    assert got["DATE"]["type"] == "DOC_DATE"
     assert set(got) == {"SUMMERY", "USER_INFO", "PATH", "DOC_DATE", "DATE"}
     assert got["USER_INFO"]["text"] == "이몽룡" and got["PATH"]["text"] == path.name
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", got["DATE"]["text"]) and got["DATE"]["command"] == "yyyy-MM-dd"
@@ -216,9 +220,9 @@ def test_document_fields_dialog_live_summary_and_save(server, chrome, tmp_path, 
 
     page.save()
     back = read(path, hwp)
-    fields = {f["fieldType"]: f for f in kinds(back, "fieldBegin")}
-    assert {t: fields[t]["command"] for t in ("SUMMERY", "USER_INFO", "PATH", "DATE", "DOC_DATE")} == {
-        "SUMMERY": "$author", "USER_INFO": "$user_name", "PATH": "$F", "DATE": "yyyy-MM-dd", "DOC_DATE": "created:yyyy-MM-dd"}
+    fields = {f["command"]: f for f in kinds(back, "fieldBegin")}
+    assert {c: fields[c]["fieldType"] for c in ("$author", "$user_name", "$F", "yyyy-MM-dd", "created:yyyy-MM-dd")} == {
+        "$author": "SUMMERY", "$user_name": "USER_INFO", "$F": "PATH", "yyyy-MM-dd": "DOC_DATE", "created:yyyy-MM-dd": "DOC_DATE"}
     text = para_text(back, 1)
     assert "김철수" in text and "이몽룡" in text and path.name in text
     assert len(kinds(back, "fieldEnd")) == 5
