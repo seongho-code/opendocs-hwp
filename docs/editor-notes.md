@@ -2507,3 +2507,29 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 - **캡션 표시 비트 (개체 공통 속성 비트 29)** [관찰: 한글 뷰어, 그림·도형·표 × 4 방향]: hwplib 샘플의 개체(그림/도형/표) 중 캡션이 있는 3개(`basic_글상자.hwp`의 글상자, `basic_표.hwp`의 표 등)는 CTRL_HEADER 속성의 비트 29가 모두 서 있고,
   캡션이 없는 54개는 모두 꺼져 있습니다(스펙 표 70은 비트 26~28까지만 설명). 뷰어에서 캡션이 있는 변형 12개가 모두 거부되고(문단 마스크 비트 11, 줄 너비 0은 원인이 아님) 캡션을 뗀 대조군은 열렸습니다. 그래서 캡션이 있을 때 비트 29를 세우고 없앨 때 끕니다
   (`hwp5/writer.py` `object_common`, 편집기 `_caption_bit`). 비트 29만 세운 변형 15개가 모두 열리고 캡션이 맞는 쪽에 보였습니다.
+
+### 줄 나눔과 선 종류 해석 바로잡기 (15차 linefix)
+
+15차 뷰어 확인에서 한글이 HWPX의 값 두 가지를 우리와 반대로 읽는다는 것이 드러났습니다. 모델과 HWPX 파일에 쓰는 값(OWPML 이름)은 그대로 두고, 값이 뜻하는 것과 HWP 숫자와의 짝을 바꿨습니다(저장 안 한 HWPX는 바이트가 그대로).
+
+**1. 한글 줄 나눔 `breakNonLatinWord`** [관찰: 한글이 저장한 HWPX `tool_textextractor_multipara.hwpx`와 15차 뷰어 캡처]
+- `KEEP_WORD` = **글자** 단위(CJK 글자 사이 어디서나 끊음), `BREAK_WORD` = **어절** 단위. 한글이 저장한 `KEEP_WORD` 문단의 `linesegs`가 "메이저|리그", "그리|샴", "93마|일"처럼 낱말 중간에서 끊겨 있고,
+  우리가 새로 만든 `BREAK_WORD` 문단은 한글이 어절로 줄바꿈하며 줄을 늘여 그렸습니다.
+- HWP 문단 모양 attr1 비트 7(스펙: 1 = 글자) ↔ HWPX `KEEP_WORD`, 비트 7 = 0 ↔ `BREAK_WORD` [관찰: 한글 기본값이 HWPX 바탕글 `KEEP_WORD`, HWP 샘플 문단 모양은 대부분 비트 7 = 1].
+- 바꾼 곳: `layout.js` `canBreakBetween`, `format2.js` 라벨(글자/어절), `hwp5_model.py`(읽기·쓰기), `hwp5/writer.py`, `hwp5/to_hwpx_head.py`, `hwpx/header.py` 기본값(새 문서 문단 0은 한글 기본값 `KEEP_WORD`).
+  영어 줄 나눔(`breakLatinWord` ↔ 비트 5~6)은 그대로(`KEEP_WORD` = 단어).
+- 효과: 한글이 저장한 문서 대부분이 `KEEP_WORD`라 `useStored = false`로 우리가 직접 조판하면 줄이 글자 단위로 끊깁니다. `lineseg_compare.py --measure`(30개 표본 61개 파일)에서 저장 줄 수와 같은 문단의 줄 일치가
+  `tool_textextractor_multipara.hwpx` 18 → 22줄(저장 23줄)로 늘었고 나머지 파일은 같습니다. 저장된 줄을 쓰는 기본 모드(`lineseg_compare.py`, `preview_compare.py`)의 숫자는 전후 같습니다
+  (ncc 평균 0.8320, rows 0.7277, cols 0.7457, 줄 일치 123/171; 줄 간격 어긋난 쌍 0).
+
+**2. 선 종류 `DASH`/`DOT`** [관찰: 15차 뷰어, 표 테두리·취소선·탭 채움 모양]
+- HWPX에서 한글은 `DASH`를 **가는 점**, `DOT`를 **짧은 파선**으로 그립니다(탭 채움 모양 `DOT` = 짧은 파선, `DASH` = 가는 점, `CIRCLE` = 굵은 점, `LONG_DASH` = 긴 파선, `DASH_DOT` = 일점쇄선, `SOLID` = 실선).
+  HWP에서는 테두리 값 2 = 파선, 3 = 점선으로 그려서, 우리 표가 위치로 짝지어 둘을 서로 바꿔 쓰고 있었습니다.
+- 그래서 HWP 값 2 ↔ HWPX `DOT`, 3 ↔ `DASH`. `BORDER_TYPES`(`app/common.py`, `hwp5/writer.py`)는 `NONE, SOLID, DOT, DASH, DASH_DOT, ...`, 밑줄·취소선 모양 `LINE_SHAPES`는 `SOLID, DOT, DASH, ...`(스펙 표 25, 테두리보다 한 칸 앞)로 바꿨습니다.
+  변환기(`to_hwpx_head/body/objects`)와 HWP 어댑터가 모두 이 표를 쓰므로 테두리·탭 채움·밑줄/취소선·도형 선·쪽 테두리·단 구분선·각주 구분선이 함께 따라옵니다.
+  취소선·밑줄 모양을 테두리 표에서 한 칸 밀어 같게 짝지은 것은 [추정]입니다(뷰어 이분 탐색으로 확인 중, 아래 표).
+- 그리기(`charfx.js`, `render.js`, `table-style.js`, `export/html.py`, `office/*`)와 선택 상자(`DOT` = "파선", `DASH` = "점선")도 한글 그림에 맞췄습니다. 차례/찾아보기의 기본 채움 모양은 `DASH`(가는 점), 표 모양 "점선 안쪽"과 라벨 점선 테두리도 `DASH`입니다.
+- 이분 탐색 파일: `tests/`에는 두지 않고 개발 때만 만들었습니다(표 한 장, 행마다 한 종류: 칸 아래 테두리 + 취소선 + 탭 채움; HWPX와 변환한 HWP 한 쌍).
+- 나머지 종류(`LONG_DASH`, `CIRCLE`, `DOUBLE_SLIM`, ...)의 짝은 뷰어 결과로 확인하는 중입니다 [추정: 위치 그대로].
+
+**시험**: `tests/test_linefix15.py`(HWPX → HWP → HWPX에서 DASH/DOT의 HWP 숫자와 이름, 줄 나눔 비트 7, 새 문서 기본값), `test_editor_format2_e2e.py::test_line_break_modes`(편집기 조판이 `BREAK_WORD` = 어절, `KEEP_WORD` = 글자).
