@@ -45,6 +45,7 @@ TESTS = Path(__file__).parent
 @pytest.fixture()
 def server():
     srv = EditorServer(0)
+    srv.session.keep_hwp_track = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()

@@ -637,17 +637,25 @@ class Session:
         or none): only markers made in this session, or a copy to a new file or format, ask."""
         if choice is not None and choice not in TRK.CHOICES:
             raise ApiError("trackChanges must be 'final' or 'original'")
-        if save_format != "hwp" or self.keep_hwp_track or not TRK.has_changes(model):
+        if save_format != "hwp" or self.keep_hwp_track:
             return model
-        in_place = doc.adapter.format == "hwp" and doc.path is not None and target is not None and target.resolve() == doc.path
-        if in_place and not TRK.has_new_changes(model):
-            return model
+        try:
+            if not TRK.has_changes(model):
+                return model
+            in_place = doc.adapter.format == "hwp" and doc.path is not None and target is not None and target.resolve() == doc.path
+            if in_place and not TRK.has_new_changes(model):
+                return model
+        except (TypeError, KeyError, AttributeError):
+            return model  # a damaged model: the adapter refuses it with its own message
         if doc.hancom_track:
             return model
         if choice is None:
             raise ApiError("변경 내용 기록이 있는 문서는 HWP 5.0 파일로 저장할 수 없습니다. 최종본(모든 변경 내용 적용)이나 "
                            "원본(모든 변경 내용 취소) 중 어느 쪽을 저장할지 정해 주세요. [track-changes-choice]")
-        return TRK.resolve_all(model, choice)
+        try:
+            return TRK.resolve_all(model, choice)
+        except (TypeError, KeyError, AttributeError):
+            return model
 
     @staticmethod
     def _private_flag(doc: OpenDocument, on: bool) -> None:

@@ -341,6 +341,7 @@ class Client:
 
     def __init__(self, data: bytes, ext: str, folder: Path, name: str = "doc", session: Session | None = None) -> None:
         self.session = session or Session()
+        self.session.keep_hwp_track = True  # the fuzzer makes tracked changes in .hwp files too (the ask-first policy has its own tests)
         self.path = folder / f"{name}.{ext}"
         self.path.write_bytes(data)
         self.doc = self.session.open(str(self.path))
