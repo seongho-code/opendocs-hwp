@@ -1933,6 +1933,9 @@ function layoutCore(doc, env, prev = null) {
         else for (let li = 0; li < above; li++) putLine(L.lines[li], li);
         y = yTop;
       }
+      // lines kept above the blocks were placed from 한글's positions: the next paragraph keeps that anchor (한글's
+      // own spacing around the object may differ a little from ours) as long as the object stayed on the page
+      const keep = above ? { anchor, lastV, lastH, page, serial } : null;
       for (const b of L.blocks) {
         if (b.obj.kind === 'table') placeTable(b, list, pi, zone);
         else placeObject(b, list, pi, zone);
@@ -1940,6 +1943,7 @@ function layoutCore(doc, env, prev = null) {
         lastV = null;
         lastH = 0;
       }
+      if (keep && keep.page === page && keep.serial === serial) ({ anchor, lastV, lastH } = keep);
       if (L.objectOnly) {
         applyControls?.();
         // the empty line stays at the objects' top, on the page where they start

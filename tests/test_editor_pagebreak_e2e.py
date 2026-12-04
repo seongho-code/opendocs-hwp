@@ -271,3 +271,31 @@ def test_header_rows_repeat_on_the_piece_after_a_cut(server, chrome, tmp_path):
     assert pieces[0][1] == 0 and all(r == 1 for _, r in pieces[1:])
     reps = chrome.js("editor.layout.pages.map(pg => pg.items.filter(e => e.k === 'table').map(e => e.repeat))")
     assert reps[0] == [0] and all(r == [1] for r in reps[1:])
+
+
+def test_block_table_first_then_text_line_stays_above_and_object_only_paragraph_adds_no_line(server, chrome, tmp_path):
+    page_size = (59528, 84188)
+    margins = dict(left=4251, right=4251, top=4251, bottom=4251, header=2834, footer=2834)
+    t27 = simple_table(4, 1, 46696, 16940, vert_off=1585, margin=284, page_break="NONE")
+    t30 = simple_table(6, 1, 46404, 22700, vert_off=120, margin=284, page_break="NONE")
+    paras = [
+        (text("앞"), line(0, 1000)),
+        (text("P26"), line(12668, 1500, 900)),
+        (t27 + text("가나 다라 마바사아자차카타파하"), [seg(15068, 1400, text_height=1400, spacing=420)]),
+        (text("P28"), line(33875, 1400, 420)),
+        (text("P29"), line(35695, 1400, 420)),
+        (t30, None),
+        (text("P31"), line(60903, 1400, 420)),
+        (text("P32"), line(62723, 1400, 420)),
+        (text("다음 쪽"), line(0, 1000)),
+    ]
+    open_doc(chrome, server, tmp_path, document(page_size, margins, paras), "pagebreak1c-table-first-then-line.hwpx")
+    f = flow(chrome)
+    assert f["at"]["2:0"] == [0, 15068]
+    assert abs(f["tables"][0][2] - (15068 + 1585 + 284)) <= 3
+    assert abs(f["at"]["3:0"][1] - 33875) <= 3
+    # the paragraph with only a table gets no line height of its own: the next paragraph is at the table bottom
+    assert f["tables"][1][1] == 5 and abs(f["tables"][1][2] - (37515 + 120 + 284)) <= 3
+    assert abs(f["at"]["4:0"][1] - 35695) <= 3
+    assert abs(f["at"]["6:0"][1] - 60903) <= 3
+    assert f["pages"] == 2
