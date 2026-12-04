@@ -99,6 +99,33 @@ def test_other_values_are_refused(server, tmp_path):
     assert path.read_bytes() == before
 
 
+def test_reopened_hwp_with_change_records_saves_without_asking(server, tmp_path):
+    """Markers that are already in the file are not new: an edit elsewhere (or none) saves as before, byte-identical when unchanged."""
+    path = sample_file(tmp_path, True)
+    doc = open_doc(server, path)
+    server.session.keep_hwp_track = True
+    assert post(server, doc, tracked_model(doc))[0] == 200
+    server.session.keep_hwp_track = False
+    path2 = tmp_path / "own.hwp"
+    path2.write_bytes(path.read_bytes())
+    before = path2.read_bytes()
+    doc = open_doc(server, path2)
+    status, saved, _ = post(server, doc, doc["model"])
+    assert status == 200, saved
+    assert path2.read_bytes() == before
+    model = copy.deepcopy(doc["model"])
+    model["sections"][0]["paragraphs"][1]["items"][-1]["t"] = "둘째를 고침"
+    status, saved, _ = post(server, doc, model)
+    assert status == 200, saved
+    assert first_text(path2).startswith("안녕<deleteBegin1>하세<deleteEnd1>요")
+    # a new tracked change made in this session still asks
+    model2 = copy.deepcopy(doc["model"])
+    items = model2["sections"][0]["paragraphs"][1]["items"]
+    items += [mark("insertBegin", 2, "z1"), {"t": "추가", "cs": items[-1]["cs"]}, mark("insertEnd", 2, "z2")]
+    status, body, _ = post(server, doc, model2)
+    assert status == 400 and "track-changes-choice" in body["error"]
+
+
 def test_a_document_without_changes_needs_no_choice(server, tmp_path):
     path = sample_file(tmp_path, True)
     doc = open_doc(server, path)

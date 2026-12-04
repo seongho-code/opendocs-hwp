@@ -2534,7 +2534,7 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 - 규칙: `POST .../save`(와 `history/save`)에 `trackChanges: "final"|"original"`이 없으면, HWP 5.0으로 저장하는 문서에 변경 표시(`insertBegin`...`deleteEnd`)가 있을 때
   400 `변경 내용 기록이 있는 문서는 HWP 5.0 파일로 저장할 수 없습니다. ... [track-changes-choice]`을 돌려줍니다(어댑터는 건드리지 않음). `final`은 모든 변경을 적용(지운 글·개체 삭제),
   `original`은 모두 취소(넣은 글·개체 삭제)한 모델을 저장합니다(`app/track.py` `resolve_all`, `trackmodel.js` `resolve`의 파이썬 쪽 쌍둥이: 표 칸·글상자 안, 문단 표시까지 처리).
-  HWPX로 저장하면 그대로 남습니다. 열 때 파일 머리에 비트 14가 서 있던 HWP(한글이 쓴 변경 기록)는 묻지 않고 그대로 저장합니다(`OpenDocument.hancom_track`; 변경한 파일은 지금까지처럼 비트 없이 저장).
+  HWPX로 저장하면 그대로 남습니다. 묻는 경우는 이번 작업에서 새로 만든 변경 표시(`c` 없는 마커)가 있을 때, 또는 HWPX 문서·다른 파일로 복사·새 파일로 저장할 때뿐입니다. 열었던 그 .hwp에 덮어쓰며 마커가 모두 파일에 이미 있으면(안 고쳤거나 다른 문단만 고침) 묻지 않고 예전처럼 저장합니다(안 고친 저장은 바이트 동일). 열 때 파일 머리에 비트 14가 서 있던 HWP(한글이 쓴 변경 기록)는 묻지 않고 그대로 저장합니다(`OpenDocument.hancom_track`; 변경한 파일은 지금까지처럼 비트 없이 저장).
 - 편집기(`app.js` `save`): 400의 `[track-changes-choice]`를 받으면 "최종본 저장 / 원본 저장 / 취소" 창을 띄우고, 고르면 화면의 문서도 모두 적용(또는 취소)한 뒤(되돌리기 한 단계) 같은 요청에 `trackChanges`를 붙여 다시 저장합니다.
 - 시험 전용 스위치 `Session.keep_hwp_track`(기본 False)은 HWP 5.0 변경 기록 레코드 자체를 보는 옛 시험(`test_editor_track.py`, `test_editor_compare.py`)에서만 켭니다.
 - 시험: `tests/test_editor_track_hwp.py`(거부와 어댑터 유지, 두 선택, 잘못된 값, 변경 없는 문서, HWPX 저장·HWPX→.hwp, 한글 기록 유지, 변환 함수).

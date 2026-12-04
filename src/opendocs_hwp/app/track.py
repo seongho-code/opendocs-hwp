@@ -236,6 +236,11 @@ def has_changes(model: dict) -> bool:
     return bool(marker_items(model))
 
 
+def has_new_changes(model: dict) -> bool:
+    """Markers made in this session (no ``c`` key: the file has no control for them yet)."""
+    return any("c" not in it for it in marker_items(model))
+
+
 def resolve_all(model: dict, mode: str) -> dict:
     """A copy of ``model`` with every tracked change accepted (``mode`` "final": deleted text and objects go) or
     rejected ("original": inserted ones go); the marks are removed either way (the adapter drops the change records

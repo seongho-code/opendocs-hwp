@@ -571,7 +571,7 @@ class Session:
             want_private = (doc.privacy["flag"] if privacy is None else privacy) and save_format == "hwp"
             if version is not None and doc.distribution is not None:
                 raise ApiError("배포용 문서에는 이력을 저장할 수 없습니다.")
-            model = self._hwp_track_choice(doc, model, save_format, track_changes)
+            model = self._hwp_track_choice(doc, model, save_format, track_changes, target)
             doc.adapter.created = {}
             if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
                 doc.rebaseline()
@@ -628,13 +628,19 @@ class Session:
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {}) | (
                 {"history": [v.json() for v in H.list_versions(container(doc.adapter))]} if version is not None else {})
 
-    def _hwp_track_choice(self, doc: OpenDocument, model: dict, save_format: str, choice: str | None) -> dict:
+    def _hwp_track_choice(self, doc: OpenDocument, model: dict, save_format: str, choice: str | None,
+                          target: Path | None = None) -> dict:
         """Tracked changes made here cannot be saved as HWP 5.0 (the file header bit that 한글 needs makes the Hancom
         viewer refuse the file [관찰]): the request must say whether the final text ("final") or the original text
-        ("original") is saved, else 400. A file whose change records came from 한글 (header bit set) keeps them."""
+        ("original") is saved, else 400. A file whose change records came from 한글 (header bit set) keeps them, and so
+        does a save over the HWP 5.0 file the document came from when every marker is already in it (an edit elsewhere,
+        or none): only markers made in this session, or a copy to a new file or format, ask."""
         if choice is not None and choice not in TRK.CHOICES:
             raise ApiError("trackChanges must be 'final' or 'original'")
         if save_format != "hwp" or self.keep_hwp_track or not TRK.has_changes(model):
+            return model
+        in_place = doc.adapter.format == "hwp" and doc.path is not None and target is not None and target.resolve() == doc.path
+        if in_place and not TRK.has_new_changes(model):
             return model
         if doc.hancom_track:
             return model

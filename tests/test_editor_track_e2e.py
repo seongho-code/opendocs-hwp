@@ -252,6 +252,13 @@ def test_saving_tracked_changes_as_hwp_asks_final_or_original(server, chrome, tm
     before = path.read_bytes()
     page = Page(chrome, server, path)
     assert doc_shown(chrome).startswith("안녕<deleteBegin1>")
+    # a new tracked change made in this session (the ones in the file alone would save as they are)
+    chrome.js("editor.trackAuthor = '박기록'; 1")
+    page.key("e", shift=True, mod=True)
+    page.click(*page.line_point("s0", 1))
+    page.key("End")
+    chrome.type("새")
+    assert "<insertBegin4>새<insertEnd4>" in doc_shown(chrome, 1)
     chrome.js("window.onSaveAnswer = editor.onSaveRequest(false); 1")  # Ctrl+S
     chrome.wait("!!document.getElementById('track-choice-dialog')")
     assert path.read_bytes() == before  # nothing was written
