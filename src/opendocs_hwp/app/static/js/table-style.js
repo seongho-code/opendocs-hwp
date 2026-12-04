@@ -137,7 +137,7 @@ const methods = {
 
 // ---------------------------------------------------------------- dialogs --
 
-const CSS_STYLE = { SOLID: 'solid', DASH: 'dashed', LONG_DASH: 'dashed', DOT: 'dotted', DOUBLE_SLIM: 'double', SLIM_THICK: 'double', THICK_SLIM: 'double' };
+const CSS_STYLE = { SOLID: 'solid', DOT: 'dashed', LONG_DASH: 'dashed', DASH: 'dotted', DOUBLE_SLIM: 'double', SLIM_THICK: 'double', THICK_SLIM: 'double' };
 const cssLine = ln => {
   if (!ln || ln.type === 'NONE') return '0 none transparent';
   const style = CSS_STYLE[ln.type] || 'solid';

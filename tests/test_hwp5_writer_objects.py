@@ -451,7 +451,7 @@ def test_picture_border_line():
     pic = next(r.data for r in HwpFile.open(hwp).records("BodyText/Section0") if r.tag == R.TAG_SHAPE_COMPONENT_PICTURE)
     color, width, attr = struct.unpack_from("<IiI", pic)
     assert (color, width) == (0x0000FF, 100)
-    assert attr & 0x3F == 2 and attr >> 30 == 3  # dash; arrow fill flags
+    assert attr & 0x3F == 3 and attr >> 30 == 3  # DASH = HWP 3 (fine dots in 한글); arrow fill flags
 
 
 def test_still_unsupported_elements_raise():

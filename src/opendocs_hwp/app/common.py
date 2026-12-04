@@ -75,7 +75,7 @@ ALIGNS = ["JUSTIFY", "LEFT", "RIGHT", "CENTER", "DISTRIBUTE", "DISTRIBUTE_SPACE"
 LINE_TYPES = ["PERCENT", "FIXED", "BETWEEN_LINES", "AT_LEAST"]
 HEADINGS = ["NONE", "OUTLINE", "NUMBER", "BULLET"]
 LANGS = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"]
-BORDER_TYPES = ["NONE", "SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
+BORDER_TYPES = ["NONE", "SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
                 "DOUBLE_SLIM", "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE",
                 "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS"]
 BORDER_WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0]
@@ -394,7 +394,7 @@ def check_unique_keys(model: dict) -> None:
 
 UNDERLINES = ("NONE", "BOTTOM", "CENTER", "TOP")
 #: Underline / strikeout shapes (table 25 of the HWP 5.0 spec, 0 = solid).
-LINE_SHAPES = ("SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM", "SLIM_THICK",
+LINE_SHAPES = ("SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM", "SLIM_THICK",
                "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE", "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS")
 OUTLINES = ("NONE", "SOLID", "DOT", "THICK", "DASH", "DASH_DOT", "DASH_DOT_DOT")
 SHADOWS = ("NONE", "DROP", "CONTINUOUS")

@@ -31,7 +31,7 @@ const V_REL = [['PARA', '문단'], ['PAGE', '쪽'], ['PAPER', '종이']];
 const H_REL = [['COLUMN', '단'], ['PARA', '문단'], ['PAGE', '쪽'], ['PAPER', '종이']];
 const V_ALIGN = [['TOP', '위'], ['CENTER', '가운데'], ['BOTTOM', '아래']];
 const H_ALIGN = [['LEFT', '왼쪽'], ['CENTER', '가운데'], ['RIGHT', '오른쪽']];
-const LINE_STYLES = [['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점쇄선'],
+const LINE_STYLES = [['SOLID', '실선'], ['DOT', '파선'], ['DASH', '점선'], ['DASH_DOT', '일점쇄선'],
   ['DASH_DOT_DOT', '이점쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선']];
 const STYLE_TYPES = new Set(['rect', 'ellipse', 'line', 'arc', 'polygon', 'curve', 'connectLine', 'textart']);
 // Extra rows of the properties dialog: functions (editor, item, rows) => {read(q) -> patch} (see draw3.js)

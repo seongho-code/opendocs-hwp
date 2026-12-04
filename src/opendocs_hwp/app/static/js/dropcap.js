@@ -16,7 +16,7 @@ import { MM, newOid } from './objects.js';
 
 export const DROPCAP_STYLES = [['', '없음'], ['DoubleLine', '2줄'], ['TripleLine', '3줄'], ['Margin', '여백']];
 const LINES = { DoubleLine: 2, TripleLine: 3, Margin: 2 };
-const LINE_STYLES = [['NONE', '없음'], ['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DOUBLE_SLIM', '이중선']];
+const LINE_STYLES = [['NONE', '없음'], ['SOLID', '실선'], ['DOT', '파선'], ['DASH', '점선'], ['DOUBLE_SLIM', '이중선']];
 const BODY_LIST = /^s\d+$/;
 const DEFAULT_GAP = Math.round(2 * MM); // 2 mm between the letter and the text
 

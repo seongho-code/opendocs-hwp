@@ -39,11 +39,11 @@ _LANG_ATTRS = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"
 
 # Border line types (OWPML LineType2 → binary; 0 is "none" in real files,
 # the spec's table 25 is shifted by one for borders).
-BORDER_TYPES = ["NONE", "SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
+BORDER_TYPES = ["NONE", "SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
                 "DOUBLE_SLIM", "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE",
                 "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS"]
 # Underline / strikeout shapes use table 25 as written (0 = solid).
-LINE_SHAPES = ["SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
+LINE_SHAPES = ["SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
                "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE", "THICK_3D",
                "THICK_3D_REVERS", "3D", "3D_REVERS"]
 WIDTHS = ["0.1 mm", "0.12 mm", "0.15 mm", "0.2 mm", "0.25 mm", "0.3 mm", "0.4 mm", "0.5 mm", "0.6 mm",
@@ -479,7 +479,7 @@ class DocInfoWriter:
         attr1 |= H_ALIGN.get(align.get("horizontal", "JUSTIFY") if align is not None else "JUSTIFY", 0) << 2
         if brk is not None:
             attr1 |= {"KEEP_WORD": 0, "HYPHENATION": 1, "BREAK_WORD": 2}.get(brk.get("breakLatinWord", "KEEP_WORD"), 0) << 5
-            attr1 |= (1 if brk.get("breakNonLatinWord", "KEEP_WORD") == "BREAK_WORD" else 0) << 7
+            attr1 |= (1 if brk.get("breakNonLatinWord", "KEEP_WORD") == "KEEP_WORD" else 0) << 7
             attr1 |= (1 if brk.get("widowOrphan") == "1" else 0) << 16
             attr1 |= (1 if brk.get("keepWithNext") == "1" else 0) << 17
             attr1 |= (1 if brk.get("keepLines") == "1" else 0) << 18

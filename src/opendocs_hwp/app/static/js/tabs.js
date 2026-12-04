@@ -13,7 +13,7 @@
 //   autoRight  문단 오른쪽 끝 자동 탭: a tab with no custom stop left stops at the right margin, text right-aligned.
 
 export const TAB_TYPES = [['LEFT', '왼쪽'], ['RIGHT', '오른쪽'], ['CENTER', '가운데'], ['DECIMAL', '소수점']];
-export const LEADERS = [['NONE', '없음'], ['SOLID', '실선'], ['DASH', '파선'], ['DOT', '점선'], ['DASH_DOT', '일점쇄선'],
+export const LEADERS = [['NONE', '없음'], ['SOLID', '실선'], ['DOT', '파선'], ['DASH', '점선'], ['DASH_DOT', '일점쇄선'],
   ['DASH_DOT_DOT', '이점쇄선'], ['LONG_DASH', '긴 파선'], ['CIRCLE', '원형 점선'], ['DOUBLE_SLIM', '이중선']];
 
 const EMPTY = { autoLeft: false, autoRight: false, tabs: [] };

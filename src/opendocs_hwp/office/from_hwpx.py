@@ -32,10 +32,10 @@ _NUM_FORMATS = {"DIGIT": "decimal", "CIRCLED_DIGIT": "circled", "ROMAN_CAPITAL":
                 "LATIN_CAPITAL": "upperLetter", "LATIN_SMALL": "lowerLetter", "HANGUL_SYLLABLE": "ganada",
                 "CIRCLED_HANGUL_SYLLABLE": "ganada", "HANGUL_JAMO": "chosung", "CIRCLED_HANGUL_JAMO": "chosung",
                 "CIRCLED_LATIN_CAPITAL": "upperLetter", "CIRCLED_LATIN_SMALL": "lowerLetter"}
-_BORDER = {"NONE": "none", "SOLID": "single", "DASH": "dashed", "LONG_DASH": "dashed", "DASH_DOT": "dashed",
-           "DASH_DOT_DOT": "dashed", "DOT": "dotted", "CIRCLE": "dotted", "DOUBLE_SLIM": "double",
+_BORDER = {"NONE": "none", "SOLID": "single", "DOT": "dashed", "LONG_DASH": "dashed", "DASH_DOT": "dashed",
+           "DASH_DOT_DOT": "dashed", "DASH": "dotted", "CIRCLE": "dotted", "DOUBLE_SLIM": "double",
            "SLIM_THICK": "double", "THICK_SLIM": "double", "SLIM_THICK_SLIM": "double"}
-_UNDERLINE = {"SOLID": "single", "DOUBLE_SLIM": "double", "DASH": "dash", "LONG_DASH": "dash", "DOT": "dot"}
+_UNDERLINE = {"SOLID": "single", "DOUBLE_SLIM": "double", "DOT": "dash", "LONG_DASH": "dash", "DASH": "dot"}
 _COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 

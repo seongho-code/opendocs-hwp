@@ -44,7 +44,7 @@ OPTIONS = [
 
 ALIGN_CSS = {"JUSTIFY": "justify", "LEFT": "left", "RIGHT": "right", "CENTER": "center", "DISTRIBUTE": "justify",
              "DISTRIBUTE_SPACE": "justify"}
-LINE_CSS = {"SOLID": "solid", "DASH": "dashed", "LONG_DASH": "dashed", "DOT": "dotted", "DASH_DOT": "dashed",
+LINE_CSS = {"SOLID": "solid", "DOT": "dashed", "LONG_DASH": "dashed", "DASH": "dotted", "DASH_DOT": "dashed",
             "DASH_DOT_DOT": "dashed", "CIRCLE": "dotted", "DOUBLE_SLIM": "double", "SLIM_THICK": "double",
             "THICK_SLIM": "double", "SLIM_THICK_SLIM": "double", "WAVE": "solid", "DOUBLE_WAVE": "double"}
 NATIVE_OL = {"DIGIT": "1", "ROMAN_CAPITAL": "I", "ROMAN_SMALL": "i", "LATIN_CAPITAL": "A", "LATIN_SMALL": "a"}

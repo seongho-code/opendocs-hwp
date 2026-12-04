@@ -38,8 +38,8 @@ export function textFill(shape, lang = 0, size = shape.size) {
 
 function dash(type, w) {
   switch (type) {
-    case 'DASH': case 'LONG_DASH': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 2)}"`;
-    case 'DOT': case 'CIRCLE': return ` stroke-dasharray="${r1(w)} ${r1(w * 1.5)}"`;
+    case 'DOT': case 'LONG_DASH': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 2)}"`;
+    case 'DASH': case 'CIRCLE': return ` stroke-dasharray="${r1(w)} ${r1(w * 1.5)}"`;
     case 'DASH_DOT': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)}"`;
     case 'DASH_DOT_DOT': return ` stroke-dasharray="${r1(w * 4)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)} ${r1(w)} ${r1(w * 1.5)}"`;
     default: return '';
@@ -252,7 +252,7 @@ function paragraphMarks(e, line, ox, baseline) {
   return out;
 }
 
-const STROKE_DASH = { DASH: '6 3', DOT: '1 2', DASH_DOT: '6 2 1 2', DASH_DOT_DOT: '6 2 1 2 1 2', LONG_DASH: '10 4', CIRCLE: '1 2' };
+const STROKE_DASH = { DOT: '6 3', DASH: '1 2', DASH_DOT: '6 2 1 2', DASH_DOT_DOT: '6 2 1 2 1 2', LONG_DASH: '10 4', CIRCLE: '1 2' };
 
 // A drawing object: geometry mapped into the object box by its matrices,
 // computed here so that zero-size lines still show. A shape with a shadow is drawn twice (the shadow first).
