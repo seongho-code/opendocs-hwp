@@ -444,8 +444,12 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
         s += `<rect class="trk" x="${r1(e.x)}" y="${r1(e.y)}" width="${r1(e.w)}" height="${r1(e.h)}" fill="none" stroke="${e.color}" stroke-width="22"${e.kind === 'd' ? ' stroke-dasharray="120 70"' : ''} pointer-events="none"/>`;
         break;
       case 'text': {
+        // (the page number) [관찰] 한글 leaves 0.5 em for each space of "- 1 -" (a preview's dash-digit gaps are
+        // 0.5-0.66 em with the dashes' side bearings), so a space is a 0.5 em move instead of the substitute's glyph
         const shape = env.cs(e.cs);
-        s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${esc(e.text)}</text>`;
+        const em = shape.size * 0.5;
+        const body = e.text.split(' ').map((part, k) => k ? `<tspan dx="${r1(em)}">${esc(part)}</tspan>` : esc(part)).join('');
+        s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
         break;
       }
       case 'colsep':
