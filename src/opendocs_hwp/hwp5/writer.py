@@ -21,6 +21,7 @@ from os import PathLike
 from typing import BinaryIO, Iterable
 
 from ..hwpx import namespaces as ns
+from ..linenames import LineNames
 from ..hwpx.archive import HwpxPackage
 from . import formobj as FO
 from . import records as R
@@ -39,13 +40,13 @@ _LANG_ATTRS = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"
 
 # Border line types (OWPML LineType2 → binary; 0 is "none" in real files,
 # the spec's table 25 is shifted by one for borders).
-BORDER_TYPES = ["NONE", "SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
-                "DOUBLE_SLIM", "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE",
-                "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS"]
+BORDER_TYPES = LineNames(["NONE", "SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE",
+                "DOUBLE_SLIM", "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLEWAVE",
+                "THICK_3D", "THICK_3D_REVERS", "3D", "3D_REVERS"])
 # Underline / strikeout shapes use table 25 as written (0 = solid).
-LINE_SHAPES = ["SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
-               "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLE_WAVE", "THICK_3D",
-               "THICK_3D_REVERS", "3D", "3D_REVERS"]
+LINE_SHAPES = LineNames(["SOLID", "DOT", "DASH", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
+               "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLEWAVE", "THICK_3D",
+               "THICK_3D_REVERS", "3D", "3D_REVERS"])
 WIDTHS = ["0.1 mm", "0.12 mm", "0.15 mm", "0.2 mm", "0.25 mm", "0.3 mm", "0.4 mm", "0.5 mm", "0.6 mm",
           "0.7 mm", "1.0 mm", "1.5 mm", "2.0 mm", "3.0 mm", "4.0 mm", "5.0 mm"]
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -399,10 +400,11 @@ class DocInfoWriter:
         for switch in tp.findall(HP + "switch"):
             default = switch.find(HP + "default")
             case = switch.find(HP + "case")
-            if default is not None:
-                stops += [(it, 1) for it in default.findall(HH + "tabItem")]
-            elif case is not None:
+            # [관찰: 15차 뷰어] when both branches are there 한글 reads the case (HWPUNIT) one
+            if case is not None:
                 stops += [(it, 2) for it in case.findall(HH + "tabItem")]
+            elif default is not None:
+                stops += [(it, 1) for it in default.findall(HH + "tabItem")]
         # [관찰: 15차 뷰어] a bare tabItem holds HWPUNIT (not doubled); the binary position is twice that
         stops += [(it, 2) for it in tp.findall(HH + "tabItem")]
         seen, unique = set(), []

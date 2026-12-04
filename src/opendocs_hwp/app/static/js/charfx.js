@@ -49,7 +49,7 @@ export function lineShape(shape, x1, x2, y, t, color) {
     case 'THICK_SLIM': return one(y - t * 0.7, t * 1.4) + one(y + t * 0.9, t * 0.5);
     case 'SLIM_THICK_SLIM': return one(y - t * 1.6, t * 0.5) + one(y, t * 1.3) + one(y + t * 1.6, t * 0.5);
     case 'WAVE': return waveLine(x1, x2, y, t, color);
-    case 'DOUBLE_WAVE': return waveLine(x1, x2, y - t * 1.4, t, color) + waveLine(x1, x2, y + t * 1.4, t, color);
+    case 'DOUBLEWAVE': return waveLine(x1, x2, y - t * 1.4, t, color) + waveLine(x1, x2, y + t * 1.4, t, color);
     case 'THICK_3D': case 'THICK_3D_REVERS': return one(y, t * 2);
     default: return one(y, t);
   }

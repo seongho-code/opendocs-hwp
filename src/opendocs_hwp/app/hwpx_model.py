@@ -14,6 +14,7 @@ import copy
 import secrets
 
 from ..hwpx import namespaces as ns
+from ..linenames import canon
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
@@ -272,8 +273,8 @@ class HwpxAdapter:
                 "strike": strike is not None and strike.get("shape", "NONE") not in ("NONE", "3D"),
                 "strikeColor": _color(strike.get("color")) if strike is not None else "#000000",
                 "color": _color(cp.get("textColor")) or "#000000", "shade": _color(cp.get("shadeColor")),
-                "underlineShape": underline.get("shape", "SOLID") if underline is not None else "SOLID",
-                "strikeShape": (strike.get("shape", "SOLID") if strike is not None else "SOLID")
+                "underlineShape": canon(underline.get("shape", "SOLID")) if underline is not None else "SOLID",
+                "strikeShape": (canon(strike.get("shape", "SOLID")) if strike is not None else "SOLID")
                 if strike is None or strike.get("shape") != "NONE" else "SOLID",
                 "symMark": cp.get("symMark", "NONE") if cp.get("symMark", "NONE") in SYM_MARKS else "NONE",
                 "useFontSpace": cp.get("useFontSpace") == "1", "useKerning": cp.get("useKerning") == "1",
@@ -343,11 +344,11 @@ class HwpxAdapter:
                     continue
                 for it in holder.findall(HH + "tabItem"):
                     tabs.append({"pos": _int(it.get("pos")) // div, "type": it.get("type", "LEFT"),
-                                 "leader": it.get("leader", "NONE")})
+                                 "leader": canon(it.get("leader", "NONE"))})
             # [관찰: 15차 뷰어] a bare tabItem (no switch) is read by 한글 as HWPUNIT; only the default branch is doubled
             for it in tp.findall(HH + "tabItem"):
                 tabs.append({"pos": _int(it.get("pos")),
-                             "type": it.get("type", "LEFT"), "leader": it.get("leader", "NONE")})
+                             "type": it.get("type", "LEFT"), "leader": canon(it.get("leader", "NONE"))})
             tid = _int(tp.get("id"))
             found[tid] = {"id": tid, "autoLeft": tp.get("autoTabLeft") == "1", "autoRight": tp.get("autoTabRight") == "1",
                           "tabs": tabs}
@@ -362,7 +363,7 @@ class HwpxAdapter:
             for side in ("left", "right", "top", "bottom", "diagonal"):
                 el = bf.find(HH + side + "Border") if side != "diagonal" else bf.find(HH + "diagonal")
                 kind = el.get("type", "NONE") if el is not None else "NONE"
-                sides[side] = {"type": kind if kind in BORDER_TYPES else "SOLID",
+                sides[side] = {"type": canon(kind) if kind in BORDER_TYPES else "SOLID",
                                "width": _width_mm(el.get("width")) if el is not None else 0.12,
                                "color": _color(el.get("color")) if el is not None else "#000000"}
             brush = _fill_brush(bf.find(HC + "fillBrush")) or {}
