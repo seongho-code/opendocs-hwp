@@ -11,6 +11,7 @@
 //   USER_INFO   $user_name $user_company $user_dept ...   what is set in 사용자 정보 (this browser)        [추정]
 //   DATE        a date pattern, e.g. `yyyy년 M월 d일 dddd`  the current date and time                    [추정]
 //   DOC_DATE    `created:<pattern>` / `modified:<pattern>` 만든 / 마지막 저장 날짜                          [추정]
+//               `<pattern>` alone: today's date, refreshed like DATE (new date fields use it: 한글 draws DATE empty [관찰])
 //   PATH        $P$F (full path) $F (file) $P (folder)      where the file is                            [관찰: 한글 뷰어]
 //   FORMULA     `=SUM(A1:A3);#,##0.00`                     the result, recomputed when a cell changes   [추정]
 //   CROSSREF    `Crossref:set:…` (xref.js)                 page / number / text / 위·아래 of a bookmark    [추정]
@@ -95,6 +96,7 @@ function simpleValue(editor, type, command, now) {
   }
   if (type === 'DATE') return formatPattern(command, now);
   if (type === 'DOC_DATE') {
+    if (!/^(created|modified):/.test(command)) return formatPattern(command, now); // today's date (a new "날짜" field is made this way)
     const { which, pattern } = parseDocDate(command);
     const iso = which === 'modified' ? meta.modified || meta.created : meta.created;
     const d = iso ? new Date(iso) : now;
@@ -365,6 +367,9 @@ const methods = {
 
   // A new computed field at the caret showing `text` (the selection is replaced). Returns an error message or null.
   insertComputedField({ fieldType, command, text, name = '' }) {
+    // [관찰: 한글 뷰어] a DATE field is drawn empty whatever its command, a DOC_DATE field shows its stored text: a new date field is
+    // a DOC_DATE one with the date as its text and the pattern as its command (no created:/modified: prefix: it still shows today's date when refreshed)
+    if (fieldType === 'DATE') fieldType = 'DOC_DATE';
     if (!COMPUTED.includes(fieldType)) return '만들 수 없는 필드입니다.';
     if (!command || command.length > 2000) return '필드 내용이 올바르지 않습니다.';
     if (/[\u0000-\u001f]/.test(text || '')) return '필드에 제어 문자를 쓸 수 없습니다.';

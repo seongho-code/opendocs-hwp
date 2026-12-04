@@ -193,3 +193,19 @@ def test_ole_samples_are_drawn_selected_and_resized(server, chrome, tmp_path, na
     (saved,) = read_back(path, hwp)
     assert saved["width"] == small["width"] and saved["height"] == small["height"]
     assert page.errors() == []
+
+
+@pytest.mark.skipif(not SAMPLES, reason="OPENDOCS_HWP_SAMPLES not set")
+def test_shrinking_an_old_format_chart_below_60_percent_warns(server, chrome, tmp_path):
+    """[관찰: 한글 뷰어] at 50 % only the legend of an old-format chart is drawn: a short, non-blocking warning."""
+    path = tmp_path / "chart.hwp"
+    path.write_bytes((Path(SAMPLES) / "hwplib" / "basic_차트.hwp").read_bytes())
+    page = Page(chrome, server, path)
+    (c,) = oles(page)
+    chrome.js("document.querySelectorAll('.toast').forEach(t => t.remove()); 1")
+    chrome.js(f"editor.resizePicture({c['c']!r}, {int(c['width'] * 0.9)}, {int(c['height'] * 0.9)}); 1")
+    assert chrome.js("document.querySelectorAll('.toast').length") == 0
+    chrome.js(f"editor.resizePicture({c['c']!r}, {int(c['width'] * 0.5)}, {int(c['height'] * 0.5)}); 1")
+    assert "그림 영역" in chrome.js("document.querySelector('.toast').textContent")
+    assert chrome.js("document.querySelector('.toast').classList.contains('error')") is False
+    assert page.errors() == []

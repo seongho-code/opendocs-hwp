@@ -416,9 +416,23 @@ const methods = {
     if (!at) return false;
     const p = M.paragraphsOf(this.doc, at.list)[at.para];
     const items = p.items.slice();
+    const was = items[at.item];
     items[at.item] = patchItem(items[at.item], patch);
     this.commit(M.withPara(this.doc, at.list, at.para, { ...p, items, lines: null }), this.sel);
+    this.warnSmallChart(ctrl, was, patch);
     return true;
+  },
+
+  // [관찰: 한글 뷰어] 한글 lays an old-format chart out again for its new box; at 50 % of the saved size only the legend was drawn.
+  // A short, non-blocking warning when such a chart gets smaller than 60 % of the size it had when it was opened or last saved.
+  warnSmallChart(ctrl, was, patch) {
+    if (!was || was.kind !== 'ole' || !was.chart || !was.chart.legacy || !this.toast) return;
+    this.legacyChartSize = this.legacyChartSize || new Map();
+    const base = this.legacyChartSize.get(ctrl) || { width: was.width, height: was.height };
+    this.legacyChartSize.set(ctrl, base);
+    const w = patch.width ?? was.width;
+    const h = patch.height ?? was.height;
+    if (w < base.width * 0.6 || h < base.height * 0.6) this.toast('구형 한글 차트를 이렇게 작게 줄이면 한글에서 그림 영역이 보이지 않을 수 있습니다.', 'warn');
   },
 
   resizePicture(ctrl, width, height) {
