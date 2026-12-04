@@ -65,7 +65,6 @@ COMMANDS = [
     ("font", "rm abc", ["text"], ["abc"]), ("font", "rm abc it def", ["text"], ["def"]), ("font", "bold abc", ["text"], ["abc"]),
     ("space", "a~b", ["space"], []), ("space", "a`b", ["space"], []), ("space", '"a  b c"', ["text"], ["a  b c"]),
     # misc
-    ("misc", "overbrace {a+b} ^{n}", ["brace"], ["n"]), ("misc", "underbrace {a+b} _{n}", ["brace"], ["n"]),
     ("misc", "not = a", ["not"], []), ("misc", "color {255,0,0} {x}", ["color"], ["x"]), ("misc", "A REL <-> {+2} {-5} B", ["rel"], []),
     ("misc", "A buildrel -> {f} B", ["rel"], []), ("misc", "f'", ["script"], ["′"]), ("misc", "f''", ["script"], ["′′"]),
     ("misc", "a # b", ["newline"], []), ("misc", "a & b", ["space"], []),
@@ -97,7 +96,7 @@ def test_every_command_parses_and_lays_out():
 def test_box_metrics_follow_the_structure():
     scripts = ["x", "x^2", "x_2", "x_2^2", "a over b", "sqrt {x}", "sum _{k=1} ^{n} x", "int _0 ^1 x", "left ( x right )",
                "left ( a over b right )", "matrix {a & b # c & d}", "pmatrix {a & b # c & d}", "pile {a # b # c}", "hat x",
-               "under x", "lim _{x->0} x", "cases {a # b}", "bigg ( x", "overbrace {x} ^{y}", "underbrace {x} _{y}"]
+               "under x", "lim _{x->0} x", "cases {a # b}", "bigg / x"]
     r = {x["s"]: x for x in probe(scripts)["res"]}
     h = lambda s: r[s]["a"] + r[s]["d"]
     assert h("x^2") > h("x") and h("x_2") > h("x") and h("x_2^2") > h("x^2")  # scripts add height, both add more
@@ -112,8 +111,7 @@ def test_box_metrics_follow_the_structure():
     assert h("matrix {a & b # c & d}") > 1.9 * h("x") and r["pmatrix {a & b # c & d}"]["w"] > r["matrix {a & b # c & d}"]["w"]
     assert h("pile {a # b # c}") > 2.5 * h("x")
     assert h("hat x") > h("x") and h("under x") > h("x")
-    assert h("bigg ( x") > h("x")
-    assert h("overbrace {x} ^{y}") > h("x") and h("underbrace {x} _{y}") > h("x")
+    assert h("bigg / x") > h("x")
     # a stacked structure is centred on the fraction axis (the baseline sits near the middle)
     for s in ("matrix {a & b # c & d}", "cases {a # b}", "pile {a # b # c}"):
         assert abs(r[s]["a"] - r[s]["d"]) < 0.8 * h(s) * 0.5 + 400, s
@@ -148,7 +146,7 @@ def test_greek_symbols_arrows_and_functions():
 
 def test_node_shapes_of_the_forms():
     scripts = ["left { y right }", "a over b over c", "x_1_2", "sum from 1 to n", "bigg / a", "color {1,2,3} {x}",
-               "matrix {col {a # b} rcol {c # d}}", "overbrace {x} ^{y}", "sin^2 x", "f'' ^2", "not subset"]
+               "matrix {col {a # b} rcol {c # d}}", "sin^2 x", "f'' ^2", "not subset"]
     r = {x["s"]: x for x in probe(scripts)["res"]}
     lr = r["left { y right }"]["node"][0]
     assert (lr["open"], lr["close"]) == ("{", "}")
@@ -157,7 +155,6 @@ def test_node_shapes_of_the_forms():
     m = r["matrix {col {a # b} rcol {c # d}}"]["node"][0]
     assert m["rows"] == [2, 2] and m["colAlign"] == ["center", "right"]
     assert r["sum from 1 to n"]["node"][0]["sym"] == "sum"
-    assert r["overbrace {x} ^{y}"]["node"][0]["over"] is True
     assert r["f'' ^2"]["node"][0]["t"] == "script"
 
 
@@ -249,3 +246,26 @@ def test_big_is_not_a_command_only_bigg_is():
     assert "bigdelim" in res[0]["types"]
     assert "bigdelim" not in res[1]["types"] and res[1]["failed"] is None and res[1]["error"] is None
     assert "b" in res[1]["texts"] or "big" in res[1]["texts"]
+
+
+def test_what_the_viewer_does_not_know_is_drawn_as_words():
+    """[관찰: 한글 뷰어] overbrace, underbrace and perp are not commands (italic words), `bigg` enlarges only the slash, a table
+    written with col/rcol has no column gap, and quoted Latin text is italic."""
+    res = {x["s"]: x for x in probe(["overbrace {a+b} ^{n}", "underbrace {a} _{m}", "a perp b", "bigg ( x", "bigg / x", "x",
+                                     "matrix {col {a # bbb} rcol {c # d}}", "matrix {a & c # bbb & d}",
+                                     '"quoted text"', 'rm "quoted text"', "a BOT b"])["res"]}
+    for s in ("overbrace {a+b} ^{n}", "underbrace {a} _{m}", "a perp b"):
+        assert "brace" not in res[s]["types"] and res[s]["error"] is None and res[s]["failed"] is None, s
+    assert "overbrace" in res["overbrace {a+b} ^{n}"]["texts"] and "perp" in res["a perp b"]["texts"]
+    assert "⊥" in res["a BOT b"]["texts"]
+    assert res["bigg / x"]["a"] + res["bigg / x"]["d"] > res["bigg ( x"]["a"] + res["bigg ( x"]["d"] >= res["x"]["a"] + res["x"]["d"]
+    assert res["matrix {col {a # bbb} rcol {c # d}}"]["w"] < res["matrix {a & c # bbb & d}"]["w"]
+    assert res['"quoted text"']["italics"] > 0 and res['rm "quoted text"']["italics"] == 0
+
+
+def test_palette_has_no_items_the_viewer_lacks():
+    res = probe(palette=True)["palette"]
+    scripts = " ".join(i["text"] for i in res)
+    for word in ("overbrace", "underbrace", "perp", "bigg ( ", "bigg ) ", "bigg | "):
+        assert word not in scripts, word
+    assert "bigg / " in scripts
