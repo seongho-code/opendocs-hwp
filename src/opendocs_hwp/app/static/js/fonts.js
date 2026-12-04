@@ -53,6 +53,9 @@ const PROFILES = [
   [/^(굴림|돋움)체?$|^(gulim|dotum)(che)?$/i, { names: SANS_HEAVY, weight: 300, sans: true }],
   [/견명조|gyeonmyeong|제목\s*바탕|제목바탕/i, { names: ['Nanum Myeongjo', 'NanumMyeongjo', 'AppleMyungjo', 'Noto Serif KR'], weight: 700 }],
   [/휴먼\s*(명조|옛체|엽서)|신명조|한양.*명조|sinmyeong|myeongjo|문체부.*(바탕|궁체)/i, { names: ['AppleMyungjo', 'Nanum Myeongjo', 'NanumMyeongjo', 'Noto Serif KR'], weight: null }],
+  // [관찰] bold 함초롬돋움 headings drawn with the substitute's Bold left 40-50% more ink than 한글's preview;
+  // medium (500) brings them to 1.1-1.2, like the body text of the same forms
+  [/함초롬\s*돋움|hcr\s*dotum/i, { names: [], weight: null, bold: 500, sans: true }],
   [/맑은\s*고딕|malgun/i, { names: ['Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'NanumBarunGothic'], weight: null, sans: true }],
   [/나눔\s*고딕|나눔\s*바른|나눔\s*스퀘어|nanum.*(gothic|square)/i, { names: ['NanumGothic', 'Nanum Gothic', 'NanumBarunGothic', 'Apple SD Gothic Neo'], weight: null, sans: true }],
   [/noto\s*sans|source\s*han\s*sans|본고딕|산돌|pretendard/i, { names: ['Noto Sans KR', 'Noto Sans CJK KR', 'Source Han Sans K', 'Apple SD Gothic Neo'], weight: null, sans: true }],
@@ -91,8 +94,9 @@ export function fontWeight(face, bold) {
   let w = weightCache.get(key);
   if (w !== undefined) return w;
   const p = profileOf(face);
-  const own = p && p.weight && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n)) ? p.weight : null;
-  w = bold ? (own && own > 700 ? own : 'bold') : own;
+  const missing = p && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n));
+  const own = missing && p.weight ? p.weight : null;
+  w = bold ? (own && own > 700 ? own : missing && p.bold ? p.bold : 'bold') : own;
   weightCache.set(key, w);
   return w;
 }
