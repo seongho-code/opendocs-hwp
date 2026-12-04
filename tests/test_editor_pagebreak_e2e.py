@@ -299,3 +299,34 @@ def test_block_table_first_then_text_line_stays_above_and_object_only_paragraph_
     assert abs(f["at"]["4:0"][1] - 35695) <= 3
     assert abs(f["at"]["6:0"][1] - 60903) <= 3
     assert f["pages"] == 2
+
+
+def test_page_that_starts_with_a_line_above_a_block_table(server, chrome, tmp_path):
+    page_size = (59528, 84188)
+    margins = dict(left=4251, right=4251, top=4252, bottom=4252, header=2836, footer=0)
+    t24 = simple_table(4, 1, 46038, 7966, vert_off=2340, margin=141, page_break="TABLE")
+    t27 = simple_table(4, 1, 46696, 16940, vert_off=1585, margin=284, page_break="NONE")
+    paras = [(text("쪽 첫줄"), line(0, 1000))]
+    for k in range(1, 20):
+        paras.append((text(f"줄{k}"), line(3400 * k, 1000)))
+    paras += [
+        ("", line(70671, 1500, 900)),
+        ("", line(73071, 1000, 600)),
+        (t24 + text("가나다라마바사아자차카타파하가나다라"), [seg(0, 1600, text_height=1600, baseline=1360, spacing=960)]),
+        (text("P25"), line(10588, 1000)),
+        (text("P26"), line(12668, 1400, 420)),
+        (t27 + text("가나 다라 마바사아자차카타파하"), [seg(15068, 1400, text_height=1400, spacing=420)]),
+        (text("P28"), line(33875, 1400, 420)),
+    ]
+    open_doc(chrome, server, tmp_path, document(page_size, margins, paras), "pagebreak1d-page-starts-with-line-above-table.hwpx")
+    f = flow(chrome)
+    assert f["pages"] == 2
+    assert f["at"]["20:0"] == [0, 70671] and f["at"]["21:0"] == [0, 73071]
+    assert f["at"]["22:0"] == [1, 0]
+    first = [t for t in f["tables"] if t[1] == 22][0]
+    assert first[0] == 1 and first[2] == 2340 + 141
+    assert f["at"]["23:0"] == [1, 10588]
+    assert f["at"]["24:0"] == [1, 12668]
+    assert f["at"]["25:0"] == [1, 15068]
+    assert [t for t in f["tables"] if t[1] == 25][0][2] == 15068 + 1585 + 284
+    assert abs(f["at"]["26:0"][1] - 33875) <= 3
