@@ -651,10 +651,14 @@ export const PARAMS = {
   asc: 0.8, desc: 0.13, // a text box
   scriptK: 0.62, // script size / base size
   supMin: 0.54, supRaise: 0.3, subMin: 0.2,
-  fracK: 0.55, fracGap: 0.12, fracPad: 0.12,
-  rowGap: 0.3, colGap: 0.9, alignGap: 0.15,
-  relPad: 0.37, binPad: 0.3, fnPad: 0.14,
+  fracK: 1.0, // [관찰] viewer 3x zoom: a/b and a+b/a-b are drawn at the size of the x in [x] (a+b is 97 px wide at 3x, 2.2 em at 44 px/em); was 0.55 [추정]
+  fracGap: 0.12, fracPad: 0.12,
+  rowGap: 0.3, colGap: 0.35, casesGap: 0.8, alignGap: 0.15, // [관찰] viewer 3x: pmatrix/bmatrix/dmatrix columns 1 2 3 are 35 px apart with 20 px digits (gap about 0.35 em); cases columns x^2 | x>=0 are 32 px apart (0.8 em); was colGap 0.9 [추정]
+  
+  relPad: 0.28, binPad: 0.22, opW: 0.78, // [관찰] viewer 9x zoom: = and + are 0.78 em wide (CM-like) with about 0.28/0.22 em on each side (x >= 0: gaps 0.5/0.46 em with the side bearings); 한글's saved box of (a+b)^2=a^2+2ab+b^2 (10105) matches the same widths summed (about 10200); the editor's Times glyph is narrower, so it is stretched to opW; was relPad .37 binPad .3 with the narrow glyph [추정]
+  fnPad: 0.14,
   limGap: 0.1, limK: 0.7, // limits above/below a large operator
+  cornerH: 0.5, // [관찰] viewer 3x: ⌈ ⌉ marks beside a one-line body are about 0.5 em tall, top only (⌊ ⌋ the same at the bottom [추정])
   sumW: 0.9, sumH: 1.5, // ∑ ∏ box (em)
 };
 const P = PARAMS;
@@ -761,6 +765,11 @@ function delimiter(ch, size, a, d) {
     const X = u => r1(x + u * w);
     const sw = 0.055 * sz;
     const cy = (top + bot) / 2;
+    // [관찰] viewer 3x: lceil/rceil beside a one-line body are small corner marks (about 0.5 em tall) at the top only, not a full-height stem
+    const small = h <= 1.1 * size;
+    const cTop = top;
+    const cBot = small ? top + P.cornerH * size : bot;
+    const fTop = small ? bot - P.cornerH * size : top;
     const P_ = (path) => `<path d="${path}" fill="none" stroke="${col}" stroke-width="${r1(sw)}" stroke-linecap="butt"/>`;
     switch (ch) {
       case '(': return P_(`M${X(0.8)} ${r1(top)} Q${X(0.1)} ${r1(cy)} ${X(0.8)} ${r1(bot)}`);
@@ -773,10 +782,10 @@ function delimiter(ch, size, a, d) {
       case '‖': return P_(`M${X(0.3)} ${r1(top)} V${r1(bot)} M${X(0.7)} ${r1(top)} V${r1(bot)}`);
       case '<': return P_(`M${X(0.85)} ${r1(top)} L${X(0.15)} ${r1(cy)} L${X(0.85)} ${r1(bot)}`);
       case '>': return P_(`M${X(0.15)} ${r1(top)} L${X(0.85)} ${r1(cy)} L${X(0.15)} ${r1(bot)}`);
-      case '⌈': return P_(`M${X(0.85)} ${r1(top)} H${X(0.2)} V${r1(bot)}`);
-      case '⌉': return P_(`M${X(0.15)} ${r1(top)} H${X(0.8)} V${r1(bot)}`);
-      case '⌊': return P_(`M${X(0.2)} ${r1(top)} V${r1(bot)} H${X(0.85)}`);
-      case '⌋': return P_(`M${X(0.8)} ${r1(top)} V${r1(bot)} H${X(0.15)}`);
+      case '⌈': return P_(`M${X(0.85)} ${r1(cTop)} H${X(0.2)} V${r1(cBot)}`);
+      case '⌉': return P_(`M${X(0.15)} ${r1(cTop)} H${X(0.8)} V${r1(cBot)}`);
+      case '⌊': return P_(`M${X(0.2)} ${r1(fTop)} V${r1(bot)} H${X(0.85)}`);
+      case '⌋': return P_(`M${X(0.8)} ${r1(fTop)} V${r1(bot)} H${X(0.15)}`);
       case '/': return P_(`M${X(0.9)} ${r1(top)} L${X(0.1)} ${r1(bot)}`);
       case '\\': return P_(`M${X(0.1)} ${r1(top)} L${X(0.9)} ${r1(bot)}`);
       default: return textBox(ch, (a + d) * 0.9).draw(x, y, col);
@@ -920,7 +929,12 @@ function layText(node, size, prev) {
   if (!s) return empty();
   const letters = !node.rm && /^[A-Za-zͰ-Ͽ]+$/.test(s);
   const italic = (letters || (node.quoted && /[A-Za-z]/.test(s) && !node.rm)) && !node.bold;
-  const b = textBox(s, size, { italic, bold: node.bold });
+  let b = textBox(s, size, { italic, bold: node.bold });
+  if ((node.kind === 'rel' || node.kind === 'bin') && s.length === 1 && '=+−-<>≥≤≠≈≡±'.includes(s) && b.w > 0) {
+    const sx = Math.min(1.45, P.opW * size / b.w);
+    const t = b;
+    b = { ...t, w: t.w * sx, draw: (x, y, col) => `<g transform="translate(${r1(x)} ${r1(y)}) scale(${r1(sx * 100) / 100} 1)">${t.draw(0, 0, col)}</g>` };
+  }
   const pad = node.kind === 'rel' ? P.relPad : node.kind === 'bin' ? P.binPad : 0;
   if (node.quoted) return b;
   if (node.kind === 'fn') return hbox([b, spaceBox(P.fnPad * size)]);
@@ -1059,7 +1073,7 @@ function layTable(node, size, level) {
   const cols = Math.max(1, ...rows.map(r => r.length));
   if (node.single || node.cases) {
     // one column (pile / cases): rows stacked with the chosen alignment
-    const cells = rows.map(r => hbox(r.length > 1 ? r.flatMap((c, i) => (i ? [spaceBox(0.5 * size), c] : [c])) : r));
+    const cells = rows.map(r => hbox(r.length > 1 ? r.flatMap((c, i) => (i ? [spaceBox(P.casesGap * size), c] : [c])) : r));
     const stack = stackBoxes(cells.length ? cells : [empty()], node.align === 'center' ? 'center' : node.align, size, 0.28);
     return node.open ? withDelims(stack, node.open, node.close, size) : stack;
   }
