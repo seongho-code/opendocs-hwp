@@ -357,3 +357,74 @@ def test_substituted_ks_fonts_have_an_em_wide_dot_and_a_half_em_space(server, ch
     if got is None:
         pytest.skip("HY견고딕 is installed: its own widths are used")
     assert got == [1, 0.5, None, None, 1000, 500]
+
+
+SPACE_JS = """(async () => {
+  const F = await import('/js/fonts.js');
+  const R = await import('/js/render.js');
+  const doc = editor.doc;
+  const face = %(face)s;
+  const p0 = doc.sections[0].paragraphs[0];  // (a copy: a paragraph's layout is cached by the object)
+  const id = doc.charShapes.length;
+  doc.charShapes.push({...doc.charShapes[p0.items.find(it => 't' in it).cs], id, size: 2000, bold: true, italic: false,
+    faces: Array(7).fill(face), spacing: Array(7).fill(-14), ratio: Array(7).fill(100), relSize: Array(7).fill(100),
+    useFontSpace: %(ufs)s});
+  doc.sections[0].paragraphs[0] = {...p0, items: p0.items.map(it => ('t' in it ? {...it, cs: id} : it)), lines: undefined, lineSig: undefined};
+  editor.layout = null;
+  editor.update({scroll: false});
+  const line = editor.layout.pages[0].items.find(e => e.k === 'line');
+  const boxes = line.L.lines[line.li].boxes.filter(b => b.type === 'ch');
+  const advance = k => boxes[k + 1].x - boxes[k].x;
+  const svg = R.renderPage(editor.layout.pages[0], editor.env, {binUrl: ''});
+  // the drawing puts each word in its own <text> whose x list is the glyph positions, divided by the run's horizontal
+  // scale; the space advance is what is left between the last glyph of a word and the first of the next
+  const words = [...svg.matchAll(/<text x="([^"]+)" y="[^"]*"(?: transform="scale\\(([0-9.]+) 1\\)")?[^>]*>(가+)<\\/text>/g)]
+    .map(m => ({xs: m[1].split(' ').map(Number).map(v => v * (m[2] ? Number(m[2]) : 1)), t: m[3]}))
+    .filter((w, i, all) => all.findIndex(o => o.t === w.t && o.xs[0] === w.xs[0]) === i);
+  const gap = k => { const a = words[k].xs, b = words[k + 1].xs; return b[0] - a[a.length - 1] - (a[a.length - 1] - a[a.length - 2]); };
+  return {text: boxes.map(b => b.ch).join(''), layout: advance(4), layout2: advance(7), words: words.map(w => w.t), draw: words.length >= 2 ? gap(0) : null, draw2: words.length >= 3 ? gap(1) : null,
+          own: F.width100(face, true, false, ' ') / 100 * 2000 - 280, installed: F.isInstalled(face)};
+})()"""
+
+
+def space_page(chrome, server, tmp_path):
+    path = tmp_path / "space.hwpx"
+    doc = HwpxDocument()
+    doc.add_paragraph("가가가가 가가 가가가")
+    path.write_bytes(doc.to_bytes())
+    Page(chrome, server, path)
+
+
+def test_space_is_half_an_em_plus_jagan_when_the_font_space_is_off(server, chrome, tmp_path):
+    """[관찰] 맑은 고딕 bold 20pt, 자간 -14 %, 글꼴에 어울리는 빈칸 off: the space advances 720 (0.5 em - 0.14 em), in the
+    layout and in the drawing, whatever the substitute's own space glyph is. NBSP and the fixed-width space follow."""
+    space_page(chrome, server, tmp_path)
+    got = chrome.js(SPACE_JS % {"face": "'맑은 고딕'", "ufs": "false"})
+    assert got["words"] == ["가가가가", "가가", "가가가"]
+    assert got["draw2"] == pytest.approx(720, abs=0.3)
+    assert got["text"] == "가가가가 가가 가가가"
+    assert got["layout"] == pytest.approx(720, abs=0.01) and got["layout2"] == pytest.approx(720, abs=0.01)
+    assert got["draw"] == pytest.approx(720, abs=0.3)
+    widths = chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      const s = editor.doc.charShapes[editor.doc.charShapes.length - 1];
+      return [' ', '\\u00a0', '\\u2007', '\\u00ad'].map(c => L.textWidth(c, s));
+    })()""")
+    assert widths == [720, 720, 720, 0]
+
+
+def test_font_space_uses_the_installed_faces_own_width(server, chrome, tmp_path):
+    """[추정] With 글꼴에 어울리는 빈칸 on, an installed face's own space width applies; a missing face keeps 0.5 em."""
+    space_page(chrome, server, tmp_path)
+    face = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      return ['Helvetica', 'Arial', 'Menlo', 'Courier New', 'Times New Roman', 'Georgia'].find(f => F.isInstalled(f)) || null;
+    })()""")
+    if face is None:
+        pytest.skip("no known installed face to measure")
+    on = chrome.js(SPACE_JS % {"face": repr(face), "ufs": "true"})
+    assert on["installed"] and on["layout"] == pytest.approx(on["own"], abs=0.01) and on["draw"] == pytest.approx(on["own"], abs=0.3)
+    off = chrome.js(SPACE_JS % {"face": repr(face), "ufs": "false"})
+    assert off["layout"] == pytest.approx(720, abs=0.01) and off["draw"] == pytest.approx(720, abs=0.3)
+    missing = chrome.js(SPACE_JS % {"face": "'없는글꼴XYZ'", "ufs": "true"})
+    assert missing["layout"] == pytest.approx(720, abs=0.01)
