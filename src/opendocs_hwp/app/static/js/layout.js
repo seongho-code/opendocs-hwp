@@ -1861,6 +1861,9 @@ function layoutCore(doc, env, prev = null) {
       else if (p.columnBreak && !empty) breakColumn();
       for (const it of p.items) if (!('t' in it) && (it.kind === 'header' || it.kind === 'footer' || it.kind === 'pageNum')) furniture(it);
       if (!L.stored && !L.objectOnly) dirty = true;
+      // 한글 began a new page where the first stored line goes back: before the paragraph's block objects are placed
+      if (!empty && L.stored && !dirty && !L.objectOnly && L.blocks.length && L.lines.length && lastV !== null &&
+          (L.lines[0].vpos < lastV || (L.lines[0].vpos === lastV && lastH > 0))) advance();
       // 다음 문단과 함께 (keeps.js): not for lines that keep 한글's own positions
       if (!empty && !L.objectOnly && !(L.stored && !dirty) && L.ps.keepWithNext) {
         const need = keepNeed(paragraphs, pi, q => (q === pi ? L : lay(paragraphs[q], cw)));
@@ -1931,7 +1934,7 @@ function layoutCore(doc, env, prev = null) {
       if (above) {
         if (splitAt(L, bottom() - y, g.body.h) < above) above = 0;
         else for (let li = 0; li < above; li++) putLine(L.lines[li], li);
-        y = yTop;
+        y = anchor !== null && page === top.page ? anchor + L.lines[0].vpos : yTop; // the paragraph's top is where its first line is
       }
       // lines kept above the blocks were placed from 한글's positions: the next paragraph keeps that anchor (한글's
       // own spacing around the object may differ a little from ours) as long as the object stayed on the page
