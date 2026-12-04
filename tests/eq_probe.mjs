@@ -32,7 +32,7 @@ for (const s of req.scripts || []) {
   } catch (e) { /* too deep to parse: layoutEquation made an error box of it */ }
   res.push({
     s, failed, top: ast ? ast.kids.map(k => k.t) : [], ...out,
-    w: b?.w, a: b?.a, d: b?.d, error: b?.error ?? null, svg: b ? b.svg(0, 0).length : 0,
+    w: b?.w, a: b?.a, d: b?.d, error: b?.error ?? null, svg: b ? b.svg(0, 0).length : 0, italics: b ? (b.svg(0, 0).match(/font-style="italic"/g) || []).length : 0,
     node: ast ? ast.kids.map(k => ({ t: k.t, kind: k.kind, open: k.open, close: k.close, align: k.align, colAlign: k.colAlign, rows: k.rows?.map(r => r.length), cases: k.cases, ch: k.ch, sym: k.sym, small: k.small, over: k.over, primes: k.primes, rm: k.rm, bold: k.bold, rgb: k.rgb, s: k.s })) : [],
     check: checkScript(s),
   });

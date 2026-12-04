@@ -1,5 +1,6 @@
 // The palette of the 수식 dialog (한글's 수식 팔레트): groups of templates. An item is [label, text, title]; the text is
 // inserted at the caret, "|" marks where the caret goes (empty `{}` are the blanks to fill, Tab jumps to the next one).
+// [관찰: 한글 뷰어] OVERBRACE/UNDERBRACE/PERP are not commands (drawn as words) and BIGG enlarges only `/`: no palette items for them.
 // The command spellings are those of Hancom's public equation document (see eqlayout.js); tests parse every item.
 
 export const GROUPS = [
@@ -9,8 +10,7 @@ export const GROUPS = [
     ['아래·위 첨자', '_{|} ^{}', '_ ^'], ['왼쪽 아래 첨자', '{|} lsub {}', 'LSUB'], ['왼쪽 위 첨자', '{|} lsup {}', 'LSUP'],
     ['조합', '{|} choose {}', 'CHOOSE'], ['이항', 'binom {|} {}', 'BINOM'], ['경우', 'cases {|x # y}', 'CASES'],
     ['위 세로 쌓기', 'pile {|a # b}', 'PILE'], ['왼쪽 쌓기', 'lpile {|a # b}', 'LPILE'], ['오른쪽 쌓기', 'rpile {|a # b}', 'RPILE'],
-    ['등호 맞춤', 'eqalign {|a &= b # c &= d}', 'EQALIGN'], ['위 괄호 묶음', 'overbrace {|} ^{}', 'OVERBRACE [추정]'],
-    ['아래 괄호 묶음', 'underbrace {|} _{}', 'UNDERBRACE [추정]'], ['관계 화살표', 'rel {->} {|} {}', 'REL'],
+    ['등호 맞춤', 'eqalign {|a &= b # c &= d}', 'EQALIGN'], ['관계 화살표', 'rel {->} {|} {}', 'REL'],
     ['줄 바꿈', ' # ', '#'], ['사이 띄개', '~', '~ 빈칸'], ['1/4 빈칸', '`', '` 1/4 빈칸'], ['묶음', '{|}', '{ }'],
     ['글자 그대로', '"|"', '" " 낱말 묶음'], ['색', 'color {0,0,255} {|}', 'COLOR {R,G,B}'], ['로만체', 'rm ', 'RM'],
     ['이탤릭체', 'it ', 'IT'], ['굵게', 'bold ', 'BOLD'], ['부정', 'not ', 'NOT'],
@@ -21,7 +21,7 @@ export const GROUPS = [
     ['‖ ‖', 'left ldline {|} right rdline', 'ldline rdline'], ['⌈ ⌉', 'left lceil {|} right rceil', 'lceil rceil'],
     ['⌊ ⌋', 'left lfloor {|} right rfloor', 'lfloor rfloor'], ['〈 〉', 'left langle {|} right rangle', 'langle rangle'],
     ['( 만', 'left ( {|} right none', '오른쪽 없음'], [') 만', 'left none {|} right )', '왼쪽 없음'],
-    ['큰 (', 'bigg ( ', 'BIGG'], ['큰 )', 'bigg ) ', 'BIGG'], ['큰 /', 'bigg / ', 'BIGG'], ['큰 |', 'bigg | ', 'BIGG'],
+    ['큰 /', 'bigg / ', 'BIGG'],
   ]],
   ['operators', '연산자', [
     ['합', 'sum _{k=1} ^{|n}', 'SUM'], ['곱', 'prod _{k=1} ^{|n}', 'PROD'], ['쌍대곱', 'coprod _{|} ^{}', 'COPROD'],
@@ -42,7 +42,7 @@ export const GROUPS = [
     ['∼', ' SIM ', 'SIM'], ['≃', ' SIMEQ ', 'SIMEQ'], ['≅', ' CONG ', 'CONG'], ['∝', ' PROPTO ', 'PROPTO'], ['≪', ' << ', '<<'],
     ['≫', ' >> ', '>>'], ['⊂', ' SUBSET ', 'SUBSET'], ['⊃', ' SUPSET ', 'SUPSET'], ['⊆', ' SUBSETEQ ', 'SUBSETEQ'],
     ['⊇', ' SUPSETEQ ', 'SUPSETEQ'], ['∈', ' IN ', 'IN'], ['∋', ' OWNS ', 'OWNS'], ['∉', ' notin ', 'notin'],
-    ['≺', ' PREC ', 'PREC'], ['≻', ' SUCC ', 'SUCC'], ['⊥', ' perp ', 'perp'], ['∥', ' parallel ', 'parallel'],
+    ['≺', ' PREC ', 'PREC'], ['≻', ' SUCC ', 'SUCC'], ['⊥', ' BOT ', 'BOT [추정]'], ['∥', ' parallel ', 'parallel'],
     ['⊢', ' vdash ', 'VDASH'], ['≐', ' DOTEQ ', 'DOTEQ'],
   ]],
   ['arrows', '화살표', [

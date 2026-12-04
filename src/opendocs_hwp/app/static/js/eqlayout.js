@@ -8,7 +8,7 @@
 // sladder, longdiv, lsub, lsup, accents, rel/buildrel, color, bigg, not, small, choose/binom) and the symbol tables
 // (Greek, operators, arrows, other). The tables in that document are pictures, so the glyph of a name is [추정] where
 // it is not obvious. What the document leaves open (sizes, gaps, how far an unbraced script argument reaches, the
-// spelling of overbrace/underbrace, how a column of `col` is written) follows EQN conventions and the two equations
+// how a column of `col` is written; [관찰] the viewer has no overbrace/underbrace and no perp: they are plain italic words) follows EQN conventions and the two equations
 // 한글 saved in the sample files; those parts are tagged [추정].
 //
 // Nothing here touches the DOM: text widths come from a fixed Times table (`setMeasure` replaces it), so the parser and
@@ -98,7 +98,7 @@ const SYMBOLS = {
   ne: ['≠', 'rel'], approx: ['≈', 'rel'], equiv: ['≡', 'rel'], sim: ['∼', 'rel'], simeq: ['≃', 'rel'], cong: ['≅', 'rel'],
   asymp: ['≍', 'rel'], doteq: ['≐', 'rel'], propto: ['∝', 'rel'], prop: ['∝', 'rel'], prec: ['≺', 'rel'], succ: ['≻', 'rel'],
   ll: ['≪', 'rel'], gg: ['≫', 'rel'], lll: ['⋘', 'rel'], ggg: ['⋙', 'rel'], vdash: ['⊢', 'rel'], dashv: ['⊣', 'rel'],
-  models: ['⊧', 'rel'], parallel: ['∥', 'rel'], perp: ['⊥', 'rel'], mid: ['∣', 'rel'], image: ['≒', 'rel'], reimage: ['≓', 'rel'],
+  models: ['⊧', 'rel'], parallel: ['∥', 'rel'], mid: ['∣', 'rel'], image: ['≒', 'rel'], reimage: ['≓', 'rel'],
   hleft: ['⊣', 'rel'],
   inf: ['∞', ''], infty: ['∞', ''], partial: ['∂', ''], nabla: ['∇', ''], forall: ['∀', ''], exist: ['∃', ''], exists: ['∃', ''],
   emptyset: ['∅', ''], therefore: ['∴', ''], because: ['∵', ''], prime: ['′', ''], lnot: ['¬', ''], angle: ['∠', ''],
@@ -139,7 +139,7 @@ const INFIX = new Set(['over', 'atop', 'choose']);
 const COMMANDS = new Set(['over', 'atop', 'choose', 'binom', 'sqrt', 'root', 'of', 'left', 'right', 'matrix', 'pmatrix',
   'bmatrix', 'dmatrix', 'vmatrix', 'pile', 'lpile', 'rpile', 'cases', 'eqalign', 'rel', 'buildrel', 'from', 'to', 'sub',
   'sup', 'lsub', 'lsup', 'rm', 'it', 'bold', 'color', 'bigg', 'not', 'small', 'col', 'lcol', 'rcol', 'ladder',
-  'sladder', 'longdiv', 'scale', 'overbrace', 'underbrace', ...Object.keys(BIGOPS), ...ACCENTS]);
+  'sladder', 'longdiv', 'scale', ...Object.keys(BIGOPS), ...ACCENTS]);
 const DELIMS = { '(': '(', ')': ')', '[': '[', ']': ']', '|': '|', '<': '<', '>': '>', '/': '/', '\\': '\\',
   lline: '|', rline: '|', ldline: '‖', rdline: '‖', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋', langle: '<',
   rangle: '>', vert: '|', Vert: '‖', lbrace: '{', rbrace: '}', none: '', '.': '' };
@@ -391,7 +391,7 @@ class Parser {
     const tok = this.next();
     if (!tok) return null;
     switch (tok.t) {
-      case 'str': return this.textNode(tok.s, { rm: true, quoted: true });
+      case 'str': return this.textNode(tok.s, { quoted: true });  // [관찰] the viewer draws quoted Latin text in italics like any word
       case 'num': return this.textNode(tok.s, { rm: true });
       case 'text': return this.textNode(tok.s, { rm: true });
       case 'sym': return this.sym(tok);
@@ -467,7 +467,6 @@ class Parser {
     if (w === 'bigg') return this.big(w);
     if (w === 'not') return { t: 'not', body: this.operand() };
     if (w === 'color') return this.color();
-    if (w === 'overbrace' || w === 'underbrace') return { t: 'brace', over: w === 'overbrace', body: this.operand(), label: null };
     if (w === 'rel' || w === 'buildrel') {
       const arrow = this.operand();
       const over = this.operand();
@@ -500,7 +499,9 @@ class Parser {
     const tok = this.peek();
     if (tok && !this.isOp(tok, '{') && !this.isOp(tok, '}')) {
       const d = tok.t === 'word' ? (DELIMS[tok.s] ?? DELIMS[tok.s.toLowerCase()]) : (tok.t === 'sym' || tok.t === 'op') ? (DELIMS[tok.s] ?? undefined) : undefined;
-      if (d !== undefined && d !== '') { this.next(); return { t: 'bigdelim', ch: d, k: BIG_SIZE[w] }; }
+      // [관찰] the viewer enlarges `bigg /` (the documented example) but draws `bigg (` and `bigg )` at the normal size [추정: other
+      // delimiters too], so only the slash gets the big size
+      if (d !== undefined && d !== '') { this.next(); return { t: 'bigdelim', ch: d, k: d === '/' ? BIG_SIZE[w] : 1 }; }
     }
     return { t: 'big', k: 1.8, body: this.operand() };
   }
@@ -918,7 +919,7 @@ function layText(node, size, prev) {
   const s = node.s;
   if (!s) return empty();
   const letters = !node.rm && /^[A-Za-zͰ-Ͽ]+$/.test(s);
-  const italic = letters && !node.bold;
+  const italic = (letters || (node.quoted && /[A-Za-z]/.test(s) && !node.rm)) && !node.bold;
   const b = textBox(s, size, { italic, bold: node.bold });
   const pad = node.kind === 'rel' ? P.relPad : node.kind === 'bin' ? P.binPad : 0;
   if (node.quoted) return b;
@@ -1064,7 +1065,8 @@ function layTable(node, size, level) {
   }
   const colW = new Array(cols).fill(0);
   rows.forEach(r => r.forEach((c, i) => { colW[i] = Math.max(colW[i], c.w); }));
-  const colGap = node.align === 'align' ? P.alignGap * size : P.colGap * size;
+  // [관찰] a table written with col/lcol/rcol has no gap between the columns in the viewer
+  const colGap = node.colAlign?.length ? 0 : node.align === 'align' ? P.alignGap * size : P.colGap * size;
   const rowGap = P.rowGap * size;
   const parts = [];
   let y = 0;
