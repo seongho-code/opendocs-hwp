@@ -245,8 +245,10 @@ class Section:
                     attrs["paraend"] = mark["paraend"]
                 st.inline(Element("hp:" + mark["name"], attrs))
             elif code == 4:
-                st.flush()
-                st.run.append(Element("hp:ctrl", children=[self.field_end(tok.raw)]))
+                end = self.field_end(tok.raw)
+                if end is not None:
+                    st.flush()
+                    st.run.append(Element("hp:ctrl", children=[end]))
             elif code in EXTENDED_CONTROLS:
                 if used >= len(ctrls):
                     raise R.HwpError("paragraph text has more controls than CTRL_HEADER records")
@@ -391,10 +393,13 @@ class Section:
         el.append(params)
         return el
 
-    def field_end(self, raw: bytes) -> Element:
+    def field_end(self, raw: bytes) -> "Element | None":
         info = raw[2:14]
         if not self.fields:
-            raise R.HwpError("a field end has no field start")
+            # [관찰] a 한글-saved notice has a lone field end in a body paragraph, with no field start anywhere in the
+            # section; 한글 opens and shows it as if it were not there. OWPML has no lone fieldEnd, so it is dropped.
+            self.warnings.append(f"Section{getattr(self, 'section_index', 0)}: a field end without a field start was dropped")
+            return None
         key = info[:3].decode("latin-1")
         k = len(self.fields) - 1
         while k >= 0 and self.fields[k][0][::-1][:3] != key:

@@ -95,6 +95,13 @@ def _int(value: str | None, default: int = 0) -> int:
         return default
 
 
+def _s32(value: str | None, default: int = 0) -> int:
+    """A signed 32-bit number written either way: [관찰] 한글 writes -1 as 4294967295 in some HWPX attributes
+    (a shape's ``hp:offset y``), which does not fit a signed field as is."""
+    n = _int(value, default)
+    return (n + 0x80000000) % 0x100000000 - 0x80000000
+
+
 def color(value: str | None) -> int:
     """"#RRGGBB" → COLORREF (0x00BBGGRR); "none" → 0xFFFFFFFF."""
     if not value or value.lower() == "none":
@@ -990,8 +997,8 @@ class SectionWriter:
         if flip is not None:
             attr |= (1 if flip.get("horizontal") == "1" else 0) | (2 if flip.get("vertical") == "1" else 0)
         data = ctrl_id * (2 if top else 1) + struct.pack(
-            "<iiHHIIIII", _int(offset.get("x")) if offset is not None else 0,
-            _int(offset.get("y")) if offset is not None else 0, _int(el.get("groupLevel")), 1, *org, *cur, attr)
+            "<iiHHIIIII", _s32(offset.get("x")) if offset is not None else 0,
+            _s32(offset.get("y")) if offset is not None else 0, _int(el.get("groupLevel")), 1, *org, *cur, attr)
         data += struct.pack("<hii", _int(rot.get("angle")) if rot is not None else 0,
                             _int(rot.get("centerX")) if rot is not None else cur[0] // 2,
                             _int(rot.get("centerY")) if rot is not None else cur[1] // 2)

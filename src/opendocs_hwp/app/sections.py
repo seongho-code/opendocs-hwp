@@ -209,8 +209,14 @@ def check_model(model: dict, base: dict | None = None) -> None:
             lead = [it for it in paragraphs[0]["items"] if "t" not in it] if paragraphs else []
             if not any(it.get("kind") == "secd" and "c" not in it for it in lead):
                 raise EditError("a new section must start with a section definition")
-        first = paragraphs[0]["items"][:1] if paragraphs else []
-        if not first or first[0].get("kind") != "secd":
+        # [관찰] 한글-saved forms put the column definition before the section definition in the first paragraph
+        # (cold, secd, ...): the section definition need only come among the leading controls, before any text.
+        lead = []
+        for it in (paragraphs[0]["items"] if paragraphs else []):
+            if "t" in it:
+                break
+            lead.append(it)
+        if not any(it.get("kind") == "secd" for it in lead):
             raise EditError("a section's first paragraph must start with its section definition")
 
         def visit(paras: list[dict], top: bool) -> None:
