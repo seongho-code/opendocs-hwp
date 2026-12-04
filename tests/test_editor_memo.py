@@ -93,7 +93,7 @@ def test_new_memos_with_two_authors(server, tmp_path, hwp):
     found = memos(back)
     assert [(f["author"], f["date"], [text_in(p) for p in f["lists"][0]["paragraphs"]]) for f in found] == [
         ("홍길동", "2026-12-03 14:05", ["첫 메모"]),
-        ("김철수", "2026-12-04 00:00" if hwp else "2026-12-04", ["둘째 메모 첫 줄", "둘째 줄"]),  # (a FILETIME has a time)
+        ("김철수", "2026-12-04 00:00", ["둘째 메모 첫 줄", "둘째 줄"]),  # (the Command has a FILETIME, so a time)
         ("홍길동", "", ["끝"])]
     assert len(of_kind(back, "fieldEnd")) == 3
     assert text_in(back["sections"][0]["paragraphs"][1]).endswith("하나 그리고 둘 점 메모")
@@ -114,7 +114,11 @@ def test_hwpx_encoding_of_a_memo(server, tmp_path):
     save(server, doc, with_items(doc["model"], memo_items("내용", "홍길동", "2026-12-03 14:05")))
     xml = read_part(path.read_bytes(), "Contents/section0.xml").decode()
     assert 'type="MEMO"' in xml and 'editable="1"' in xml
-    assert '<hp:stringParam name="Author">홍길동<' in xml and '<hp:stringParam name="CreateDateTime">2026-12-03 14:05<' in xml
+    # the seven parameters of 한글 2024 [관찰, public description]
+    assert '<hp:parameters cnt="7"' in xml and '<hp:stringParam name="Author">홍길동<' in xml
+    assert '<hp:stringParam name="CreateDateTime">2026-12-03T14:05:00Z<' in xml and '<hp:stringParam name="ID">memo1<' in xml
+    assert '<hp:integerParam name="Number">1<' in xml and '<hp:stringParam name="MemoShapeIDRef">65535<' in xml
+    assert "<hp:stringParam name=\"Command\">MEMO/65535/1/" in xml and "/홍길동/\\;;<" in xml
     # the memo's paragraphs are the sub list of the field begin
     begin = xml.split("<hp:fieldBegin", 1)[1].split("</hp:fieldBegin>", 1)[0]
     assert "<hp:subList" in begin and "내용" in begin

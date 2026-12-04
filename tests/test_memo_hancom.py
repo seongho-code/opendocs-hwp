@@ -559,3 +559,84 @@ def blocks_of_stream(recs: list[tuple]) -> dict[int, list]:
             out[n] = []
         out[n].append((tag, level, d))
     return out
+
+
+# -- the HWPX form 한글 2024 writes: seven parameters [관찰, public description] --------------------------------------
+
+
+def hwpx_xml(data: bytes) -> str:
+    from helpers import read_part
+
+    return read_part(data, "Contents/section0.xml").decode()
+
+
+def test_hwp_to_hwpx_writes_the_seven_parameters():
+    hwpx, _ = hwp_to_hwpx(with_memos(THREE))
+    xml = hwpx_xml(hwpx)
+    assert xml.count('<hp:parameters cnt="7"') == 3
+    assert "<hp:stringParam name=\"Command\">MEMO/65535/1/3342074896/31088774/user/\\;;<" in xml
+    assert '<hp:stringParam name="ID">memo1<' in xml and '<hp:integerParam name="Number">3<' in xml
+    assert '<hp:stringParam name="MemoShapeIDRef">65535<' in xml
+    assert '<hp:stringParam name="CreateDateTime">2024-02-16T12:18:14Z<' in xml  # local time, the Z is not UTC
+    assert '<hp:stringParam name="CreateDateTime"/>' in xml or '<hp:stringParam name="CreateDateTime"></hp:stringParam>' in xml  # memo 3 has no time
+
+
+def test_hwpx_memos_read_from_the_command_first_and_from_the_old_form(server, tmp_path):
+    hwpx, _ = hwp_to_hwpx(with_memos(THREE[:1]))
+    path = tmp_path / "a.hwpx"
+    path.write_bytes(hwpx)
+    doc = open_doc(server, path)
+    assert [(f["author"], f["date"]) for f in memos(doc["model"])] == [("user", SAMPLE_DATE)]
+    save(server, doc, doc["model"])
+    assert path.read_bytes() == hwpx  # unchanged
+    # the old four-parameter form with an empty Command, and a Command that disagrees with the parameters
+    from helpers import read_part  # noqa: F401
+    import re
+    import zipfile
+    import io
+
+    def rewrite(sub) -> bytes:
+        src, out = zipfile.ZipFile(io.BytesIO(hwpx)), io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename == "Contents/section0.xml":
+                    data = sub(data.decode()).encode()
+                z.writestr(item, data, compress_type=item.compress_type)
+        return out.getvalue()
+
+    old = rewrite(lambda x: re.sub(r'<hp:parameters cnt="7".*?</hp:parameters>',
+                                   '<hp:parameters cnt="4" name=""><hp:integerParam name="Prop">0</hp:integerParam>'
+                                   '<hp:stringParam name="Command"/><hp:stringParam name="Author">옛</hp:stringParam>'
+                                   '<hp:stringParam name="CreateDateTime">2026-12-03 14:05</hp:stringParam></hp:parameters>', x, flags=re.S))
+    p2 = tmp_path / "b.hwpx"
+    p2.write_bytes(old)
+    d2 = open_doc(server, p2)
+    assert [(f["author"], f["date"]) for f in memos(d2["model"])] == [("옛", "2026-12-03 14:05")]
+    save(server, d2, d2["model"])
+    assert p2.read_bytes() == old
+    disagree = rewrite(lambda x: x.replace('name="Author">user<', 'name="Author">다른<'))
+    p3 = tmp_path / "c.hwpx"
+    p3.write_bytes(disagree)
+    assert memos(open_doc(server, p3)["model"])[0]["author"] == "user"
+    # HWPX -> HWP takes the Command's time and author
+    assert validate_hwp(hwpx_to_hwp(disagree)) == []
+    back = load(hwpx_to_hwp(disagree)).export()
+    assert [(f["author"], f["date"]) for f in memos(back)] == [("user", SAMPLE_DATE)]
+    # editing the author in the 7-parameter form keeps the number and the time
+    model = copy.deepcopy(doc["model"])
+    memos(model)[0]["author"] = "새"
+    save(server, doc, model)
+    xml = hwpx_xml(path.read_bytes())
+    assert "MEMO/65535/1/3342074896/31088774/새/\\;;" in xml and 'name="Author">새<' in xml
+    assert 'name="CreateDateTime">2024-02-16T12:18:14Z<' in xml
+
+
+def test_a_second_new_memo_in_hwpx_gets_the_next_number(server, tmp_path):
+    path = make_file(tmp_path, False)
+    doc = open_doc(server, path)
+    items = memo_items("하나", "a", "2026-12-03 14:05", "m1", "글") + memo_items("둘", "b", "", "m2", "다른")
+    save(server, doc, with_items(doc["model"], items))
+    xml = hwpx_xml(path.read_bytes())
+    assert '<hp:integerParam name="Number">1<' in xml and '<hp:integerParam name="Number">2<' in xml
+    assert '<hp:stringParam name="ID">memo2<' in xml

@@ -853,7 +853,8 @@ class SectionWriter:
         def text(name: str) -> str:
             return (params[name].text or "") if name in params else ""
 
-        author = text("Author")
+        info = M5.parse_command(text("Command"))  # [관찰, public description] 한글 2024's Command is the HWP one
+        author = info["author"] if info is not None else text("Author")
         if len(author) > AUTHOR_MAX or any(ch in author for ch in M5.BAD_AUTHOR):
             raise R.HwpError("cannot write this memo author to HWP 5.0 (it has a slash, backslash or semicolon)")
         number = len(self.memos) + 1
@@ -867,7 +868,12 @@ class SectionWriter:
         self.memos[-1] = (number, [_rec(R.TAG_MEMO_LIST, 1, struct.pack("<I", number)),
                                    _rec(R.TAG_LIST_HEADER, 1, M5.list_header(len(paragraphs)))] + recs)
         self.memo_ends[c.get("id", "")] = number
-        data = M5.header_data(number, author, text("CreateDateTime"), _int(c.get("id")))
+        if info is not None:  # the Command's time (UTC) is kept as it is
+            data = M5.header_data(number, author, "", _int(c.get("id")), (info["low"], info["high"]))
+        else:
+            from ..app.memo import date_of_iso
+
+            data = M5.header_data(number, author, date_of_iso(text("CreateDateTime")), _int(c.get("id")))
         para.control(3, M5.BEGIN_ID, [_rec(R.TAG_CTRL_HEADER, 0, data)])
 
     def memo_tail(self) -> list[R.Record]:

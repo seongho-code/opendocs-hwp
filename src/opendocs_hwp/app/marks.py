@@ -346,6 +346,25 @@ def _hwpx_ids(ad) -> int:
     return cur + 1
 
 
+def _hwpx_memo_number(ad) -> int:
+    """The next memo number of an HWPX document (above the ``Number`` of every memo it has)."""
+    cur = getattr(ad, "_memo_no", None)
+    if cur is None:
+        cur = 0
+        for section in ad.file.sections:
+            for el in section.root.iter(HP + "fieldBegin"):
+                if el.get("type") != "MEMO":
+                    continue
+                cur = max(cur, 1)
+                n, c = _param(el, "Number"), _param(el, "Command")
+                info = M5.parse_command((c.text or "") if c is not None else "")
+                for v in ((n.text or "") if n is not None else "", str(info["number"]) if info else ""):
+                    if v.isdigit():
+                        cur = max(cur, int(v))
+    ad._memo_no = cur + 1
+    return cur + 1
+
+
 def _hwpx_known(ad) -> dict:
     if getattr(ad, "_marks_refs", None) is None:
         ad._marks_refs = {}
@@ -407,11 +426,9 @@ def hwpx_field(ad, it: dict, fid: int) -> ET.Element:
     elif generic:
         add("Prop", str(GENERIC_PROP), False)
         add("Command", it["command"]).set(XML_SPACE, "preserve")
-    elif memo:
-        add("Prop", "0", False)
-        add("Command", "")
-        add("Author", it.get("author", ""))
-        add("CreateDateTime", it.get("date", ""))
+    elif memo:  # the seven parameters 한글 2024 writes (app/memo.py hwpx_params)
+        for name, text, string in MEMO.hwpx_params(_hwpx_memo_number(ad), it.get("author", ""), it.get("date", "")):
+            add(name, text, string)
     elif click:
         guide, memo = it.get("guide", ""), it.get("memo", "")
         add("Prop", "9", False)
@@ -536,11 +553,20 @@ def hwpx_edit(ad, it: dict, el: object) -> bool:
             changed = True
     elif ftype == "MEMO":
         now = MEMO.export_hwpx(field)
-        for key, name, check in (("author", "Author", MEMO.check_author), ("date", "CreateDateTime", MEMO.check_date)):
-            new = _wanted(it, key, now[key], check)
-            if new is not None:
-                _set_param(field, name, new)
-                changed = True
+        author = _wanted(it, "author", now["author"], MEMO.check_author)
+        date = _wanted(it, "date", now["date"], MEMO.check_date)
+        if author is not None or date is not None:
+            who = now["author"] if author is None else author
+            when = now["date"] if date is None else date
+            cmd = _param(field, "Command")
+            info = M5.parse_command((cmd.text or "") if cmd is not None else "")
+            if info is not None:  # the Command keeps its number, group and (when the date is not changed) its time
+                low, high = (info["low"], info["high"]) if date is None else M5.filetime_of(when)
+                cmd.text = M5.make_command(info["number"], low, high, who, info["group"])
+            _set_param(field, "Author", who)
+            seven = info is not None or _param(field, "ID") is not None
+            _set_param(field, "CreateDateTime", MEMO.iso_of(when) if seven else when)
+            changed = True
     elif ftype == "HYPERLINK":
         new = _wanted(it, "target", link_target(command), check_target)
         if new is not None:

@@ -11,10 +11,10 @@ The text between begin and end is the commented range (it may be empty: the memo
 memo; the memo's own paragraphs are edited like any list. Memos in files are shown and kept even when they are of a
 kind this module did not make (a memo's other data is not touched).
 
-HWPX [추정]: no 한글-saved HWPX with a memo is known here. What is written is ``hp:fieldBegin type="MEMO"
-editable="1"`` with ``hp:parameters`` (``Prop`` 0, ``Command`` empty, ``Author``, ``CreateDateTime`` as strings) and the
-memo's ``hp:subList`` inside the field begin, then ``hp:fieldEnd``. (The public hwpxlib knows only the header's
-``hh:memoPr``; where 한글 puts the memo paragraphs in a section is not public, so the form is a guess.)
+HWPX [관찰, public description]: the form 한글 2024 writes, from python-hwpx docs/internals/memo-structure.md and rhwp
+tests/cases/issue_5866_memo_field_hwpx.rs: ``hp:fieldBegin type="MEMO"`` with seven ``hp:parameters`` (Prop, Command = the HWP
+command, ID, Number, Author, MemoShapeIDRef 65535, CreateDateTime = local time ``...T..:..:..Z``) and the memo's
+``hp:subList`` inside the field begin. Memos of the older four-parameter form (empty Command) are still read.
 
 HWP 5.0 [관찰]: 한글's layout, written by this editor since 한글-saved files with memos were seen (hwp5/memo5.py has the
 record details): the commented text is an ordinary field begin/end pair whose CTRL_HEADER is ``%unk`` with the command
@@ -111,11 +111,48 @@ def export_hwp5(node, cmd: str) -> dict:
     return export_command(cmd)
 
 
+ISO_RE = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}):(\d{2})Z?")
+
+
+def iso_of(date: str) -> str:
+    """The ``CreateDateTime`` parameter of 한글 2024's HWPX memos: local time as ``YYYY-MM-DDTHH:MM:SSZ`` (the Z is not UTC)."""
+    if not date:
+        return ""
+    day, _, rest = date.partition(" ")
+    parts = (rest.split(":") + ["00", "00"])[:3] if rest else ["00", "00", "00"]
+    return f"{day}T{parts[0]}:{parts[1]}:{parts[2]}Z"
+
+
+def date_of_iso(text: str) -> str:
+    """The editor's date of a ``CreateDateTime`` text (an editor date of the older form is kept as it is)."""
+    m = ISO_RE.fullmatch(text or "")
+    if m is None:
+        return text or ""
+    return f"{m.group(1)} {m.group(2)}" + ("" if m.group(3) == "00" else f":{m.group(3)}")
+
+
+def hwpx_params(number: int, author: str, date: str) -> list[tuple[str, str, bool]]:
+    """The seven parameters 한글 2024 writes into a memo's field begin: (name, text, is string)
+    [관찰, public description: python-hwpx docs/internals/memo-structure.md, rhwp issue_5866_memo_field_hwpx]."""
+    from ..hwp5 import memo5 as M5
+
+    low, high = M5.filetime_of(date)
+    return [("Prop", "0", False), ("Command", M5.make_command(number, low, high, author), True),
+            ("ID", f"memo{number}", True), ("Number", str(number), False), ("Author", author, True),
+            ("MemoShapeIDRef", str(M5.GROUP), True), ("CreateDateTime", iso_of(date), True)]
+
+
 def export_hwpx(field) -> dict:
+    """author and date of a memo field: from its Command when that is a memo command, else from the Author and
+    CreateDateTime parameters (the older form of this editor)."""
+    from ..hwp5 import memo5 as M5
     from .marks import HP, _param as xml_param
 
-    out = {}
-    for key, name in (("author", "Author"), ("date", "CreateDateTime")):
+    def text(name: str) -> str:
         p = xml_param(field, name)
-        out[key] = (p.text or "") if p is not None else ""
-    return out
+        return (p.text or "") if p is not None else ""
+
+    info = M5.parse_command(text("Command"))
+    if info is not None:
+        return {"author": info["author"], "date": M5.date_of(info["low"], info["high"])}
+    return {"author": text("Author"), "date": date_of_iso(text("CreateDateTime"))}

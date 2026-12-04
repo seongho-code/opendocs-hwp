@@ -406,11 +406,14 @@ class Section:
         self.fields.append(("%%me", fid, str(inst)))
         el = Element("hp:fieldBegin", {"id": fid, "type": "MEMO", "name": "", "editable": attr & 1,
                                        "dirty": attr >> 15 & 1, "zorder": -1, "fieldid": inst})
-        params = Element("hp:parameters", {"cnt": 4, "name": ""})
-        params.sub("hp:integerParam", {"name": "Prop"}, ["0"])
-        params.sub("hp:stringParam", {"name": "Command"}, [])
-        params.sub("hp:stringParam", {"name": "Author"}, [info["author"]])
-        params.sub("hp:stringParam", {"name": "CreateDateTime"}, [M5.date_of(info["low"], info["high"])])
+        from ..app import memo as MEMO
+
+        params = Element("hp:parameters", {"cnt": 7, "name": ""})
+        date = M5.date_of(info["low"], info["high"])
+        for name, text, string in MEMO.hwpx_params(number, info["author"], date):  # [관찰, public description]
+            if name == "Command":  # the file's own command, byte for byte
+                text = M5.command_of(node.data)
+            params.sub("hp:stringParam" if string else "hp:integerParam", {"name": name}, [text] if text else [])
         el.append(params)
         group = self.memos.pop(number, None)  # (a number used twice keeps its text once)
         if group is not None:

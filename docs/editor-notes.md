@@ -2608,8 +2608,14 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
   (마지막 구역 끝, 문단 머리 22바이트). `DocInfo`는 `hh:memoPr`가 있으면 그 값으로, 없고 본문에 메모가 있으면 한글 기본 `MEMO_SHAPE`를 쓰고 개수를 맞춥니다. 메모 없는 변환은 그대로입니다(`memoPr`만 있는 HWPX는 이제 `MEMO_SHAPE`를 얻음).
 - HWP→HWPX(`to_hwpx_body.py`, `to_hwpx.py`): 이전에는 한글 배치 메모가 글까지 사라졌습니다(`%unk`를 필드로 바꾸지 못해 오류, 또는 본문이 마지막 문단의 자식으로 무시됨). 이제 편집기의 HWPX 메모와 같은 모양으로 바꿉니다:
   `hp:fieldBegin type="MEMO" editable dirty fieldid` + `hp:parameters`(Prop 0, 빈 Command, Author, CreateDateTime) + 안의 `hp:subList`(블록의 문단) + `hp:fieldEnd`. 블록이 없는 필드는 경고 `memo N has no text in the file`.
-- [추정] **HWPX 쪽 모양은 한글이 쓰는 것인지 모릅니다.** 한글이 저장한 메모 든 HWPX가 없고, 공개된 hwpxlib(neolord0/hwpxlib)에는 머리의 `hh:memoPr`(`MemoPr`: id, width, lineWidth, lineType, lineColor, fillColor, activeColor, memoType)만 있고 구역 쪽 메모 클래스는 없습니다.
-  OWPML에서 메모 그룹·메모 요소가 구역 끝에 있다고 하지만 속성을 확인하지 못했습니다. 그래서 두 변환과 편집기가 같은 형태(필드 안 `subList`)를 쓰게 맞췄고, 한글이 이 HWPX 메모를 어떻게 읽는지는 확인 전입니다.
+- **HWPX 쪽 모양** [관찰, public description]: 처음에는 4개 매개변수(Prop, 빈 Command, Author, CreateDateTime)로 추측해 썼는데 뷰어에서 작성자가 비고 시각만("14:36") 보였습니다(`m1_new.hwpx`, `m3_hwp_to_hwpx.hwpx`).
+  그래서 한글 2024가 쓴다고 공개된 설명(python-hwpx `docs/internals/memo-structure.md` https://github.com/airmang/python-hwpx, rhwp `tests/cases/issue_5866_memo_field_hwpx.rs` https://github.com/edwardkim/rhwp; 코드는 옮기지 않음)대로 쓴다:
+  `hp:fieldBegin type="MEMO"` 안 `hp:parameters cnt="7"`: `Prop`=0(정수), `Command`=HWP와 같은 `MEMO/65535/<n>/<FILETIME 아래>/<위>/<작성자>/\;;`(UTC, 초 단위), `ID`=`memo<n>`, `Number`=n(정수),
+  `Author`(작성자 없으면 빈 요소), `MemoShapeIDRef`=65535, `CreateDateTime`=**현지 시간** `YYYY-MM-DDTHH:MM:SSZ`(Z는 UTC가 아님). 글은 필드의 `hp:subList`, 한글 2024는 `hp:memogroup`을 쓰지 않는다.
+  구역의 메모 모양은 `hp:secPr@memoShapeIDRef`(0=기본)가 머리의 `hh:memoPr`를 가리키고 필드는 늘 65535를 가진다(우리는 `secPr`을 건드리지 않음). 뷰어로 이 형태를 다시 확인하기 전까지 위 모양 자체는 공개 설명을 믿은 것입니다.
+- 읽기: Command가 메모 명령이면 작성자·날짜를 거기서 먼저 읽고(날짜는 FILETIME을 현지 시간으로), 아니면 Author·CreateDateTime에서 읽습니다(옛 4개 형태와 빈 Command도 그대로 읽고, 고치지 않으면 바이트 동일).
+  작성자·날짜를 고치면 Command(번호·그룹·안 바뀐 시각 유지), Author, CreateDateTime을 함께 고칩니다. 새 메모 번호는 문서의 `Number`·Command 번호 중 가장 큰 값 다음입니다.
+  HWPX→HWP는 Command의 작성자와 FILETIME을 그대로 쓰고(없을 때만 Author·CreateDateTime), HWP→HWPX는 파일의 Command 문자열을 그대로 옮깁니다.
 
 ### 본문 글(`HwpFile.text`)
 - 메모 문단은 구역 끝에 있으므로 `HwpFile.text`와 문단 순회에 본문 글 뒤로 나옵니다(스펙 구조 그대로). [추정] 검색·추출에 메모 글이 들어가는 것이 맞다고 봅니다. 따로 빼려면 `memo5.split_tail`로 나누면 됩니다.

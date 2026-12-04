@@ -84,8 +84,8 @@ def filetime_of(date: str) -> tuple[int, int]:
 # -- records --
 
 
-def header_data(number: int, author: str, date: str, field_id: int) -> bytes:
-    low, high = filetime_of(date)
+def header_data(number: int, author: str, date: str, field_id: int, time: tuple[int, int] | None = None) -> bytes:
+    low, high = time if time is not None else filetime_of(date)
     return (CTRL_ID + struct.pack("<IB", ATTR, 0) + wstr(make_command(number, low, high, author))
             + struct.pack("<II", field_id & 0xFFFFFFFF, number))
 
