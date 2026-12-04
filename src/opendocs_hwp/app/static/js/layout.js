@@ -17,6 +17,7 @@ import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
+const INVISIBLE = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'pageHiding', 'newNum', 'bookmark', 'fieldEnd']);
 export const options = { useStored: true };
 
 export const MM = 7200 / 25.4;
@@ -870,8 +871,13 @@ export function layoutParagraph(p, width, env, obs = null) {
     const wrap = it.pos?.textWrap || 'TOP_AND_BOTTOM';
     const vrel = it.pos?.vertRelTo || 'PARA';
     if (wrap === 'BEHIND_TEXT' || wrap === 'IN_FRONT_OF_TEXT' || vrel === 'PAPER' || vrel === 'PAGE') floats.push(a);
-    else if (wrap === 'SQUARE' || wrap === 'TIGHT' || wrap === 'THROUGH') floats.push(a);
-    else blocks.push(a);
+    else if (wrap === 'SQUARE' || wrap === 'TIGHT' || wrap === 'THROUGH') {
+      // [관찰] a paragraph of nothing but a wrapped table that leaves no room beside it (it fills the column)
+      // has no text line in 한글 and the next paragraph starts below the table: it is a block
+      const m = it.outMargin || [0, 0, 0, 0];
+      if (a.obj.kind === 'table' && atoms.every(x => x.type === 'hidden' || x.type === 'anchor') && width - a.obj.w - m[0] - m[1] < 2000) blocks.push(a);
+      else floats.push(a);
+    } else blocks.push(a);
     if (wrap === 'SQUARE' || wrap === 'TIGHT' || wrap === 'THROUGH') wraps.push(a);
   }
   // [관찰] a paragraph that only holds objects placed above/below the text: 한글 keeps its empty line at
@@ -1297,6 +1303,42 @@ function planIncremental(doc, env, prev) {
   return { k0, a0, snap: snaps[a0], last, diff };
 }
 
+// The lines and nested objects of a table cell, as table-local [top, bottom] ranges (cut points go between them).
+function cellSpans(T, pc) {
+  if (pc.spans) return pc.spans;
+  const base = T.yb[pc.cell.row] + pc.dy;
+  const out = [];
+  for (const e of pc.content.entries) {
+    for (const b of e.blocks) out.push([base + b.y, base + b.y + (b.a.obj.fullH ?? b.a.obj.h)]);
+    e.L.lines.forEach((line, li) => out.push([base + e.lineYs[li], base + e.lineYs[li] + Math.max(line.ascent + line.descent, 1)]));
+  }
+  return (pc.spans = out);
+}
+
+// Where a table piece that starts at table-local `t0` may end when it cannot go below `limit`: at `limit`, or higher
+// so that no line (or nested object) of a cell is cut. A cell none of whose remaining lines fit keeps all of them for
+// the next piece. Returns t0 when nothing fits.
+function cutAt(T, t0, limit) {
+  let c = limit;
+  for (let again = true, guard = 0; again && guard < 50; guard++) {
+    again = false;
+    for (const pc of T.cells) {
+      const top = T.yb[pc.cell.row];
+      const bot = T.yb[Math.min(pc.cell.row + pc.cell.rowSpan, T.rows)];
+      if (!(top < c && c < bot)) continue;
+      for (const [a, b] of cellSpans(T, pc)) {
+        if (!(a < c - 0.5 && c < b - 0.5)) continue;
+        // the first line still to show cannot be cut off from the cell's start: the whole cell waits
+        const first = !cellSpans(T, pc).some(([a2, b2]) => a2 >= t0 - 0.5 && b2 <= a + 0.5 && a2 < a - 0.5);
+        const to = first && top > t0 + 0.5 ? top : a;
+        if (to < c) { c = to; again = true; }
+        break;
+      }
+    }
+  }
+  return c;
+}
+
 export function layoutDocument(doc, env, prev = null) {
   let L = layoutCore(doc, env, prev);
   // footnotes numbered per page (쪽마다 새로): the numbers follow the pages, so lay out again with them
@@ -1373,6 +1415,7 @@ function layoutCore(doc, env, prev = null) {
   // unedited text keeps 한글's vertical positions (anchor = y of vpos 0); lastV: vpos of the previous line
   let anchor = null;
   let lastV = null;
+  let lastH = 0; // height of that line
   let dirty = false;
 
   const syncCols = () => {
@@ -1456,6 +1499,7 @@ function layoutCore(doc, env, prev = null) {
     regionMeasured = false;
     anchor = null;
     lastV = null;
+    lastH = 0;
     syncCols();
     regionSerial = serial;
   };
@@ -1468,6 +1512,7 @@ function layoutCore(doc, env, prev = null) {
       empty = true;
       anchor = null;
       lastV = null;
+      lastH = 0;
       syncCols();
     } else {
       newPage();
@@ -1484,6 +1529,7 @@ function layoutCore(doc, env, prev = null) {
       empty = true;
       anchor = null;
       lastV = null;
+      lastH = 0;
       syncCols();
       if (y >= bottom()) newPage();
     } else {
@@ -1510,6 +1556,7 @@ function layoutCore(doc, env, prev = null) {
     regionMeasured = false;
     anchor = null;
     lastV = null;
+    lastH = 0;
     syncCols();
     regionSerial = serial;
   };
@@ -1575,6 +1622,42 @@ function layoutCore(doc, env, prev = null) {
     }
   };
 
+  // [관찰] pageBreak CELL ("셀 단위로 나눔"): the cells of a row are cut at the page bottom, each at a line boundary;
+  // what did not fit goes on from the top of the next page (a cell with less content shows empty space there).
+  // The table is placed as pieces of table-local y ranges [t0, t1) (a piece is {r0, r1, t0, t1, repeat}).
+  const placeCut = (T, it, x, list, pi, zone) => {
+    const total = T.yb[T.rows];
+    let t0 = 0;
+    let repeat = 0;
+    while (t0 < total - 0.5) {
+      const head = repeat ? T.yb[repeat] : 0;
+      const room = bottom() - y - head;
+      let t1 = total;
+      if (t0 + room < total - 0.5) t1 = cutAt(T, t0, t0 + room);
+      if (t1 <= t0 + 0.5) {
+        if (!empty) {
+          advance();
+          dirty = true;
+          repeat = t0 > 0 ? T.headerRows : 0;
+          continue;
+        }
+        // nothing fits on an empty page: the next row (or what is left of it) overflows
+        t1 = T.yb.find(v => v > t0 + 0.5) ?? total;
+      }
+      let r0 = 0;
+      while (r0 + 1 < T.rows && T.yb[r0 + 1] <= t0 + 0.5) r0 += 1;
+      let r1 = r0 + 1;
+      while (r1 < T.rows && T.yb[r1] < t1 - 0.5) r1 += 1;
+      page.items.push({ k: 'table', T, x, y, r0, r1, t0, t1, repeat, list, pi, zone });
+      y += head + t1 - t0;
+      empty = false;
+      t0 = t1;
+      if (t0 < total - 0.5) {
+        advance();
+        repeat = T.headerRows && t0 >= T.yb[T.headerRows] ? T.headerRows : 0;
+      }
+    }
+  };
   const placeTable = (a, list, pi, zone) => {
     const it = a.item;
     const T = a.obj;
@@ -1587,6 +1670,9 @@ function layoutCore(doc, env, prev = null) {
       page.items.push({ k: 'caption', R: cap.R, x, y, zone });
       y += cap.h + cap.gap;
     }
+    if (it.pageBreak === 'CELL' && T.rows > 0) {
+      placeCut(T, it, x, list, pi, zone);
+    } else {
     let r = 0;
     let repeat = 0;
     while (r < T.rows) {
@@ -1611,6 +1697,7 @@ function layoutCore(doc, env, prev = null) {
         dirty = true;
         repeat = T.headerRows && r >= T.headerRows ? T.headerRows : 0;
       }
+    }
     }
     if (cap && cap.side !== 'TOP') {
       y += cap.gap;
@@ -1649,7 +1736,7 @@ function layoutCore(doc, env, prev = null) {
     page, pageIdx: page.index, items: page.items.length, notes: page.notes.length, notesH: page.notesH, number: page.number,
     header: page.header, footer: page.footer, pnum: page.pageNum, hide: page.hide, pageNo, headers, footers, pageNum, y, empty,
     col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial, regionForced, regionMeasured, serial,
-    anchor, lastV, dirty, g, si, wraps,
+    anchor, lastV, lastH, dirty, g, si, wraps,
   });
   const sameFurniture = (a, b) => a === b || (a.BOTH === b.BOTH && a.ODD === b.ODD && a.EVEN === b.EVEN);
   const sameHide = (a, b) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
@@ -1665,7 +1752,7 @@ function layoutCore(doc, env, prev = null) {
   const liveWraps = list => list.filter(o => o.pg === page.index && o.serial === serial);
   // Is the flow, right now, in the state `o` was taken in?
   const sameState = (o, wraps) => o.pageIdx === page.index && o.y === y && o.pageNo === pageNo && o.empty === empty && o.col === col &&
-    o.cx === cx && o.cw === cw && o.number === page.number && o.serial === serial && o.anchor === anchor && o.lastV === lastV &&
+    o.cx === cx && o.cw === cw && o.number === page.number && o.serial === serial && o.anchor === anchor && o.lastV === lastV && o.lastH === lastH &&
     o.dirty === dirty && o.notes === page.notes.length && o.notesH === page.notesH && o.regionTop === regionTop &&
     o.regionMax === regionMax && o.rowTop === rowTop && o.regionSerial === regionSerial && o.regionForced === regionForced &&
     o.regionMeasured === regionMeasured && o.colsKey === colsKey && o.si === si && o.pageNum === pageNum &&
@@ -1700,7 +1787,7 @@ function layoutCore(doc, env, prev = null) {
     delete page.flat;
     delete page.idx;
     ({ pageNo, headers, footers, pageNum, y, empty, col, cols, colsKey, cx, cw, regionTop, regionMax, rowTop, regionIdx, regionSerial,
-      regionForced, regionMeasured, serial, anchor, lastV, dirty, g, si } = o);
+      regionForced, regionMeasured, serial, anchor, lastV, lastH, dirty, g, si } = o);
   };
   // The old layout from `o` on is what this one would give: take its pages over.
   // `shift`: {list, by} when paragraphs were added/removed: the entries of that list after them get new indices.
@@ -1746,6 +1833,7 @@ function layoutCore(doc, env, prev = null) {
   const flow = (list, paragraphs, zone, rec = null) => {
     anchor = null;
     lastV = null;
+    lastH = 0;
     dirty = false;
     let activeWraps = []; // 어울림 objects placed so far: {pg, serial, x0, y0, x1, y1, flow} in page units
     let from = 0;
@@ -1784,6 +1872,7 @@ function layoutCore(doc, env, prev = null) {
       // objects the text goes around: those of this paragraph and the ones above that still reach down here
       const mine = [];
       for (const a of L0.wraps) {
+        if (L0.blocks.includes(a)) continue; // a table that fills the column is a block, not an obstacle
         const [fx, fy] = floatXY(a.item, a.obj.w, a.obj.h, paraTop, cx, cw, g);
         const m = a.item.outMargin || [0, 0, 0, 0];
         mine.push({ pg: paraPage.index, serial, x0: fx - m[0], y0: fy - m[2], x1: fx + a.obj.w + m[1],
@@ -1799,11 +1888,57 @@ function layoutCore(doc, env, prev = null) {
       activeWraps.push(...mine);
       y += L.before;
       const top = { y, page, x: cx, w: cw, cs: serial };
+      let blank = true; // no visible text and no objects: an empty line (한글 lets it stand past the bottom)
+      for (const it of p.items) if ('t' in it ? it.t.trim() !== '' : !INVISIBLE.has(it.kind)) { blank = false; break; }
+      // one stored or measured line, placed on the page
+      const putLine = (line, li) => {
+        let snap = L.stored && !dirty;
+        if (snap) {
+          // 한글 started a new column or page where the stored position goes back (or stays, after a line with height)
+          if (lastV !== null && (line.vpos < lastV || (line.vpos === lastV && lastH > 0)) && !empty) advance();
+          else if (!empty && !blank && (anchor === null ? y : anchor + line.vpos) + line.ascent + line.descent > bottom() + 1) {
+            // our page is fuller than 한글's (e.g. an edited table above grew): measure from here on
+            dirty = true;
+            snap = false;
+          }
+        }
+        if (!snap) {
+          regionMeasured = true;
+          const need = line.ascent + line.descent + noteHeight(line, L);
+          if (y + need > bottom() && !empty) advance();
+        }
+        if (snap) {
+          if (anchor === null) anchor = y - line.vpos;
+          y = anchor + line.vpos;
+          lastV = line.vpos;
+          lastH = line.height;
+        }
+        if (li === 0 && !L.objectOnly) applyControls?.();
+        page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial, ptop: paraTop });
+        addNotes(line);
+        y += line.height;
+        empty = false;
+      };
+      // [관찰] with 한글's own line positions, a text line that ends before the top of a block object anchored in
+      // the same paragraph stays above it; the object keeps its place relative to the paragraph's top
+      let above = 0;
+      if (L.stored && !dirty && !L.objectOnly && L.blocks.length && L.lines.length) {
+        const off = Math.min(...L.blocks.map(b => Math.max(b.item.pos?.vertOffset || 0, 0)));
+        const v0 = L.lines[0].vpos;
+        while (above < L.lines.length && L.lines[above].vpos + L.lines[above].ascent + L.lines[above].descent <= v0 + off + 1) above++;
+      }
+      const yTop = y;
+      if (above) {
+        if (splitAt(L, bottom() - y, g.body.h) < above) above = 0;
+        else for (let li = 0; li < above; li++) putLine(L.lines[li], li);
+        y = yTop;
+      }
       for (const b of L.blocks) {
         if (b.obj.kind === 'table') placeTable(b, list, pi, zone);
         else placeObject(b, list, pi, zone);
         anchor = null;
         lastV = null;
+        lastH = 0;
       }
       if (L.objectOnly) {
         applyControls?.();
@@ -1832,32 +1967,9 @@ function layoutCore(doc, env, prev = null) {
       // 과부/고아 줄 보호 and 문단 보호 (keeps.js): the first line that starts the next page
       const breakAt = !L.objectOnly && !(L.stored && !dirty) ? splitAt(L, bottom() - y, g.body.h) : L.lines.length;
       if (!L.objectOnly) L.lines.forEach((line, li) => {
+        if (li < above) return;
         if (li === breakAt && !empty) advance();
-        let snap = L.stored && !dirty;
-        if (snap) {
-          // 한글 started a new column or page where the stored position goes back
-          if (lastV !== null && line.vpos < lastV && !empty) advance();
-          else if (!empty && (anchor === null ? y : anchor + line.vpos) + line.ascent + line.descent > bottom() + 1) {
-            // our page is fuller than 한글's (e.g. an edited table above grew): measure from here on
-            dirty = true;
-            snap = false;
-          }
-        }
-        if (!snap) {
-          regionMeasured = true;
-          const need = line.ascent + line.descent + noteHeight(line, L);
-          if (y + need > bottom() && !empty) advance();
-        }
-        if (snap) {
-          if (anchor === null) anchor = y - line.vpos;
-          y = anchor + line.vpos;
-          lastV = line.vpos;
-        }
-        if (li === 0 && !L.objectOnly) applyControls?.();
-        page.items.push({ k: 'line', list, pi, L, li, x: cx, y, zone, cx0: cx, cx1: cx + cw, cs: serial, ptop: paraTop });
-        addNotes(line);
-        y += line.height;
-        empty = false;
+        putLine(line, li);
       });
       y += L.after;
       for (const f of L.floats) {
@@ -2183,8 +2295,8 @@ function emit(e, out, env, depth, page) {
   if (e.k === 'line') {
     emitLine(e.L, e.li, e.x, e.y, e.list, e.pi, out, env, depth, e.zone, e.cx0, e.cx1, page, e.ptop);
   } else if (e.k === 'table') {
-    emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page);
-    if (e.T.trk) out.push({ k: 'trk', x: e.x, y: e.y, w: e.T.w, h: (e.repeat ? e.T.yb[e.repeat] : 0) + e.T.yb[e.r1] - e.T.yb[e.r0], ...e.T.trk });
+    emitTable(e.T, e.x, e.y, e.r0, e.r1, e.repeat, out, env, depth, e.zone || 'body', page, e.t0, e.t1);
+    if (e.T.trk) out.push({ k: 'trk', x: e.x, y: e.y, w: e.T.w, h: (e.repeat ? e.T.yb[e.repeat] : 0) + (e.t1 ?? e.T.yb[e.r1]) - (e.t0 ?? e.T.yb[e.r0]), ...e.T.trk });
   } else if (e.k === 'object') {
     if (e.float) floating(out, e.O.item, () => emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home));
     else emitObject(e.O, e.x, e.y, out, env, depth, e.zone || 'body', page, e.home);
@@ -2226,11 +2338,14 @@ function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, 
   }
 }
 
-function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page) {
+// `clip` [from, to): only what starts in that range of the list's own y (a cell cut by a page break)
+function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page, clip = null) {
+  const inClip = v => !clip || (v >= clip[0] && v < clip[1]);
   for (const e of R.entries) {
-    for (const b of e.blocks) emitObject(b.a.obj, x + b.x, y + b.y, out, env, depth, zone, page, b.home && [x + b.home[0], y + b.home[1]]);
-    e.L.lines.forEach((line, li) => emitLine(e.L, li, x, y + e.lineYs[li], R.listId, e.pi, out, env, depth, zone, cx0, cx1, page, y + e.top));
+    for (const b of e.blocks) if (inClip(b.y)) emitObject(b.a.obj, x + b.x, y + b.y, out, env, depth, zone, page, b.home && [x + b.home[0], y + b.home[1]]);
+    e.L.lines.forEach((line, li) => { if (inClip(e.lineYs[li])) emitLine(e.L, li, x, y + e.lineYs[li], R.listId, e.pi, out, env, depth, zone, cx0, cx1, page, y + e.top); });
     for (const f of e.floats) {
+      if (clip && clip[0] > e.top) continue;
       if (!page?.g) continue;
       const [fx, fy] = floatXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g);
       floating(out, f.item, () => emitObject(f.obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g)));
@@ -2238,13 +2353,13 @@ function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page) {
   }
 }
 
-function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page) {
+function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page, t0 = null, t1 = null) {
   const pieces = [];
-  if (repeat) pieces.push([0, repeat, 0]);
-  pieces.push([r0, r1, repeat ? T.yb[repeat] : 0]);
-  for (const [a, b, dy0] of pieces) {
-    const top = T.yb[a];
-    const clipBottom = T.yb[b];
+  if (repeat) pieces.push([0, repeat, 0, null, null]);
+  pieces.push([r0, r1, repeat ? T.yb[repeat] : 0, t0, t1]);
+  for (const [a, b, dy0, ta, tb] of pieces) {
+    const top = ta ?? T.yb[a];
+    const clipBottom = tb ?? T.yb[b];
     // (the cells that can touch rows a..b-1: starting at most maxSpan-1 rows above a, before row b)
     const from = T.rowFirst ? T.rowFirst[Math.max(a - T.maxSpan + 1, 0)] : 0;
     const to = T.rowFirst ? T.rowFirst[Math.min(b, T.rows)] : T.cells.length;
@@ -2255,10 +2370,15 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page) {
       if (cr1 <= a || c.row >= b) continue;
       const cy = Math.max(T.yb[c.row], top);
       const ch = Math.min(T.yb[Math.min(cr1, T.rows)], clipBottom) - cy;
+      if (ch <= 0) continue;
       const cx = x + pc.x;
       const yy = y + dy0 + cy - top;
       out.push({ k: 'cell', x: cx, y: yy, w: pc.w, h: ch, bf: env.bf(c.borderFill), list: pc.listId, ctrl: T.item.c, depth: depth + 1, zone });
-      if (c.row >= a) {
+      if (ta !== null) {
+        // a table cut inside rows: the lines of the cell that lie in this piece
+        emitList(pc.content, cx + pc.m[0], y + dy0 + T.yb[c.row] - top + pc.dy, out, env, depth + 1, zone, cx, cx + pc.w, page,
+          [top - T.yb[c.row] - pc.dy - 0.5, clipBottom - T.yb[c.row] - pc.dy - 0.5]);
+      } else if (c.row >= a) {
         emitList(pc.content, cx + pc.m[0], y + dy0 + T.yb[c.row] - top + pc.dy, out, env, depth + 1, zone, cx, cx + pc.w, page);
       }
     }
