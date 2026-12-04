@@ -21,6 +21,7 @@ from ..hwpx.package import BinaryItem, ExtraPart, Metadata, PackageParts, build_
 from ..hwpx.xmlwriter import to_xml_bytes
 from . import records as R
 from .document import HwpFile
+from . import memo5 as M5
 from .to_hwpx_body import Ids, Section, build_tree
 from .to_hwpx_head import MEDIA_TYPES, Head, Rd
 
@@ -55,9 +56,12 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
     ids = Ids()
     sections, extra = [], []
     charts = _Charts(hwp, head, extra)
+    body, tail = M5.split_tail(hwp.records(names[-1]))  # 한글's memos: their paragraphs end the last section
+    memos = {number: (lh, paras) for number, _head, lh, paras in M5.groups(build_tree(tail))} if tail else {}
     for k, stream in enumerate(names):
         converter = Section(head, warnings, ids, charts)
-        root, masters = converter.element(build_tree(hwp.records(stream)), k)
+        converter.memos = memos
+        root, masters = converter.element(build_tree(body if k == len(names) - 1 else hwp.records(stream)), k)
         sections.append(to_xml_bytes(root))
         for master in masters:
             extra.append(ExtraPart(master.attrs["id"], f"Contents/{master.attrs['id'].replace('masterpage', 'masterPage')}.xml",

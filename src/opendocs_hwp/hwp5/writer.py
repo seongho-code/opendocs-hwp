@@ -23,6 +23,7 @@ from typing import BinaryIO, Iterable
 from ..hwpx import namespaces as ns
 from ..hwpx.archive import HwpxPackage
 from . import formobj as FO
+from . import memo5 as M5
 from . import records as R
 from . import shape_ext as SX
 from . import track as TRACK
@@ -236,6 +237,8 @@ class DocInfoWriter:
         self.bullets = self._all("bullets", "bullet")
         self.para_prs = self._all("paraProperties", "paraPr")
         self.styles = self._all("styles", "style")
+        self.memo_prs = self._all("memoProperties", "memoPr")
+        self.needs_memo_shape = False  # the body has memos: DocInfo gets a MEMO_SHAPE even when the head has none
         self.border_fill_id = _Ids(self.border_fills, 1)
         self.char_pr_id = _Ids(self.char_prs, 0)
         self.tab_pr_id = _Ids(self.tab_prs, 0)
@@ -246,6 +249,22 @@ class DocInfoWriter:
         # tracked changes (see hwp5/track.py): only written when they are kept
         self.changes = self._all("trackChanges", "trackChange") if track_changes == "keep" else []
         self.authors = self._all("trackChangeAuthors", "trackChangeAuthor") if track_changes == "keep" else []
+
+    def memo_shapes(self) -> list[bytes]:
+        """MEMO_SHAPE data: 22 bytes, width, line type, line width, line / fill / active colours, type [관찰]. The
+        head's own memo properties, or the default one (한글's) when the body has memos and the head has none."""
+        shapes = []
+        types = ["NOMAL", "USER_INSERT", "USER_DELETE", "USER_UPDATE"]
+        for m in self.memo_prs:
+            line = m.get("lineType", "SOLID")
+            shapes.append(struct.pack("<IBBIIII", _int(m.get("width"), 15591),
+                                      BORDER_TYPES.index(line) if line in BORDER_TYPES else 1,
+                                      _width(m.get("lineWidth", "0.12 mm")), color(m.get("lineColor", "#000000")),
+                                      color(m.get("fillColor", "#99FFCC")), color(m.get("activeColor", "#99FFFF")),
+                                      types.index(m.get("memoType")) if m.get("memoType") in types else 0))
+        if not shapes and self.needs_memo_shape:
+            shapes.append(M5.DEFAULT_SHAPE)
+        return shapes
 
     def _all(self, container: str, item: str) -> list[ET.Element]:
         box = self.ref.find(HH + container)
@@ -259,7 +278,8 @@ class DocInfoWriter:
         props += struct.pack("<III", 0, 0, 16)  # caret: list 0, paragraph 0, after secd/cold
         counts = [len(self.bin_items)] + [len(self.fonts[lang]) for lang in LANGS] + [
             len(self.border_fills), len(self.char_prs), len(self.tab_prs), len(self.numberings),
-            len(self.bullets), len(self.para_prs), len(self.styles), 0, len(self.changes), len(self.authors)]
+            len(self.bullets), len(self.para_prs), len(self.styles), len(self.memo_shapes()), len(self.changes),
+            len(self.authors)]
         out = [_rec(R.TAG_DOCUMENT_PROPERTIES, 0, props),
                _rec(R.TAG_ID_MAPPINGS, 0, struct.pack("<18i", *counts))]
         for k, (bid, ext) in enumerate(self.bin_items):
@@ -284,6 +304,7 @@ class DocInfoWriter:
         out += [_rec(R.TAG_BULLET, 1, self._bullet(b_)) for b_ in self.bullets]
         out += [_rec(R.TAG_PARA_SHAPE, 1, self._para_shape(pp)) for pp in self.para_prs]
         out += [_rec(R.TAG_STYLE, 1, self._style(st)) for st in self.styles]
+        out += [_rec(R.TAG_MEMO_SHAPE, 1, d) for d in self.memo_shapes()]
         out += [_rec(R.TAG_TRACK_CHANGE_AUTHOR, 1, TRACK.encode_author(_int(a.get("id")), a.get("name", ""),
                                                                       _int(a.get("mark"), 1))) for a in self.authors]
         out += [_rec(R.TAG_TRACK_CHANGE, 1, TRACK.encode_change(_int(c.get("id")), c.get("type", "Insert"),
@@ -607,6 +628,8 @@ class SectionWriter:
         self.new_bins: list[bytes] = []
         self.serials: dict[str, int] = {}
         self.fields: dict[str, tuple[bytes, int, int]] = {}  # field id → (control id, other byte, attribute)
+        self.memos: list[tuple[int, list[R.Record]]] = []  # 한글's memos: (number, MEMO_LIST, LIST_HEADER and paragraphs)
+        self.memo_ends: dict[str, int] = {}  # field id of a memo → its number
 
     def records(self, sec: ET.Element) -> list[R.Record]:
         paragraphs = sec.findall(HP + "p")
@@ -801,14 +824,13 @@ class SectionWriter:
         params = {p.get("name"): p for p in c.iter() if p.tag in (HP + "stringParam", HP + "integerParam")}
         prop = _int(params["Prop"].text) if "Prop" in params else (9 if kind == "CLICK_HERE" else 0)
         command = (params["Command"].text or "") if "Command" in params else ""
-        if kind == "MEMO":  # 한글 rejected the guessed layout (see app/memo.py HWP5_REFUSED)
+        if kind == "MEMO":
             from ..app import memo as MEMO
 
             if not MEMO.WRITE_HWP5:
-                raise R.HwpError("cannot write a memo (메모) to HWP 5.0: its record layout is not public and 한글 rejects "
-                                 "a guessed one; save as HWPX instead")
-            command = self.memo_command((params["Author"].text or "") if "Author" in params else "",
-                                        (params["CreateDateTime"].text or "") if "CreateDateTime" in params else "")
+                raise R.HwpError("cannot write a memo (메모) to HWP 5.0; save as HWPX instead")
+            self.memo_begin(para, c, params)
+            return
         if not command and kind == "CLICK_HERE":
             guide = (params["Direction"].text or "") if "Direction" in params else ""
             help_ = (params["HelpState"].text or "") if "HelpState" in params else ""
@@ -821,26 +843,44 @@ class SectionWriter:
         records = [_rec(R.TAG_CTRL_HEADER, 0, data)]
         if c.get("name"):
             records.append(_rec(R.TAG_CTRL_DATA, 1, self.param_set(c.get("name", ""))))
-        if kind == "MEMO":  # the memo's paragraphs follow as a list, as in a hidden comment
-            sub = c.find(HP + "subList")
-            paragraphs = sub.findall(HP + "p") if sub is not None else []
-            if paragraphs:
-                head = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub)) + b"\x00" * 8
-                records += [_rec(R.TAG_LIST_HEADER, 1, head)] + self.shifted(self.paragraph_list(paragraphs, 0), 1)
         para.control(3, cid, records)
 
-    @staticmethod
-    def memo_command(author: str, date: str) -> str:
-        """Command string of a memo field (app/memo.py)."""
-        def n(t: str) -> int:
-            return len(t.encode("utf-16-le")) // 2
+    def memo_begin(self, para: _Para, c: ET.Element, params: dict) -> None:
+        """한글's memo (hwp5/memo5.py): a field begin whose CTRL_HEADER is ``%unk`` with the memo command, and a block
+        of the memo's paragraphs for the end of the last section (see ``memo_tail``)."""
+        from ..app.memo import AUTHOR_MAX
 
-        body = f"Author:wstring:{n(author)}:{author} Date:wstring:{n(date)}:{date} "
-        return f"Memo:set:{n(body)}:{body} "
+        def text(name: str) -> str:
+            return (params[name].text or "") if name in params else ""
+
+        author = text("Author")
+        if len(author) > AUTHOR_MAX or any(ch in author for ch in M5.BAD_AUTHOR):
+            raise R.HwpError("cannot write this memo author to HWP 5.0 (it has a slash, backslash or semicolon)")
+        number = len(self.memos) + 1
+        sub = c.find(HP + "subList")
+        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        if not paragraphs:
+            paragraphs = [ET.Element(HP + "p", {"paraPrIDRef": "0", "styleIDRef": "0"})]
+        self.memos.append((number, []))  # the number is taken before the paragraphs are written
+        recs = [R.Record(r.tag, r.level, r.data[:22] if r.tag == R.TAG_PARA_HEADER and r.level == 1 else r.data,
+                         r.long_size) for r in self.paragraph_list(paragraphs, 1)]  # [관찰] headers of 22 bytes
+        self.memos[-1] = (number, [_rec(R.TAG_MEMO_LIST, 1, struct.pack("<I", number)),
+                                   _rec(R.TAG_LIST_HEADER, 1, M5.list_header(len(paragraphs)))] + recs)
+        self.memo_ends[c.get("id", "")] = number
+        data = M5.header_data(number, author, text("CreateDateTime"), _int(c.get("id")))
+        para.control(3, M5.BEGIN_ID, [_rec(R.TAG_CTRL_HEADER, 0, data)])
+
+    def memo_tail(self) -> list[R.Record]:
+        """The memo blocks, to follow the records of the last section."""
+        return [r for _, recs in self.memos for r in recs]
 
     def field_end(self, para: _Para, c: ET.Element) -> None:
         """필드 끝: an inline control whose info is the control id with its last byte replaced by the field's
         other byte, then a DWORD that is 1 when the field is editable or changed (observed in 한글's files)."""
+        number = self.memo_ends.get(c.get("beginIDRef", ""))
+        if number is not None:
+            para.control(4, b"", info=M5.end_info(number))
+            return
         cid, prop, attr = self.fields.get(c.get("beginIDRef", ""), (_cid("%clk"), 9, 1))
         flag = 1 if attr & (FIELD_DIRTY | 1) else 0
         para.control(4, b"", info=cid[:3] + bytes([prop & 0xFF]) + struct.pack("<I", flag))
@@ -1695,10 +1735,13 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     writer.package = pkg
     writer.ole_hrefs = {m.id: m.href for m, (_, ext) in zip(binaries, bin_items) if ext == "ole"}
     texts = []
-    for k, sec in enumerate(sections):
-        recs = writer.records(sec)
+    bodies = [writer.records(sec) for sec in sections]
+    if bodies:
+        bodies[-1] += writer.memo_tail()  # 한글 keeps the memo paragraphs behind the last paragraph of the last section
+    for k, (sec, recs) in enumerate(zip(sections, bodies)):
         cfb.write(f"BodyText/Section{k}", stream(recs))
         texts.append(sec)
+    info.needs_memo_shape = bool(writer.memos)
     if writer.has_video:  # FileHeader bit 16: the document has video controls [스펙 표 3]
         header.flags |= R.FLAG_VIDEO
     cfb.write("FileHeader", header.to_bytes())

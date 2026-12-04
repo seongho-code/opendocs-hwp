@@ -28,10 +28,3 @@ def _private_cache(_session_cache, tmp_path_factory, monkeypatch):
 def _private_templates(tmp_path_factory, monkeypatch):
     """The user's 문서마당 (templates) folder is a temporary one, never ``~/.opendocs-hwp``."""
     monkeypatch.setenv("OPENDOCS_HWP_TEMPLATES", str(tmp_path_factory.mktemp("templates")))
-
-
-@pytest.fixture(autouse=True)
-def _old_memo_layout(monkeypatch):
-    """The HWP 5.0 writer refuses new memos (한글 rejected the guessed layout); the tests that look at memos in HWP
-    files need them as older versions wrote them, so the guessed layout is switched on, except in the refusal tests."""
-    monkeypatch.setattr("opendocs_hwp.app.memo.WRITE_HWP5", True)

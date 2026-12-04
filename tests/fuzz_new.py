@@ -43,7 +43,7 @@ def op_new_memo(c: Client, rng: random.Random) -> bool:
     off = pick_offset(rng, p)
     cs = 0
     b = c.tmp()
-    date = rng.choice(["", "2026-12-03", "2026-12-03 14:05", "2026-01-31 00:00:59"])
+    date = rng.choice(["", "2026-12-03 00:00", "2026-12-03 14:05", "2026-01-31 00:00:59"])
     begin = {"tmp": b, "cs": cs, "kind": "fieldBegin", "fieldType": "MEMO", "name": "",
              "author": rng.choice(["", "홍길동", "a b", "x" * 64]), "date": date,
              "lists": [{"tmp": c.tmp(), "vAlign": "TOP",
@@ -64,7 +64,7 @@ def op_edit_memo(c: Client, rng: random.Random) -> bool:
     if what == "author":
         m["author"] = rng.choice(["김철수", "", "q"])
     elif what == "date":
-        m["date"] = rng.choice(["", "2027-02-03 10:11", "2026-12-03"])
+        m["date"] = rng.choice(["", "2027-02-03 10:11", "2026-12-03 00:00"])
     else:
         lst = m["lists"][0]["paragraphs"]
         k = rng.randrange(len(lst))
