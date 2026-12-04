@@ -344,8 +344,9 @@ class HwpxAdapter:
                 for it in holder.findall(HH + "tabItem"):
                     tabs.append({"pos": _int(it.get("pos")) // div, "type": it.get("type", "LEFT"),
                                  "leader": it.get("leader", "NONE")})
-            for it in tp.findall(HH + "tabItem"):  # bare items (no switch) hold doubled values like the default branch
-                tabs.append({"pos": _int(it.get("pos")) // (1 if it.get("unit") == "HWPUNIT" else 2),
+            # [관찰: 15차 뷰어] a bare tabItem (no switch) is read by 한글 as HWPUNIT; only the default branch is doubled
+            for it in tp.findall(HH + "tabItem"):
+                tabs.append({"pos": _int(it.get("pos")),
                              "type": it.get("type", "LEFT"), "leader": it.get("leader", "NONE")})
             tid = _int(tp.get("id"))
             found[tid] = {"id": tid, "autoLeft": tp.get("autoTabLeft") == "1", "autoRight": tp.get("autoTabRight") == "1",

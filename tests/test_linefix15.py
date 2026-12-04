@@ -102,3 +102,17 @@ def test_non_latin_break_meaning():
     assert not any(_bit7(hwp2))
     assert {p["breakNonLatin"] for p in load(hwp2).export()["paraShapes"]} == {"BREAK_WORD"}
     assert 'breakNonLatinWord="BREAK_WORD"' in zipfile.ZipFile(io.BytesIO(convert(hwp2))).read("Contents/header.xml").decode()
+
+
+def test_bare_tab_item_is_hwpunit():
+    """[관찰: 15차 뷰어] a tabItem outside an hp:switch is read by 한글 as HWPUNIT (10500 = 3.7 cm); HWP stores twice that."""
+    doc = HwpxDocument()
+    tab = doc.header.add_tab_pr(TabPr())
+    doc.add_paragraph("가")
+    hwpx = _patch_header(doc.to_bytes(), lambda s: re.sub(
+        r'(<hh:tabPr id="%d"[^>]*?)/>' % tab, lambda m: m.group(1) + '><hh:tabItem pos="10500" type="RIGHT" leader="NONE"/></hh:tabPr>', s, count=1))
+    hwp = hwpx_to_hwp(hwpx)
+    stops = [struct.unpack_from("<iBB", d, 8)[0] for d in _docinfo(hwp, R.TAG_TAB_DEF) if struct.unpack_from("<i", d, 4)[0] == 1]
+    assert stops == [21000]
+    assert any(t["pos"] == 10500 for d in load(hwpx).export()["tabDefs"] for t in d["tabs"])
+    assert any(t["pos"] == 10500 for d in load(hwp).export()["tabDefs"] for t in d["tabs"])

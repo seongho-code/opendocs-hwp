@@ -403,7 +403,8 @@ class DocInfoWriter:
                 stops += [(it, 1) for it in default.findall(HH + "tabItem")]
             elif case is not None:
                 stops += [(it, 2) for it in case.findall(HH + "tabItem")]
-        stops += [(it, 2 if it.get("unit") == "HWPUNIT" else 1) for it in tp.findall(HH + "tabItem")]
+        # [관찰: 15차 뷰어] a bare tabItem holds HWPUNIT (not doubled); the binary position is twice that
+        stops += [(it, 2) for it in tp.findall(HH + "tabItem")]
         seen, unique = set(), []
         for it, factor in stops:
             key = (_int(it.get("pos")) * factor, it.get("type"))
