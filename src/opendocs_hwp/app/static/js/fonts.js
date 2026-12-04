@@ -41,12 +41,16 @@ const ALIASES = {
 // Substitutes for fonts that are rarely installed (HY, 휴먼, 한양, 양재, 문체부 ...): the first pattern that matches
 // the face name gives the family list to try after the face itself and the CSS weight that makes the substitute look
 // about as heavy as the original. [추정] The weights are chosen by eye against the preview pictures 한글 stores:
-// the HY 견고딕/헤드라인/그래픽 and 양재 display fonts are drawn very heavy, 중고딕/휴먼고딕 medium.
+// the HY 견고딕/헤드라인/그래픽 and 양재 display fonts are drawn very heavy, 한양중고딕 medium. HY중고딕/휴먼고딕 regular and
+// 굴림/돋움 light: in 44 public forms compared with their preview pictures, medium HY중고딕 left about 30% more ink than 한글
+// and regular 굴림체 about 45% more (맑은 고딕 forms: 0-20%); regular / light bring them to about 20-25%.
 // The weight is used only when the face itself is not installed (an installed font is drawn as it is).
 const SANS_HEAVY = ['Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'NanumBarunGothic', 'Malgun Gothic'];
 const PROFILES = [
   [/견고딕|헤드라인|그래픽|gothic-?extra|headline|graphic|튼튼|블럭|블록|제목\s*돋|제목돋/i, { names: SANS_HEAVY, weight: 800, sans: true }],
-  [/중고딕|휴먼\s*(고딕|굵은)|gothic-?medium|human-?gothic|양재|한양.*고딕|문체부.*(돋|고딕)/i, { names: SANS_HEAVY, weight: 500, sans: true }],
+  [/^HY\s*중고딕|gothic-?medium|휴먼\s*고딕|human-?gothic/i, { names: SANS_HEAVY, weight: 400, sans: true }],
+  [/중고딕|휴먼\s*굵은|양재|한양.*고딕|문체부.*(돋|고딕)/i, { names: SANS_HEAVY, weight: 500, sans: true }],
+  [/^(굴림|돋움)체?$|^(gulim|dotum)(che)?$/i, { names: SANS_HEAVY, weight: 300, sans: true }],
   [/견명조|gyeonmyeong|제목\s*바탕|제목바탕/i, { names: ['Nanum Myeongjo', 'NanumMyeongjo', 'AppleMyungjo', 'Noto Serif KR'], weight: 700 }],
   [/휴먼\s*(명조|옛체|엽서)|신명조|한양.*명조|sinmyeong|myeongjo|문체부.*(바탕|궁체)/i, { names: ['AppleMyungjo', 'Nanum Myeongjo', 'NanumMyeongjo', 'Noto Serif KR'], weight: null }],
   [/맑은\s*고딕|malgun/i, { names: ['Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'NanumBarunGothic'], weight: null, sans: true }],
