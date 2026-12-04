@@ -97,6 +97,7 @@ from . import formats as FM
 from . import merge as MG
 from . import officeio as OFFICE
 from . import styleio as SIO
+from . import track as TRK
 from . import templates as TPL
 from .common import EditError, check_structure
 from .hwp5_model import Hwp5Adapter
@@ -140,6 +141,8 @@ class OpenDocument:
         self.digest: str | None = None  # fingerprint of the model last exported (what the editor holds)
         self.restore_failures = 0  # refused saves whose rollback could not give the editor its keys back
         self.compare: dict | None = None  # a 문서 비교 result: the formatting changes and the summary (see Session.compare)
+        #: the HWP 5.0 file came with 한글's change-tracking bit (its change records are 한글's): they are kept when saved as .hwp
+        self.hancom_track = adapter.format == "hwp" and bool(adapter.file.header.flags & R.FLAG_TRACK_CHANGES)
         self.privacy = privacy_state(adapter)  # 개인 정보 보안 문서 flag (HWP 5.0 header bit 13) and the %cpr fields: shown, see privacy.py
 
     def rebaseline(self) -> dict:
@@ -254,6 +257,8 @@ class Session:
         self.docs: dict[str, OpenDocument] = {}
         self._lock = threading.Lock()
         self._counter = 0
+        #: tests of the HWP 5.0 change records only: write tracked changes into an .hwp as they are (see _hwp_track_choice)
+        self.keep_hwp_track = False
         self.prefs = dict(DEFAULT_PREFS)  # 환경 설정 the server must know (the browser keeps the rest); never stored in a document
 
     def _add(self, adapter, path: Path | None, name: str, save_format: str, base: bytes | None = None) -> OpenDocument:
@@ -542,7 +547,7 @@ class Session:
             return doc.info() | {"model": doc.rebaseline()}
 
     def save(self, doc: OpenDocument, model: dict, path: str | None, *, version: dict | None = None,
-             privacy: bool | None = None) -> dict:
+             privacy: bool | None = None, track_changes: str | None = None) -> dict:
         """Save the document. ``version`` = {"author", "desc"}: also keep this state as a new version of the document
         history (history.py); ``privacy``: write (True) or clear (False) the 개인 정보 보안 문서 bit of an HWP 5.0 file,
         None keeps what the document has."""
@@ -566,6 +571,7 @@ class Session:
             want_private = (doc.privacy["flag"] if privacy is None else privacy) and save_format == "hwp"
             if version is not None and doc.distribution is not None:
                 raise ApiError("배포용 문서에는 이력을 저장할 수 없습니다.")
+            model = self._hwp_track_choice(doc, model, save_format, track_changes, target)
             doc.adapter.created = {}
             if doc.stale:  # a big document's new baseline is read in the background after a save: finish it first
                 doc.rebaseline()
@@ -621,6 +627,35 @@ class Session:
             self._remember(target)
             return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {}) | (
                 {"history": [v.json() for v in H.list_versions(container(doc.adapter))]} if version is not None else {})
+
+    def _hwp_track_choice(self, doc: OpenDocument, model: dict, save_format: str, choice: str | None,
+                          target: Path | None = None) -> dict:
+        """Tracked changes made here cannot be saved as HWP 5.0 (the file header bit that 한글 needs makes the Hancom
+        viewer refuse the file [관찰]): the request must say whether the final text ("final") or the original text
+        ("original") is saved, else 400. A file whose change records came from 한글 (header bit set) keeps them, and so
+        does a save over the HWP 5.0 file the document came from when every marker is already in it (an edit elsewhere,
+        or none): only markers made in this session, or a copy to a new file or format, ask."""
+        if choice is not None and choice not in TRK.CHOICES:
+            raise ApiError("trackChanges must be 'final' or 'original'")
+        if save_format != "hwp" or self.keep_hwp_track:
+            return model
+        try:
+            if not TRK.has_changes(model):
+                return model
+            in_place = doc.adapter.format == "hwp" and doc.path is not None and target is not None and target.resolve() == doc.path
+            if in_place and not TRK.has_new_changes(model):
+                return model
+        except (TypeError, KeyError, AttributeError):
+            return model  # a damaged model: the adapter refuses it with its own message
+        if doc.hancom_track:
+            return model
+        if choice is None:
+            raise ApiError("변경 내용 기록이 있는 문서는 HWP 5.0 파일로 저장할 수 없습니다. 최종본(모든 변경 내용 적용)이나 "
+                           "원본(모든 변경 내용 취소) 중 어느 쪽을 저장할지 정해 주세요. [track-changes-choice]")
+        try:
+            return TRK.resolve_all(model, choice)
+        except (TypeError, KeyError, AttributeError):
+            return model
 
     @staticmethod
     def _private_flag(doc: OpenDocument, on: bool) -> None:
@@ -1014,8 +1049,11 @@ class Session:
         if not isinstance(author, str):
             raise ApiError("bad author")
         path = body.get("path")
+        choice = body.get("trackChanges")
+        if choice is not None and not isinstance(choice, str):
+            raise ApiError("trackChanges must be 'final' or 'original'")
         return self.save(doc, model, path if isinstance(path, str) and path else None,
-                         version={"author": author.strip() or "사용자", "desc": desc.strip()})
+                         version={"author": author.strip() or "사용자", "desc": desc.strip()}, track_changes=choice)
 
     def history_edit(self, doc: OpenDocument, remove: int | None) -> dict:
         """Delete version ``remove``, or (None) all of them. The open adapter, the bytes the editor can fall back to and the
@@ -1494,7 +1532,11 @@ class Handler(BaseHTTPRequestHandler):
                 privacy = body.get("privacy")
                 if privacy is not None and not isinstance(privacy, bool):
                     raise ApiError("privacy must be true or false")
-                self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy))
+                choice = body.get("trackChanges")
+                if choice is not None and not isinstance(choice, str):
+                    raise ApiError("trackChanges must be 'final' or 'original'")
+                self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy,
+                                        track_changes=choice))
             elif method == "POST" and rest == ["check"]:
                 model = self._body().get("model")
                 if not isinstance(model, dict):

@@ -33,6 +33,7 @@ from test_editor_tables import open_doc, save
 @pytest.fixture()
 def server():
     srv = EditorServer(0)
+    srv.session.keep_hwp_track = True  # these tests look at the HWP 5.0 change records; the policy has its own tests below
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()

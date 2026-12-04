@@ -2533,3 +2533,38 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
 - 나머지 종류(`LONG_DASH`, `CIRCLE`, `DOUBLE_SLIM`, ...)의 짝은 뷰어 결과로 확인하는 중입니다 [추정: 위치 그대로].
 
 **시험**: `tests/test_linefix15.py`(HWPX → HWP → HWPX에서 DASH/DOT의 HWP 숫자와 이름, 줄 나눔 비트 7, 새 문서 기본값), `test_editor_format2_e2e.py::test_line_break_modes`(편집기 조판이 `BREAK_WORD` = 어절, `KEEP_WORD` = 글자).
+
+## 개체·필드·변경 추적·스타일 바로잡기 (15차, objfix)
+
+태그: [스펙] 공개 스펙, [관찰] 한글 뷰어에서 본 것, [추정] 짐작.
+
+### 쌓은 막대 차트의 겹침
+- [관찰] 묶은 막대로 만든 차트를 편집기에서 "쌓기"로 바꾸면 `c:grouping`만 `stacked`가 되고 `<c:overlap val="0"/>`이 남아, 한글이 계열마다 옆으로 밀어 계단처럼 그렸습니다.
+  새로 만든 쌓은 차트(`chart_build.py`)는 처음부터 100을 썼습니다.
+- 고침: 모델의 `overlap`은 서버 `app/ole.py` `check_chart`가 정합니다. 묶음 방식이 묶은 막대→쌓기/백분율로 바뀌고 사용자가 겹침 값을 따로 건드리지 않았으면 100을 쓰고,
+  쌓기→묶은 막대로 돌아갈 때 값이 100이었으면 기본값(요소 없음)으로 되돌립니다. 같이 보낸 겹침 값이 있으면 그 값이 이깁니다. (JS의 차트 창은 이미 같은 일을 합니다.)
+- 편집기 그림(`chartsvg.js`)도 한글처럼 쌓은 막대에 겹침을 적용합니다(전에는 쌓기면 겹침을 무시하고 항상 겹쳐 그렸음). 겹침이 없는 쌓은 차트는 100으로 그립니다([스펙: OOXML 기본] 쌓기는 100).
+- 시험: `tests/test_editor_chart2.py`(묶음 방식 바꿈이 겹침을 쓰고 되돌림, 같이 보낸 값 우선), `tests/test_editor_chart2_draw.py`(겹침 0과 100이 다른 모양).
+
+### 크기를 바꾼 한글 차트 (HWP 5.0 옛 차트)
+- [관찰] `basic_차트.hwp`의 차트를 70 %로 줄여 저장하면 뷰어에서 범례만 크게 남고 그림 영역이 사라집니다(HWPX 변환도 같음). 원본 레코드: CTRL_HEADER 크기 27750×20250,
+  SHAPE_COMPONENT 처음·현재 크기 7200×7200, 확대 행렬 1.0, OLE 레코드 범위 7200×7200. 옛 차트 `Contents` 스트림 머리에 16616×12118(비율이 개체와 같음)이 있습니다 [관찰].
+- 원인은 아직 확정하지 못했습니다. `out/bisect/b1..b7`로 어느 값을 같이 바꿔야 하는지 가립니다(뷰어 결과가 오면 이 칸과 `hwp5_model.py`/`to_hwpx*.py`를 고침).
+
+### 날짜 필드(DATE)가 한글에서 비어 보임
+- [관찰] `DOC_DATE`(`created:yyyy-MM-dd`)는 저장한 글이 보이고, `DATE`(`yyyy-MM-dd`)는 두 형식 모두 아무것도 보이지 않습니다. [추정] 한글이 DATE를 열 때 명령으로 다시 계산하는데 이 날짜 모양을 몰라 빈 글이 됩니다.
+- 공개 자료(스펙의 `FIELD_DATE` `%dte`, `FIELD_DOCDATE` `%ddt` 이름, hwplib/hwpxlib 샘플)에는 날짜 필드 명령 문법이 없습니다. 날짜 모양을 22가지로 바꿔 쓴 시험 파일을 만들었습니다(`out/bisect/date_formats.hwp(x)`).
+
+### 변경 추적 문서를 HWP 5.0으로 저장
+- [관찰] 변경 추적 비트(파일 머리 비트 14)를 세우면 한글 뷰어가 파일을 거부하고, 비트 없이 쓴 변경 기록은 뷰어가 쓰지 않아 지운 글과 넣은 글이 모두 보입니다(`r12_compare_report_new.hwp`).
+- 규칙: `POST .../save`(와 `history/save`)에 `trackChanges: "final"|"original"`이 없으면, HWP 5.0으로 저장하는 문서에 변경 표시(`insertBegin`...`deleteEnd`)가 있을 때
+  400 `변경 내용 기록이 있는 문서는 HWP 5.0 파일로 저장할 수 없습니다. ... [track-changes-choice]`을 돌려줍니다(어댑터는 건드리지 않음). `final`은 모든 변경을 적용(지운 글·개체 삭제),
+  `original`은 모두 취소(넣은 글·개체 삭제)한 모델을 저장합니다(`app/track.py` `resolve_all`, `trackmodel.js` `resolve`의 파이썬 쪽 쌍둥이: 표 칸·글상자 안, 문단 표시까지 처리).
+  HWPX로 저장하면 그대로 남습니다. 묻는 경우는 이번 작업에서 새로 만든 변경 표시(`c` 없는 마커)가 있을 때, 또는 HWPX 문서·다른 파일로 복사·새 파일로 저장할 때뿐입니다. 열었던 그 .hwp에 덮어쓰며 마커가 모두 파일에 이미 있으면(안 고쳤거나 다른 문단만 고침) 묻지 않고 예전처럼 저장합니다(안 고친 저장은 바이트 동일). 열 때 파일 머리에 비트 14가 서 있던 HWP(한글이 쓴 변경 기록)는 묻지 않고 그대로 저장합니다(`OpenDocument.hancom_track`; 변경한 파일은 지금까지처럼 비트 없이 저장).
+- 편집기(`app.js` `save`): 400의 `[track-changes-choice]`를 받으면 "최종본 저장 / 원본 저장 / 취소" 창을 띄우고, 고르면 화면의 문서도 모두 적용(또는 취소)한 뒤(되돌리기 한 단계) 같은 요청에 `trackChanges`를 붙여 다시 저장합니다.
+- 시험 전용 스위치 `Session.keep_hwp_track`(기본 False)은 HWP 5.0 변경 기록 레코드 자체를 보는 옛 시험(`test_editor_track.py`, `test_editor_compare.py`)에서만 켭니다.
+- 시험: `tests/test_editor_track_hwp.py`(거부와 어댑터 유지, 두 선택, 잘못된 값, 변경 없는 문서, HWPX 저장·HWPX→.hwp, 한글 기록 유지, 변환 함수).
+
+### 스타일 가져오기 뒤 "가." (바로잡을 것 없음)
+- [관찰] `r12_styles_import_new.hwpx`의 본문2 줄 앞에 "가."가 보였습니다. 원인은 시험 파일의 원본 문서: 본문2의 문단 모양을 개요 2의 모양(`paraShapes[3]`, 개요 수준 1)에서 복사해 개요 번호가 따라왔습니다.
+  한글이 맞게 그렸고 가져오기도 원본 그대로 옮긴 것입니다. `tests/test_editor_styleio.py`의 `source_doc`가 본문2의 번호 모양을 없음으로 두도록 고쳤습니다(파일 `out/r12_styles_import_new.hwp(x)` 다시 만듦).

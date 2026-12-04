@@ -223,6 +223,8 @@ def test_each_setting_is_patched_in_place_and_keeps_unknown_elements(name):
     out, old, new = edit(HANCOM, SETTINGS[name])
     assert out != HANCOM
     back = CH.parse_chart(out)
+    if name in ("stacked", "percent"):  # stacking without an overlap of its own writes 100 (bars sit on top of each other)
+        assert back["overlap"] == 100
     assert back == new, [k for k in new if new[k] != back[k]]
     for piece in UNKNOWN:
         assert piece in out, piece
@@ -513,3 +515,14 @@ def test_3d_chart_in_a_file_is_shown_flat_and_formatting_is_patched(server, tmp_
     model = copy.deepcopy(open_doc(server, path)["model"])
     oles_of(model)[0]["chart"]["type"] = "line"
     save(server, open_doc(server, path), model, expect=400)
+
+
+def test_stacking_a_clustered_chart_sets_overlap_100_and_going_back_clears_it():
+    out, old, new = edit(HANCOM, lambda c: c.update(grouping="stacked"))
+    assert b'<c:overlap val="100"/>' in out
+    back = CH.parse_chart(out)
+    out2 = CH.apply_chart(out, back, OLEA.check_chart(dict(back, grouping="clustered"), back))
+    assert b'<c:overlap val="100"/>' not in out2
+    # an overlap the user set at the same time wins
+    out3, _, _ = edit(HANCOM, lambda c: c.update(grouping="stacked", overlap=30))
+    assert b'<c:overlap val="30"/>' in out3

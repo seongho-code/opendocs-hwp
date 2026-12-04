@@ -28,6 +28,7 @@ from test_editor_server import request
 @pytest.fixture()
 def server():
     srv = EditorServer(0)
+    srv.session.keep_hwp_track = True  # (policy for tracked changes in .hwp: tests/test_editor_track_hwp.py)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()

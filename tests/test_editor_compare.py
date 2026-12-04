@@ -454,6 +454,10 @@ def test_saving_the_result_writes_a_valid_file_with_the_changes(server, tmp_path
     status, res, _ = request(server, "POST", f"/api/doc/{doc['id']}/compare", {"model": doc["model"], "path": str(b), "author": "저장", "newer": "other"})
     assert status == 200
     target = tmp_path / ("결과" + a.suffix)
+    if hwp:  # an HWP 5.0 file cannot carry the changes (see test_editor_track_hwp.py): the records are written for this check only
+        status, saved, _ = request(server, "POST", f"/api/doc/{res['id']}/save", {"model": res["model"], "path": str(target)})
+        assert status == 400 and "track-changes-choice" in saved["error"]
+        server.session.keep_hwp_track = True
     status, saved, _ = request(server, "POST", f"/api/doc/{res['id']}/save", {"model": res["model"], "path": str(target)})
     assert status == 200, saved
     got = valid(target.read_bytes())

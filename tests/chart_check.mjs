@@ -15,6 +15,7 @@ for (const [name, chart] of specs.charts) {
     texts: [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map(m => m[1]),
     fills: [...new Set([...svg.matchAll(/fill="(#[0-9a-f]{6})"/g)].map(m => m[1]))],
     len: svg.length,
+    rectX: [...new Set([...svg.matchAll(/<rect [^>]*?x="(-?[\d.]+)"/g)].map(m => m[1]))],
   };
 }
 const nf = {};
