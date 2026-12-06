@@ -107,7 +107,7 @@ def caret_at(chrome, para: int, off: int, list_id: str = "s0") -> None:
 def end_of(chrome, para: int, list_id: str = "s0") -> None:
     chrome.js(f"""(async () => {{ const M = await import('/js/model.js');
       const p = M.paragraphsOf(editor.doc, {json.dumps(list_id)})[{para}];
-      editor.setSel({{list: {json.dumps(list_id)}, para: {para}, off: M.paraLen(p)}}); }})(); 1""")
+      editor.setSel({{list: {json.dumps(list_id)}, para: {para}, off: M.paraLen(p)}}); }})()""")
 
 
 def computed(chrome, fieldType: str | None = None) -> list[dict]:
@@ -142,7 +142,8 @@ def pick(chrome, list_id: str, i: int) -> None:
 
 
 def set_field_text(chrome, which: int, text: str) -> None:
-    """Replace the shown text of the ``which``-th computed field (as a typed edit would)."""
+    """Replace the shown text of the ``which``-th computed field (as a typed edit would). The edit is awaited: a key
+    pressed right after must not overtake it."""
     chrome.js(f"""(async () => {{
       const M = await import('/js/model.js'); const D = await import('/js/docfields.js');
       let n = 0;
@@ -153,7 +154,7 @@ def set_field_text(chrome, which: int, text: str) -> None:
             if (n++ !== {which}) continue;
             const cs = p.items.find(i => 't' in i && i.cs !== undefined)?.cs ?? 0;
             editor.commit(M.withPara(editor.doc, list, pi, M.replaceInPara(p, s.from, s.to, [{{t: {json.dumps(text)}, cs}}])), editor.sel);
-            return; }} }} }} }})(); 1""")
+            return; }} }} }} }})()""")
 
 
 def insert_field(chrome, tab: int, list_id: str, i: int, para: int = 1) -> None:
@@ -316,7 +317,7 @@ def set_cell(chrome, row: int, col: int, text: str) -> None:
     chrome.js(f"""(async () => {{ const M = await import('/js/model.js');
       const p = M.paragraphsOf(editor.doc, {json.dumps(lst)})[0];
       editor.setSel({{list: {json.dumps(lst)}, para: 0, off: 0}}, {{list: {json.dumps(lst)}, para: 0, off: M.paraLen(p)}});
-      editor.insertText({json.dumps(text)}); }})(); 1""")
+      editor.insertText({json.dumps(text)}); }})()""")
 
 
 def caret_in_cell(chrome, row: int, col: int) -> None:

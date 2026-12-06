@@ -9,6 +9,9 @@ API (JSON):
     POST /api/open        {"path"}                    → document
     POST /api/new         {"face"?, "size"?}          → document (face/size: the default font of the new document, pt)
     GET  /api/prefs                                   → {"backup", "recent"} (settings the server must know; never in documents)
+    GET  /api/localfonts                              → {"fonts": [{"id", "family", "names", "weight", "style", "size"}]}: Hancom's
+                                                        fonts found on this computer but not installed (app/localfonts.py)
+    GET  /api/localfonts/<id>                         → the font file (font/ttf), cached by the browser for a day
     POST /api/prefs       {"backup"?, "recent"?}      → the settings after the change (400 for a bad value)
     GET  /api/doc/<id>                                → document
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
@@ -93,6 +96,7 @@ from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
 from . import labels as LB
+from .localfonts import LocalFonts
 from . import formats as FM
 from . import merge as MG
 from . import officeio as OFFICE
@@ -1309,10 +1313,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        extra = dict(extra or {})
+        self.send_header("Cache-Control", extra.pop("Cache-Control", "no-store"))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        for k, v in (extra or {}).items():
+        for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -1484,6 +1489,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"deleted": TPL.user_delete(self._body().get("user"))})
             except EditError as exc:
                 raise ApiError(str(exc)) from None
+        elif method == "GET" and parts == ["localfonts"]:
+            self._json({"fonts": self.server.local_fonts.listing()})
+        elif method == "GET" and len(parts) == 2 and parts[0] == "localfonts":
+            font = self.server.local_fonts.get(parts[1])
+            if font is None:
+                raise ApiError("not found", HTTPStatus.NOT_FOUND)
+            kind = "font/otf" if font.path.suffix.lower() == ".otf" else "font/ttf"
+            self._send(HTTPStatus.OK, font.path.read_bytes(), kind, {"Cache-Control": "private, max-age=86400"})
         elif method == "GET" and parts == ["prefs"]:
             self._json(session.prefs)
         elif method == "POST" and parts == ["prefs"]:
@@ -1663,6 +1676,7 @@ class EditorServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.session = Session()
         self.verbose = verbose
+        self.local_fonts = LocalFonts()
 
     @property
     def url(self) -> str:

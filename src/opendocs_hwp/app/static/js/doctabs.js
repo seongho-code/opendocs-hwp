@@ -185,6 +185,7 @@ export function setupTabsUi({ editor, host, $, token }) {
     if (!payload && !tab.snap) payload = await host.call('GET', `/api/doc/${tab.id}`); // restored after a reload: only its name is known
     if (payload) {
       tab.snap = null;
+      await host.loadFonts?.(payload.model);
       pending = host.apply(payload, tab);
     } else {
       const snap = tab.snap;
@@ -235,6 +236,7 @@ export function setupTabsUi({ editor, host, $, token }) {
     let tab = byId(payload.id);
     if (tab && tab === active) { // the same document again (e.g. the styles of a saved file changed): in place
       Object.assign(tab.info, info);
+      await host.loadFonts?.(payload.model);
       await host.apply(payload, tab);
       render();
       return tab;

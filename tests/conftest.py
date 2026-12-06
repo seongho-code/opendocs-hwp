@@ -15,6 +15,9 @@ def _session_cache(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("OPENDOCS_HWP_CACHE", str(tmp_path_factory.mktemp("cache-session")))
         mp.setenv("OPENDOCS_HWP_TEMPLATES", str(tmp_path_factory.mktemp("templates-session")))
+        # Hancom's fonts found on the computer (app/localfonts.py) would change the widths from machine to machine:
+        # off for the whole run; test_editor_localfonts*.py turn them on for their own servers
+        mp.setenv("OPENDOCS_HWP_LOCAL_FONTS", "0")
         yield
 
 

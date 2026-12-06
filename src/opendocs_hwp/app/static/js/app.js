@@ -28,6 +28,7 @@ import { buildRibbon } from './ribbon.js';
 import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
 import { installTabs, setupTabsUi, registerTabHook } from './doctabs.js';
+import { registerLocalFonts, loadLocalFaces, onLocalFontsLoaded } from './fonts.js';
 import { installSplit, setupSplit } from './split.js';
 import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
 import { setupOutlineUi, gotoPageIndex } from './outline.js';
@@ -955,6 +956,8 @@ const tabsUi = setupTabsUi({
   host: {
     state, call, toast: (m, k) => toast(m, k),
     apply: (payload, tab) => applyPayload(payload, tab),
+    // Hancom's fonts on this computer that the document names, before its first layout (js/fonts.js loadLocalFaces)
+    loadFonts: model => loadLocalFaces(new Set((model?.charShapes || []).flatMap(cs => cs.faces || []))).catch(() => false),
     afterRestore: () => afterRestore(),
     getBanner: () => (document.getElementById('doc-banner').hidden ? '' : document.getElementById('doc-banner').textContent),
     setBanner: text => showBanner(text),
@@ -988,6 +991,15 @@ async function start() {
     return;
   }
   await document.fonts?.ready;
+  // Hancom's fonts the server found on this computer (app/localfonts.py): registered here, loaded per document
+  try {
+    const { fonts } = await call('GET', '/api/localfonts');
+    registerLocalFonts(fonts, id => `/api/localfonts/${id}?t=${encodeURIComponent(token)}`);
+  } catch (err) { /* none: the look-alikes draw those faces */ }
+  onLocalFontsLoaded(() => { // a face the document took up later (a font chosen while editing)
+    editor.layout = null;
+    editor.update({ scroll: false });
+  });
   const m = /doc=([\w-]+)/.exec(location.hash);
   try {
     // the tabs of this window come back from the server's session (GET /api/docs); the one in the address is shown

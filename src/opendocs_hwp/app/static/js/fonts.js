@@ -70,7 +70,61 @@ function profileOf(face) {
 
 // Whether a family is installed: a text drawn with it differs from the generic family it would fall back to.
 const installedCache = new Map();
+// Hancom's fonts the server found on this computer (app/localfonts.py, GET /api/localfonts): 함초롬바탕/함초롬돋움 and
+// 한컴돋움, which the Mac 한글 viewer and Hancom Office keep inside the application where the browser cannot see them.
+// Each file becomes a web font of a family of its own ('odh-local-…'), loaded when a document names the face
+// (`loadLocalFaces`, or on the first drawing that asks for it); once loaded, the face counts as installed and is drawn
+// and measured with its own glyphs (`isInstalled`, `fontStack`) instead of a look-alike and a width table.
+const localFonts = new Map(); // a face name documents use -> {family, faces: [FontFace], loaded, loading}
+let onLocalLoaded = null;
+export function registerLocalFonts(list, urlOf) {
+  if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return;
+  for (const f of list || []) {
+    let entry = f.names.map(n => localFonts.get(n)).find(Boolean);
+    if (!entry) entry = { family: `odh-local-${f.family}`, faces: [], loaded: false, loading: null };
+    const face = new FontFace(entry.family, `url("${urlOf(f.id)}")`, { weight: String(f.weight), style: f.style || 'normal' });
+    document.fonts.add(face);
+    entry.faces.push(face);
+    for (const n of f.names) localFonts.set(n, entry);
+  }
+}
+// Called after a local font arrived that a drawing asked for: the widths change, the pages are laid out again.
+export function onLocalFontsLoaded(fn) {
+  onLocalLoaded = fn;
+}
+function loadEntry(entry) {
+  if (!entry.loading) {
+    entry.loading = Promise.all(entry.faces.map(f => f.load().then(() => true, () => false))).then(ok => {
+      entry.loaded = ok.some(Boolean);
+      stackCache.clear();
+      boldCache.clear();
+      clearFontCache();
+      return entry.loaded;
+    });
+  }
+  return entry.loading;
+}
+// Loads the local fonts of `faces` (names a document uses); resolves to true when one was newly loaded.
+export async function loadLocalFaces(faces) {
+  const todo = new Set();
+  for (const n of faces) {
+    const e = localFonts.get(n);
+    if (e && !e.loaded) todo.add(e);
+  }
+  if (!todo.size) return false;
+  const done = await Promise.all([...todo].map(loadEntry));
+  return done.some(Boolean);
+}
+function localFamily(face) {
+  const e = face && localFonts.get(face);
+  if (!e) return null;
+  if (e.loaded) return e.family;
+  if (!e.loading) loadEntry(e).then(ok => ok && onLocalLoaded?.());
+  return null;
+}
+
 export function isInstalled(name) {
+  if (localFonts.size && localFamily(name)) return true;
   let r = installedCache.get(name);
   if (r !== undefined) return r;
   r = false;
@@ -210,6 +264,8 @@ export function fontStack(face) {
   let s = stackCache.get(face);
   if (s) return s;
   const names = [];
+  const local = localFonts.size ? localFamily(face) : null;
+  if (local) names.push(local);
   if (face) names.push(...[face, ...(ALIASES[face] || [])].filter(n => !drawsBoxes(n)));
   const sub = face && substitutions[face];
   if (sub && ![face, ...(ALIASES[face] || [])].some(n => isInstalled(n))) names.push(...[sub, ...(ALIASES[sub] || [])].filter(n => isInstalled(n) && !drawsBoxes(n)));
