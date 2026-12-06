@@ -356,7 +356,73 @@ def test_substituted_ks_fonts_have_an_em_wide_dot_and_a_half_em_space(server, ch
     })()""")
     if got is None:
         pytest.skip("HY견고딕 is installed: its own widths are used")
-    assert got == [1, 0.5, None, None, 1000, 500]
+    assert got == [1, 0.5, None, 1, 1000, 500]  # a syllable fills its em cell too
+
+
+def test_substituted_fixed_pitch_ks_faces_have_half_em_ascii_and_em_wide_quotes(server, chrome, tmp_path):
+    """[관찰] 굴림체 lays out ASCII in half-em cells and ‘ ’ in full cells (the quote against the word); 굴림 keeps
+    proportional Latin but em-wide KS symbols."""
+    path = tmp_path / "plain.hwpx"
+    path.write_bytes(HwpxDocument().to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      const L = await import('/js/layout.js');
+      if (F.isInstalled('굴림체') || F.isInstalled('GulimChe') || F.isInstalled('굴림') || F.isInstalled('Gulim')) return null;
+      const shape = {...editor.doc.charShapes[0], size: 1000, faces: Array(7).fill('굴림체'), spacing: Array(7).fill(0),
+                     ratio: Array(7).fill(100), relSize: Array(7).fill(100)};
+      return [F.ksWidth('굴림체', '2'), F.ksWidth('굴림체', 'W'), F.ksWidth('굴림', '2'), F.ksWidth('굴림', '‘'),
+              F.ksWidth('굴림체', '※'), F.ksWidth('맑은 고딕', '‘'), F.ksAlign('‘'), F.ksAlign('’'), F.ksAlign('※'),
+              L.textWidth('1234.5.6', shape), L.textWidth('‘가’', shape)];
+    })()""")
+    if got is None:
+        pytest.skip("굴림 is installed: its own widths are used")
+    assert got == [0.5, 0.5, None, 1, 1, None, 1, -1, 0, 4000, 3000]
+
+
+def test_missing_malgun_gothic_lays_hangul_in_em_cells_and_serif_faces_take_narrow_punctuation(server, chrome, tmp_path):
+    """[관찰] 한글's previews: 맑은 고딕 syllables are a full em (the stretched look-alike reached 0.969), and the
+    punctuation of a proportional serif face such as 함초롬바탕 is narrow where AppleMyungjo draws it a full em."""
+    path = tmp_path / "plain.hwpx"
+    path.write_bytes(HwpxDocument().to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      const L = await import('/js/layout.js');
+      if (['맑은 고딕', 'Malgun Gothic', '함초롬바탕', 'HCR Batang'].some(n => F.isInstalled(n))) return null;
+      await document.fonts.ready;
+      const shape = face => ({...editor.doc.charShapes[0], size: 1000, faces: Array(7).fill(face), spacing: Array(7).fill(0),
+                              ratio: Array(7).fill(100), relSize: Array(7).fill(100), bold: false, italic: false});
+      const order = face => { const s = F.fontStack(face); const p = s.indexOf('odh-punct-serif'); return p < 0 ? 0 : p < s.indexOf('AppleMyungjo') ? 1 : -1; };
+      return [F.ksWidth('맑은 고딕', '가'), F.ksWidth('맑은 고딕', '漢'), F.ksWidth('맑은 고딕', 'a'), F.ksWidth('맑은 고딕', ' '),
+              L.textWidth('가나다', shape('맑은 고딕')), order('함초롬바탕'), order('휴먼명조'), order('맑은 고딕'),
+              L.textWidth('(•).', shape('함초롬바탕')) < 1500];
+    })()""")
+    if got is None:
+        pytest.skip("맑은 고딕 or 함초롬바탕 is installed: its own widths are used")
+    assert got == [1, 1, None, None, 3000, 1, 0, 0, True]
+
+
+def test_missing_hcr_faces_take_their_own_widths(server, chrome, tmp_path):
+    """함초롬바탕/함초롬돋움 lay out with the fonts' own advances (hangul 0.97 em, hanja 1 em, narrow punctuation);
+    [관찰] U+2024 in a KS face is the full-em middle dot."""
+    path = tmp_path / "plain.hwpx"
+    path.write_bytes(HwpxDocument().to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const F = await import('/js/fonts.js');
+      const L = await import('/js/layout.js');
+      if (['함초롬바탕', 'HCR Batang', '함초롬돋움', 'HCR Dotum', '휴먼명조', 'HYMyeongJo'].some(n => F.isInstalled(n))) return null;
+      const shape = (face, ratio) => ({...editor.doc.charShapes[0], size: 1000, faces: Array(7).fill(face), spacing: Array(7).fill(0),
+                                       ratio: Array(7).fill(ratio), relSize: Array(7).fill(100), bold: false, italic: false, useFontSpace: false});
+      return [F.ksWidth('함초롬바탕', '가'), F.ksWidth('함초롬바탕', '漢'), F.ksWidth('함초롬바탕', 'a'), F.ksWidth('함초롬돋움', '.'),
+              F.ksWidth('함초롬바탕', '①'), F.ksWidth('함초롬바탕', '「'), F.ksWidth('함초롬바탕', ' '),
+              F.ksWidth('휴먼명조', '\u2024'), F.shownChar('\u2024', '휴먼명조'), F.shownChar('\u2024', '함초롬바탕'),
+              Math.round(L.textWidth('가 가', shape('함초롬바탕', 50))), Math.round(L.textWidth('가 가', shape('함초롬바탕', 100)))];
+    })()""")
+    if got is None:
+        pytest.skip("a 함초롬 face or 휴먼명조 is installed: its own widths are used")
+    assert got == [0.97, 1, 0.569, 0.27, 0.97, 0.5, None, 1, "·", "\u2024", 1220, 2440]
 
 
 SPACE_JS = """(async () => {

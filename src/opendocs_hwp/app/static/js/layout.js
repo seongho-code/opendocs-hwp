@@ -263,8 +263,10 @@ export function drawSize(shape, lang) {
 }
 
 // [관찰] The ordinary space is 0.5 em of the drawn size plus the 자간 (fonts.js spaceEm), whatever face is drawn: 맑은
-// 고딕 bold 20pt with 자간 -14 % advances 720, not the substitute's own 0.26 em space. [추정] 장평 applies to it like to
-// other characters, but not the glyphScale stretch (that corrects a substitute's hangul, not its space). The no-break
+// 고딕 bold 20pt with 자간 -14 % advances 720, not the substitute's own 0.26 em space. [관찰] 장평 applies to it like to
+// other characters: in 한글's preview pictures 43 leading spaces of 굴림체 at 장평 90 % put the text within 2 px of this
+// rule (32 leading spaces of a Latin-only face, HCI Poppy at 95 % and 자간 -7 %, started the text about 18 px further
+// right, unexplained). The glyphScale stretch does not apply (that corrects a substitute's hangul, not its space). The no-break
 // space (묶음 빈칸, hp:nbSpace, U+00A0) is laid out as the ordinary space. The fixed-width space (고정폭 빈칸, hp:fwSpace,
 // U+2007) is always 0.5 em, as its name says, whatever useFontSpace is. Only U+0020 stretches in a justified line
 // and is dropped at a line end (`space`); the other two are fixed text.
@@ -282,8 +284,10 @@ function charWidth(ch, shape, lang) {
     const em = ch === FWSP ? 0.5 : spaceEm(face, shape.bold, shape.italic, shape.useFontSpace);
     return em * size * (shape.ratio?.[lang] ?? 100) / 100 + spacing * shape.size;
   }
+  // an advance known for a substituted face (fonts.js ksWidth: a KS face's cell, 맑은 고딕's hangul, 함초롬's widths):
+  // 장평 applies, the substitute's glyphScale does not (the glyph is drawn inside the advance)
   const ks = ksWidth(face, ch);
-  if (ks !== null) return ks * size * ratio + spacing * shape.size;
+  if (ks !== null) return ks * size * (shape.ratio?.[lang] ?? 100) / 100 + spacing * shape.size;
   return width100(face, shape.bold, shape.italic, shownChar(ch)) / 100 * size * ratio + spacing * shape.size;
 }
 

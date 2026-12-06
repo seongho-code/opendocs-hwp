@@ -202,3 +202,20 @@ def test_hairline_borders_are_one_device_pixel(server, chrome, tmp_path):
       return (html.match(/vector-effect="non-scaling-stroke"/g) || []).length;
     })()""")
     assert got >= 4  # the sides of the cells
+
+
+def test_multiple_lines_split_the_width_as_the_viewer_does(server, chrome, tmp_path):
+    """[관찰] Cell borders of 1-5 mm in the viewer: the band is the line's width, centred on the edge, and split
+    이중선 1/4 1/2 1/4, 얇고 굵은 1/4 1/4 1/2, 굵고 얇은 1/2 1/4 1/4, 삼중선 1/6 1/6 1/3 1/6 1/6 from the top / left."""
+    Page(chrome, server, table_doc(tmp_path / "t.hwpx"))
+    got = chrome.js("""(async () => {
+      const R = await import('/js/render.js');
+      return ['DOUBLE_SLIM', 'SLIM_THICK', 'THICK_SLIM', 'SLIM_THICK_SLIM', 'SOLID'].map(t => R.multiLineParts(t, 1200));
+    })()""")
+    assert got == [
+        [[-450, 300], [450, 300]],
+        [[-450, 300], [300, 600]],
+        [[-300, 600], [450, 300]],
+        [[-500, 200], [0, 400], [500, 200]],
+        None,
+    ]

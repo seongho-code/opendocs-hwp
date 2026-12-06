@@ -1,7 +1,7 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, width100 } from './fonts.js';
+import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, ksAlign, width100 } from './fonts.js';
 import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
@@ -22,7 +22,10 @@ const OBJECT_LABEL = { equation: '수식', ole: 'OLE 개체', shape: '그리기 
 export function fontStyle(shape, lang, size) {
   const face = shape.faces[lang] || shape.faces[0] || '';
   let s = `font-family:${esc(fontStack(face))};font-size:${r1(size)}px`;
-  const wt = fontWeight(face, shape.bold);
+  let wt = fontWeight(face, shape.bold);
+  // [관찰] the symbols (○, □, ※ ...) of a heavy display face such as HY견고딕 are thin in 한글's previews, where the
+  // look-alike drawn at the face's heavy weight made them a small bold ring
+  if (lang === 5 && !shape.bold && wt > 400) wt = null;
   if (wt) s += `;font-weight:${wt}`;
   if (shape.italic) s += ';font-style:italic';
   return s;
@@ -48,22 +51,58 @@ function dash(type, w) {
 
 const HAIRLINE = 57; // 0.2 mm in HWPUNIT
 
+// [관찰] How the viewer splits a multiple line of width w (cell borders of 1, 2, 3 and 5 mm measured on screen): the
+// whole band is w wide and centred on the edge, and its parts (line, gap, line ...) from the top / left are
+//   이중선 1/4, 1/2, 1/4 · 얇고 굵은 1/4, 1/4, 1/2 · 굵고 얇은 1/2, 1/4, 1/4 · 삼중선 1/6, 1/6, 1/3, 1/6, 1/6.
+// (At 1 mm the thin parts come out a pixel or two thinner; the proportions hold from 2 mm up.)
+export const MULTI_LINES = {
+  DOUBLE_SLIM: [0.25, 0.5, 0.25],
+  SLIM_THICK: [0.25, 0.25, 0.5],
+  THICK_SLIM: [0.5, 0.25, 0.25],
+  SLIM_THICK_SLIM: [1 / 6, 1 / 6, 1 / 3, 1 / 6, 1 / 6],
+};
+
+// The lines of a multiple border: [offset of the line's centre from the edge (negative = up / left), thickness].
+export function multiLineParts(type, w) {
+  const parts = MULTI_LINES[type];
+  if (!parts) return null;
+  const out = [];
+  let at = -w / 2;
+  parts.forEach((f, k) => {
+    if (k % 2 === 0) out.push([at + f * w / 2, f * w]);
+    at += f * w;
+  });
+  return out;
+}
+
+// One screen pixel at 100% (96 dpi) in HWPUNIT, and the narrowest band a thin multiple line gets.
+const PX = 75;
+const MULTI_MIN = 4 * PX;
+// A one-pixel line: the width (and the dash lengths) in screen pixels, and snapped to the pixel grid when it runs
+// along an axis, so it is black like 한글's and not a gray line between two pixel rows.
+const HAIR_ATTRS = (x1, y1, x2, y2) => ` vector-effect="non-scaling-stroke"${x1 === x2 || y1 === y2 ? ' shape-rendering="crispEdges"' : ''}`;
+
 function border(side, x1, y1, x2, y2) {
   if (!side || side.type === 'NONE') return '';
   const w = Math.max((side.width || 0.12) * MM, 20);
   const color = side.color || '#000000';
-  if (side.type === 'DOUBLE_SLIM' || side.type === 'SLIM_THICK' || side.type === 'THICK_SLIM' || side.type === 'SLIM_THICK_SLIM') {
-    const gap = Math.max(w, 40);
-    const dx = y1 === y2 ? 0 : gap / 2;
-    const dy = y1 === y2 ? gap / 2 : 0;
-    const t = Math.max(w / 3, 14);
-    return `<line x1="${r1(x1 - dx)}" y1="${r1(y1 - dy)}" x2="${r1(x2 - dx)}" y2="${r1(y2 - dy)}" stroke="${color}" stroke-width="${r1(t)}"/>` +
-      `<line x1="${r1(x1 + dx)}" y1="${r1(y1 + dy)}" x2="${r1(x2 + dx)}" y2="${r1(y2 + dy)}" stroke="${color}" stroke-width="${r1(t)}"/>`;
+  if (MULTI_LINES[side.type]) {
+    // offsets go down for a horizontal edge, right for a vertical one, along the normal for a diagonal.
+    // [관찰] Every line of the band is at least one device pixel and the lines stay apart: the preview 한글 stores (about
+    // 3.4 px/mm) draws a 0.5 mm 이중선 as two black 1 px lines 2 px apart, not as one gray smear. A band thinner than
+    // four pixels at 100% is therefore widened to four, and a part thinner than a pixel is drawn one pixel wide.
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const [nx, ny] = y1 === y2 ? [0, 1] : x1 === x2 ? [1, 0] : [-(y2 - y1) / len, (x2 - x1) / len];
+    return multiLineParts(side.type, Math.max(w, MULTI_MIN)).map(([off, t]) => {
+      const thin = t < PX;
+      return `<line x1="${r1(x1 + nx * off)}" y1="${r1(y1 + ny * off)}" x2="${r1(x2 + nx * off)}" y2="${r1(y2 + ny * off)}" stroke="${color}" stroke-width="${thin ? 1 : r1(t)}"${thin ? HAIR_ATTRS(x1, y1, x2, y2) : ''}/>`;
+    }).join('');
   }
   // [관찰] 한글 draws a hairline (the usual 0.1 / 0.12 mm cell border) as one solid device pixel at any zoom; a true
   // 0.12 mm line is 0.45 px at 100% and shows as pale gray (the preview image 한글 stores has black 1 px lines).
-  const hair = w < HAIRLINE && (!side.type || side.type === 'SOLID');
-  return `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${color}" stroke-width="${hair ? 1 : r1(w)}"${hair ? ' vector-effect="non-scaling-stroke"' : dash(side.type, w)}/>`;
+  // A thin dotted or dashed line too: the preview shows black 1 px dots where the true width would be a gray haze.
+  const hair = w < HAIRLINE;
+  return `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${color}" stroke-width="${hair ? 1 : r1(w)}"${hair ? HAIR_ATTRS(x1, y1, x2, y2) : ''}${dash(side.type, hair ? 1 : w)}/>`;
 }
 
 // Paint for a fill {color, gradient, image}: returns a fill attribute value
@@ -198,11 +237,19 @@ function renderLine(e, env, page, ctx) {
     const runRatio = (runShape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(runFace, b.lang) * (b.sq || 1);
     let text = '';
     while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
-      // a symbol drawn em wide for a substituted KS font (fonts.js ksWidth): centre the narrow glyph in its box
+      // a character whose advance is known for a substituted face (fonts.js ksWidth: the KS fonts' cells, 함초롬's own
+      // widths): the glyph, drawn at runRatio, sits in the middle of it (an opening quote or bracket against the right
+      // side, a closing one against the left), and a wider glyph overhangs it the same way
       const ks = boxes[m].ch !== ' ' ? ksWidth(runFace, boxes[m].ch) : null;
-      const pad = ks ? (ks * 100 - width100(runFace, runShape.bold, runShape.italic, boxes[m].ch)) / 100 * b.size * runRatio / 2 : 0;
-      xs.push(ox + boxes[m].x + Math.max(pad, 0) + (boxes[m].gx || 0));
-      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch);
+      let pad = 0;
+      if (ks) {
+        const cell = ks * b.size * (runShape.ratio?.[b.lang] ?? 100) / 100 * (b.sq || 1);
+        const free = cell - width100(runFace, runShape.bold, runShape.italic, shownChar(boxes[m].ch, runFace)) / 100 * b.size * runRatio;
+        const side = ksAlign(boxes[m].ch);
+        pad = side > 0 ? free : side < 0 ? 0 : free / 2;
+      }
+      xs.push(ox + boxes[m].x + pad + (boxes[m].gx || 0));
+      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch, runFace);
       if (boxes[m].ch === '­') xs.pop();
       m += 1;
     }
@@ -275,8 +322,12 @@ function renderShape(e, ctx) {
     const line = sh.line;
     const lineColor = ov ? ov.color : line?.color;
     const sw = line ? Math.max(line.width || 0, 10) : 10;
+    // a hairline outline is one device pixel and its dashes are pixel sized, as for borders (see `border`)
+    const hairShape = line && sw < HAIRLINE;
+    // (with non-scaling-stroke the dash lengths are screen pixels too)
+    const dashUnit = hairShape ? 1 : Math.max(line?.width || 0, 20);
     const stroke = line
-      ? `stroke="${lineColor}" stroke-width="${r1(sw)}"${STROKE_DASH[line.style] ? ` stroke-dasharray="${STROKE_DASH[line.style].split(' ').map(v => r1(v * Math.max(line.width, 20))).join(' ')}"` : ''}`
+      ? `stroke="${lineColor}" stroke-width="${hairShape ? 1 : r1(sw)}"${hairShape ? ' vector-effect="non-scaling-stroke"' : ''}${STROKE_DASH[line.style] ? ` stroke-dasharray="${STROKE_DASH[line.style].split(' ').map(v => r1(v * dashUnit)).join(' ')}"` : ''}`
       : 'stroke="none"';
     const fill = ov ? (sh.fill ? ov.color : 'none') : (paint(sh.fill, ctx) || 'none');
     const axis = Math.abs(m[1]) < 1e-9 && Math.abs(m[3]) < 1e-9;
