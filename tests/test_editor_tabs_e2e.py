@@ -248,7 +248,7 @@ def test_keys_switch_close_and_list(server, chrome, tmp_path):
     chrome.js(f"document.querySelector('#doclist .doc-item[data-id=\"{ida}\"]').click(); 1")
     chrome.wait(f"editor.docId === {json.dumps(ida)} && !document.getElementById('doclist')")
     titles = chrome.js("[...document.querySelectorAll('#menubar .mb-title')].map(t => t.textContent)")
-    assert titles[-1] == "창"
+    assert titles[-2:] == ["창", "도움말"]
     # Alt+W closes the shown tab (nothing is modified: no question)
     chrome.key("w", alt=True)
     chrome.wait("document.querySelectorAll('#doctabs .dtab').length === 2")

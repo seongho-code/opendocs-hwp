@@ -65,6 +65,8 @@ export const MENUS = [
     { label: '숫자 서식', items: ['table.comma', 'table.uncomma', 'table.numfmt'] }, 'table.chart', '-', 'table.toText'] },
   // 창: the open documents (js/doctabs.js). The split view is in 보기.
   { label: '창', items: ['window.list', 'window.next', 'window.prev', '-', 'file.close', 'window.closeothers'] },
+  // 도움말: the notices (한컴 공개 문서 참고, licence, trademarks; js/cmd-help.js)
+  { label: '도움말', items: ['tools.shortcuts', '-', 'help.about'] },
 ];
 
 const FILL = `<label class="swatch" title="셀 배경색"><svg viewBox="0 0 20 20"><path d="M4 16h12 M6 12l4-8 4 8z" /></svg><span class="bar" id="tb-fill-bar"></span><input type="color" id="tb-fill" value="#ffff99"></label>`;

@@ -7,6 +7,7 @@ Skipped when Chrome or Chromium is not installed (see test_editor_e2e.py).
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 
@@ -19,8 +20,8 @@ from test_editor_e2e import Page
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
-OUT = Path("/tmp/opendocs-hwp/"
-           "pagebreak-out")
+# a folder to keep the test documents in (to open them in 한글 by hand); unset = not kept
+OUT = Path(os.environ["OPENDOCS_HWP_PAGEBREAK_OUT"]) if os.environ.get("OPENDOCS_HWP_PAGEBREAK_OUT") else None
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +46,7 @@ def chrome():
 def open_doc(chrome, server, tmp_path, data: bytes, name: str):
     path = tmp_path / name
     path.write_bytes(data)
-    if OUT.is_dir():
+    if OUT is not None and OUT.is_dir():
         (OUT / name).write_bytes(data)
     return Page(chrome, server, path)
 

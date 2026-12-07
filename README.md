@@ -3,10 +3,13 @@
 한글과컴퓨터 한글 문서를 공개된 자료만으로 **쓰는(생성·저장)** 라이브러리입니다.
 새 문서를 HWPX(OWPML)와 HWP 5.0(.hwp)으로 쓰고, 기존 HWPX·HWP 5.0 문서를 읽고 고쳐 저장합니다.
 
-> 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+> 본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
-(한컴 공개 문서 이용 조건에 따른 고지입니다. 출처마다 문구가 조금씩 달라서 정본 문구는
-[한컴 다운로드 센터](https://www.hancom.com/support/downloadCenter/hwpOwpml) 원문으로 확정해야 합니다.)
+([한컴 HWP 문서 파일 형식 사용권 및 저작권](https://www.hancom.com/support/downloadCenter/hwpOwpml)에 따라 사용자 인터페이스,
+설명서, 도움말, 소스에 적는 고지입니다. 편집기에서는 도움말 > opendocs-hwp 정보에 있습니다.)
+
+Apache License 2.0으로 배포합니다([LICENSE](LICENSE), [NOTICE](NOTICE)). 한글, HWP, 한컴은 한글과컴퓨터의 상표이며,
+이 프로젝트는 한글과컴퓨터와 관계없는 독립 프로젝트입니다.
 
 ## 설치
 
@@ -607,3 +610,15 @@ OPENDOCS_HWP_SAMPLES=~/hwp-samples .venv/bin/python -m pytest tests/test_editor.
 ```
 
 예를 들어 [hwplib](https://github.com/neolord0/hwplib) 저장소의 .hwp 시험 파일을 모은 폴더를 지정하면 됩니다.
+
+## 라이선스와 참고한 자료
+
+[Apache License 2.0](LICENSE). 함께 배포할 때는 [NOTICE](NOTICE)의 고지도 함께 둡니다.
+
+- 형식: 한컴이 공개한 HWP 문서 파일 형식 문서(HWP 5.0, 배포용 문서, 수식, 차트, HWP 3.0)와 KS X 6101(OWPML).
+- 확인용 공개 구현: [hwplib](https://github.com/neolord0/hwplib)·[hwpxlib](https://github.com/neolord0/hwpxlib)(Apache-2.0)의 읽기·쓰기 코드와
+  시험 파일, [python-hwpx](https://github.com/airmang/python-hwpx)(Apache-2.0)의 문서, rhwp의 공개 설명에서 바이트 배치와 값의 뜻을 확인했습니다
+  (코드에 `[관찰: hwplib …]`처럼 표시). 이 프로젝트들의 코드나 시험 파일은 저장소에 넣지 않았습니다.
+- 한글이 저장한 문서와 한컴 글꼴 파일은 저장소에 없습니다. 편집기는 이 컴퓨터에 한컴 프로그램이 있으면 그 글꼴을 읽어 씁니다
+  (위 "한컴 글꼴" 참고).
+- 실행에 필요한 외부 패키지는 없습니다. 시험에는 pytest(MIT), python-hwpx(Apache-2.0), olefile(BSD)을 설치해 씁니다.

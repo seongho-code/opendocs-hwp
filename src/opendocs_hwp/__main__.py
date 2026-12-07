@@ -299,7 +299,12 @@ def _edit(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="opendocs-hwp")
+    parser = argparse.ArgumentParser(
+        prog="opendocs-hwp",
+        description="Write, read and edit 한글 HWPX/HWP documents.",
+        epilog="본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. "
+               "Apache License 2.0 (LICENSE, NOTICE). 한글, HWP and 한컴 are trademarks of Hancom Inc.; this project is "
+               "independent of Hancom.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     check = sub.add_parser("validate", help="check HWPX/HWP structure and id references")

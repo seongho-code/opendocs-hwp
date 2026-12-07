@@ -1,4 +1,4 @@
-// The menu bar (파일 편집 보기 입력 서식 쪽 보안 검토 도구 표) with dropdown menus built from the registry.
+// The menu bar (파일 편집 보기 입력 서식 쪽 보안 검토 도구 표 창 도움말) with dropdown menus built from the registry.
 //
 // Keyboard: Alt (pressed and released alone) or F10 moves the focus to the bar; Left/Right pick a menu, Down/Enter
 // open it; inside a menu Up/Down move over the enabled items, Right opens a submenu (or the next menu), Left closes

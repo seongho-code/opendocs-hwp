@@ -1,0 +1,13 @@
+opendocs-hwp
+Copyright 2026 The opendocs-hwp Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+(This product was developed with reference to Hancom's published HWP document file (.hwp) format documents.)
+
+한글, HWP and 한컴 (Hancom) are trademarks of Hancom Inc. This project is independent and is not
+affiliated with or endorsed by Hancom Inc.
+
+No font files are included. The editor can use 함초롬바탕, 함초롬돋움 and 한컴돋움 from a Hancom
+application installed on the same computer; those fonts remain under their owners' terms.

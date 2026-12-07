@@ -14,7 +14,7 @@ from test_editor_e2e import Page, chrome, sample, server  # noqa: F401  (fixture
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
-MENU_LABELS = ["파일", "편집", "보기", "입력", "서식", "쪽", "보안", "검토", "도구", "표", "창"]
+MENU_LABELS = ["파일", "편집", "보기", "입력", "서식", "쪽", "보안", "검토", "도구", "표", "창", "도움말"]
 
 
 def open_page(chrome, server, tmp_path, name="ui.hwpx"):
@@ -152,7 +152,7 @@ def test_menu_bar_keyboard_navigation(server, chrome, tmp_path):
     assert active(chrome) == "menu-1"
     chrome.key("ArrowLeft")
     chrome.key("ArrowLeft")  # wraps around to the last menu
-    assert active(chrome) == "menu-10"
+    assert active(chrome) == "menu-11"
     chrome.key("ArrowRight")
     assert active(chrome) == "menu-0"
     # Down opens the menu with the first enabled item focused; disabled items are skipped
@@ -304,6 +304,14 @@ def test_commands_of_every_menu_run(server, chrome, tmp_path):
     # 표 > 표 지우기 stays disabled outside a table: running it does nothing
     run_from_menu(chrome, 9, "table.delTable")
     assert chrome.js("editor.doc.sections[0].paragraphs.some(p => p.items.some(i => i.kind === 'tbl' || i.kind === 'table'))") in (True, False)
+    # 도움말 > opendocs-hwp 정보: the notice the terms of 한컴's open format documents ask for in the user interface and help
+    run_from_menu(chrome, 11, "help.about")
+    chrome.wait("!!document.querySelector('#about-dialog[open]')")
+    assert chrome.js("document.querySelector('#about-hancom').textContent") == \
+        "본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
+    assert "Apache License 2.0" in chrome.js("document.querySelector('#about-license').textContent")
+    chrome.js("document.querySelector('#about-close').click(); 1")
+    chrome.wait("!document.querySelector('#about-dialog')")
     assert chrome.errors() == []
 
 

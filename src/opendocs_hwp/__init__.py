@@ -1,6 +1,9 @@
 """opendocs-hwp: read/write Hancom 한글 documents from public format information.
 
-본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+
+Licensed under the Apache License, Version 2.0 (LICENSE, NOTICE). 한글, HWP and 한컴 are trademarks of Hancom Inc.;
+this project is independent of Hancom.
 """
 
 __version__ = "0.1.0"
