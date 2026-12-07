@@ -7,3 +7,5 @@ dist/
 .pytest_cache/
 # generated sample documents
 out/
+# local tool state (agent worktrees, settings)
+.claude/
