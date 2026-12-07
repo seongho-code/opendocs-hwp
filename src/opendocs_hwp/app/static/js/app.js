@@ -9,7 +9,7 @@ import { setupMasterUi } from './masterpage.js';
 import { installPrefs, getPrefs, onPrefs, applyPrefs, pushToServer } from './prefs.js';
 import { installShortcuts } from './shortcuts.js';
 import { setupMacroUi } from './macro.js';
-import { openPrintDialog, preparePrint, cleanupPrint, planPrint } from './print.js';
+import { openPrintDialog, preparePrint, cleanupPrint, planPrint, printDocument } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
 import { installColumns, setupColumnsUi } from './columns.js';
@@ -29,6 +29,7 @@ import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
 import { installTabs, setupTabsUi, registerTabHook } from './doctabs.js';
 import { registerLocalFonts, loadLocalFaces, onLocalFontsLoaded } from './fonts.js';
+import { hostState, hostRecent, hostPrinting } from './host.js';
 import { installSplit, setupSplit } from './split.js';
 import { installAutosave, setupAutosaveUi, showRecent } from './autosave.js';
 import { setupOutlineUi, gotoPageIndex } from './outline.js';
@@ -102,7 +103,8 @@ const editor = new Editor($('#workspace'), {
 window.editor = editor; // for tests and debugging
 const finder = new Finder(editor, { toast: m => toast(m) });
 window.finder = finder;
-window.printApi = { preparePrint: o => preparePrint(editor, o), cleanupPrint, planPrint: o => planPrint(editor, o) };
+window.printApi = { preparePrint: o => preparePrint(editor, o), cleanupPrint, planPrint: o => planPrint(editor, o),
+  printDocument: o => printDocument(editor, o) };
 
 // The command registry, the ribbon, the format row and the menu bar are built before the feature modules look
 // for their buttons by id (js/commands.js, cmd-defs.js, cmd-layout.js, ribbon.js, menubar.js).
@@ -154,6 +156,7 @@ function refreshStatus() {
   tabsUi.refreshActive();
   guardUnload(tabsUi.anyDirty()); // (a document in any tab with changes)
   document.title = `${dirty ? '* ' : ''}${state.info.name} - opendocs-hwp`;
+  hostState({ name: state.info.name, path: state.info.path, dirty: tabsUi.anyDirty() }); // the Mac app's title bar (js/host.js)
   refreshFormat(st);
   const ts = editor.tableState();
   $('#tb-fill').disabled = !ts.inTable;
@@ -542,6 +545,7 @@ async function openPath(path) {
     }
     if (!confirmDiscard()) { call('POST', `/api/doc/${payload.id}/close`, {}).catch(() => {}); return; }
     await show(payload);
+    hostRecent(payload.path);
     toast(payload.path ? `${state.info.name}을(를) 열었습니다.` : `${path.split('/').pop()}을(를) 새 문서(${state.info.name})로 열었습니다. 아직 저장하지 않았습니다.`);
   } catch (err) {
     toast(err.message, 'error');
@@ -605,6 +609,7 @@ async function save(path = null, opts = {}) {
       res = await send();
     }
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
+    hostRecent(res.path);
     editor.filePath = res.path || '';
     editor.fileName = res.name || '';
     if (editor.readOnly && !res.distribution) {  // the copy is an ordinary document
@@ -856,7 +861,7 @@ window.addEventListener('keydown', e => {
 });
 // Printing from the browser's own menu: draw the pages first.
 window.addEventListener('beforeprint', () => { if (editor.layout && !document.getElementById('print-root')) preparePrint(editor); });
-window.addEventListener('afterprint', cleanupPrint);
+window.addEventListener('afterprint', () => { if (!hostPrinting()) cleanupPrint(); });
 // Warn before leaving with unsaved changes. The listener is present only while
 // there are changes: a permanent one keeps the page out of the back/forward
 // cache, and Chrome can stall a later navigation back to this site.

@@ -73,6 +73,7 @@ import secrets
 import shutil
 import tempfile
 import threading
+import unicodedata
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -253,6 +254,21 @@ def check_font(face, size) -> tuple[str | None, int | None]:
     return face, int(round(size * 100))
 
 
+def composed(path: Path) -> Path:
+    """The same file named with composed Hangul (NFC). A Mac hands over names decomposed (NFD: Finder, and the Mac app's
+    command line, which Foundation decomposes) though its file system finds a file under either form; the tab, the
+    title and the check for a file already open then match a name typed or saved here. Kept as given where the
+    composed name is not that very file (a file system that tells the forms apart)."""
+    text = str(path)
+    nfc = unicodedata.normalize("NFC", text)
+    if nfc == text:
+        return path
+    try:
+        return Path(nfc) if os.path.samefile(nfc, text) else path
+    except OSError:
+        return path
+
+
 class Session:
     def __init__(self) -> None:
         self.token = secrets.token_hex(16)
@@ -288,7 +304,7 @@ class Session:
     def open(self, path: str) -> OpenDocument:
         if "\x00" in path:
             raise ApiError("bad file name")
-        target = Path(path).expanduser()
+        target = composed(Path(path).expanduser())
         if not target.is_file():
             raise ApiError(f"no such file: {target}")
         for doc in self.docs.values():

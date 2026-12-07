@@ -2753,3 +2753,48 @@ hwplib(Apache-2.0)의 읽기·쓰기 코드를 배치만 보려고 읽었습니�
    CELL이면 칸마다 줄 경계에서 자르고 남은 줄은 다음 쪽 맨 위부터 이어 그립니다(칸 테두리·배경은 두 쪽 모두, 반복 머리글 행은 그대로 반복). TABLE(행 통째)과 NONE은 그대로입니다.
 5. [관찰] 새 쪽의 첫 줄 vpos가 앞 줄과 같음. 쪽 61228×85890: 문단 한 줄 vpos 0, 높이 67288(쪽을 채우는 treatAsChar 표 48188×67288), 다음 문단 첫 줄도 vpos 0(높이 1200)이며 한글은 새 쪽입니다.
    앞 줄 높이가 0보다 크고 vpos가 같거나 작으면 새 쪽(높이 0인 줄 뒤는 같은 쪽).
+
+## 맥 앱과 WebKit (22차)
+
+맥 앱(`macos/OpenDocsHWP.swift`)은 편집기 서버를 자식 프로세스로 띄우고(`python -m opendocs_hwp edit --no-browser`,
+번들 안의 `Resources/python`을 `PYTHONPATH`로) 서버가 찍은 주소를 WKWebView로 엽니다. 파이썬 실행기는 넣지 않았습니다
+(크기와 서명 문제). 컴퓨터의 Python 3.10 이상을 찾아 씁니다.
+
+### WebKit에서 Chrome과 달랐던 것
+
+- 화면 배치(쪽 수, 줄 나눔, 표·그림 자리)는 Chrome과 같았습니다. 다른 것은 아래 셋뿐이었습니다.
+- `user-select: none`을 WebKit은 `-webkit-user-select`로만 받습니다. 리본·탭에서 글자가 선택되지 않게 둘 다 씀.
+- 페이지가 복사·잘라내기를 직접 하는 경우(숨은 입력 칸) WebKit은 편집 메뉴의 복사·잘라내기를 끕니다.
+  `beforecopy`/`beforecut`에서 `preventDefault()`를 해야 켜집니다(선택이 있을 때만, 읽기 전용이면 잘라내기는 끔).
+- WKWebView는 `beforeunload`를 보내지 않습니다. 앱이 끝나기 전에 `tabsUi.anyDirty()`를 물어 저장하지 않은 문서가 있으면 묻습니다.
+
+### 앱과 페이지 사이 (`js/host.js`)
+
+- 메시지 이름 `odhHost`(답을 받는 메시지 처리기). 페이지 → 앱: `print`(답: 인쇄 창이 닫힘), `state`(문서 이름·경로·
+  저장 안 함: 창 제목, 제목 줄 아이콘, 닫기 단추의 점), `recent`(열거나 저장한 파일: 파일 > 최근 문서).
+  처리기가 없으면(브라우저) 아무것도 하지 않습니다.
+- WKWebView의 `window.print()`는 아무것도 하지 않으므로 인쇄는 앱이 `printOperation(with:)`로 합니다. 인쇄용 DOM
+  (`#print-root`)은 앱이 답할 때까지 두고, 그사이 오는 `afterprint`는 무시합니다. 용지 크기는 `@page`가 정하므로
+  인쇄 정보의 여백은 0.
+- ⌘ 단축키는 페이지가 먼저 받습니다. 페이지가 처리한 키는 메뉴로 가지 않으므로 편집 메뉴의 ⌘C·⌘V·⌘Z가 두 번
+  실행되지 않습니다(키 이벤트로 시험). 파일 메뉴 항목에는 단축키를 달지 않고 페이지의 명령(`registry.run`)을 부릅니다.
+
+### 파일 이름의 한글 (NFC/NFD)
+
+Finder와 `open`이 주는 경로, 그리고 Foundation `Process`가 넘기는 명령줄 인자는 한글이 풀어 쓴 꼴(NFD)입니다.
+그대로 두면 탭 이름이 겉보기는 같아도 다른 문자열이라 같은 파일을 두 번 여는지 가리는 비교 등이 틀립니다.
+앱은 경로를 모아 쓴 꼴(NFC)로 바꿔 넘기고, 서버도 여는 경로를 NFC로 바꿉니다(`server.composed`: NFC 경로가 같은
+파일일 때만. 두 꼴을 다른 이름으로 치는 파일 시스템에서는 그대로).
+
+### 앱이 끝날 때
+
+`OPENDOCS_HWP_EXIT_WITH_PARENT=1`이면 서버가 1초마다 부모 프로세스를 보고 바뀌었으면(앱이 강제로 꺼져 launchd가
+맡음) 스스로 끝납니다. 보통 끝낼 때는 앱이 서버를 멈춥니다.
+
+### 시험
+
+`tests/test_editor_host_e2e.py`는 Chrome에 가짜 `odhHost`를 두고 인쇄·제목·최근 문서 메시지를 봅니다.
+`tests/test_macos_app.py`는 서버가 부모와 함께 끝나는지, NFD 경로를 NFC로 여는지를 보고, `OPENDOCS_HWP_MAC_APP=1`이면
+앱을 임시 폴더에 만들어(번들·서명·Info.plist) 실행합니다. 앱의 시험 훅(`ODH_TEST_SCRIPT`, `ODH_TEST_OUT`,
+`ODH_TEST_QUIT`, `ODH_PRINT_TO_PDF`)은 단계(JS, 키, 기다림)를 돌리고 결과·창 제목·저장 안 함 표시를 JSON으로 씁니다.
+`ODH_PRINT_TO_PDF`이면 인쇄 창 없이 그 PDF로만 인쇄합니다(프린터로 보내지 않음).

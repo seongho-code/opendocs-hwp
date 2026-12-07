@@ -156,6 +156,27 @@ HWP 5.0 그림 투명도의 자리, 글자 워터마크(바탕쪽의 글상자�
 고친 문단과 프로그램이 만든 문서의 줄·쪽 나눔은 이 컴퓨터에 있는 글꼴로 계산하므로 한글과 조금 다를 수 있습니다
 (파일에는 영향 없음: 한글이 열 때 다시 배치합니다). 없는 글꼴은 비슷한 글꼴로 대신 보여 줍니다.
 
+## 맥 앱 (`macos/`)
+
+같은 편집기를 브라우저 대신 맥 창에서 씁니다(WebKit). 만들어서 `~/Applications`에 넣으려면:
+
+```sh
+macos/build.sh --install     # --install 없이는 dist/OpenDocs HWP.app만 만듦
+```
+
+Xcode나 Command Line Tools의 `swiftc`가 있어야 하고(macOS 12 이상, Apple 실리콘·인텔 겸용으로 만듦), 앱 안에는 이 패키지의
+파이썬 코드가 들어가지만 파이썬 실행기는 들어가지 않습니다. 컴퓨터에 Python 3.10 이상이 있어야 하며(Homebrew,
+python.org, `/usr/bin/python3` 순으로 찾음), 다른 것을 쓰려면 `defaults write local.opendocs-hwp.editor PythonPath /경로/python3`.
+
+- Finder에서 .hwp·.hwpx를 앱으로 끌어 놓거나 "다음으로 열기"로 열면 탭으로 열립니다. 늘 이 앱으로 열려면 파일의
+  정보 가져오기 > 다음으로 열기에서 고르고 "모두 변경". 맥 메뉴의 파일 > 최근 문서, 창 제목의 문서 이름·아이콘,
+  저장하지 않은 표시(닫기 단추의 점)
+- 인쇄는 맥 인쇄 창(프린터, 용지, 미리 보기, PDF로 저장)으로. 쪽 범위·모아 찍기 같은 편집기의 인쇄 옵션은 그대로
+- 끝낼 때 저장하지 않은 문서가 있으면 물어봄. 편집기 서버는 앱과 함께 끝남(앱이 갑자기 꺼져도)
+- 서버 기록: 도움말 > 편집기 서버 기록 보기(`~/Library/Logs/OpenDocs HWP/server.log`)
+
+서명은 이 컴퓨터용(ad-hoc)이라 내려받은 앱을 다른 맥에서 열면 Gatekeeper가 막습니다. 그 맥에서 직접 만들어 쓰세요.
+
 ## 사용법
 
 ```python
@@ -556,6 +577,8 @@ src/opendocs_hwp/
       js/macro.js, doctabs.js, split.js, cmd-window.js
                         매크로 기록·실행, 문서 탭, 창 나누기, 창 메뉴
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
+macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, 메뉴·인쇄·파일 열기), build.sh, make_icon.swift
+                        (페이지 쪽은 app/static/js/host.js)
 ```
 
 설계 근거와 한글 실제 출력에서 관찰한 사실은 [docs/hwpx-writing-notes.md](docs/hwpx-writing-notes.md)와
@@ -599,6 +622,8 @@ src/opendocs_hwp/
 처음부터 한 조판과 같은지를(`OPENDOCS_HWP_PERF=1`이면 큰 문서 속도 측정도; 명령줄 측정은 `tests/perf_bench.py`),
 `tests/test_editor_format.py`는 새 글자·문단 모양과 글머리표·번호 정의 저장을,
 `tests/test_editor_localfonts.py`는 이 컴퓨터의 한컴 글꼴 찾기·내주기와 브라우저에서 그 글꼴로 재는지를(다른 시험은 이 글꼴을 끄고 돌림),
+`tests/test_editor_host_e2e.py`·`test_macos_app.py`는 맥 앱과 페이지 사이의 연결(인쇄·제목·최근 문서), 앱이 끝나면 서버도 끝나는지,
+맥 앱 만들기·실행(`OPENDOCS_HWP_MAC_APP=1`일 때: 번들 검사, 문서 열기, PDF로 인쇄)을,
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
 입력·한글 조합·되돌리기·셀 편집·서식·목록·찾기·인쇄·줄 나눔·다단·저장을 시험합니다

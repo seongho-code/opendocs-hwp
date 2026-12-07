@@ -19,6 +19,7 @@ import { renderPage } from './render.js';
 import { flatten, caretRect } from './layout.js';
 import { orderedMemos, memoText } from './memo.js';
 import { open as openDialog, row, select, number, h } from './dlgkit.js';
+import { hostPrint, inApp } from './host.js';
 
 const INCH_MM = 25.4;
 const ROOT = 'print-root';
@@ -288,6 +289,12 @@ export async function preparePrint(editor, options = {}) {
 
 export async function printDocument(editor, options = {}) {
   await preparePrint(editor, options);
+  // the Mac app prints with the system panel and answers when it is closed: the print root stays until then
+  const native = hostPrint();
+  if (native) {
+    try { await native; } finally { cleanupPrint(); }
+    return;
+  }
   const done = () => { cleanupPrint(); window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done);
   window.print();
@@ -313,8 +320,9 @@ export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o
   const ranges = [['all', `모두 (${facts.pages}쪽)`], ['current', `현재 쪽 (${currentPageIndex(editor) + 1}쪽)`], ['pages', '쪽 지정'],
     ...(facts.selection ? [['selection', '선택한 부분이 있는 쪽']] : [])];
   const note = h('div', { class: 'dlg-note', id: 'print-note' },
-    h('p', { text: '인쇄 창에서 대상을 "PDF로 저장"으로 고르면 PDF 파일로 저장됩니다.' }),
-    h('p', { text: '프린터 고르기, 양면, 용지 칸은 브라우저의 인쇄 창에서 정합니다. 매수와 한 부씩은 여기서 쪽을 되풀이해 만들기 때문에 인쇄 창의 매수는 1로 두세요.' }));
+    h('p', { text: inApp() ? '인쇄 창 아래의 PDF 단추에서 "PDF로 저장"을 고르면 PDF 파일로 저장됩니다.'
+      : '인쇄 창에서 대상을 "PDF로 저장"으로 고르면 PDF 파일로 저장됩니다.' }),
+    h('p', { text: `프린터 고르기, 양면, 용지 칸은 ${inApp() ? '' : '브라우저의 '}인쇄 창에서 정합니다. 매수와 한 부씩은 여기서 쪽을 되풀이해 만들기 때문에 인쇄 창의 매수는 1로 두세요.` }));
   let dlg;
   const sync = () => {
     const q = id => dlg.querySelector(`#${id}`);

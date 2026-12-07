@@ -284,9 +284,30 @@ def _convert(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def _exit_with_parent() -> None:
+    """The Mac app (macos/) starts the editor as its child process: when the app is gone, even killed or crashed, the
+    server goes too (it would be adopted by launchd and run on). Asked for with OPENDOCS_HWP_EXIT_WITH_PARENT=1."""
+    import os
+    import threading
+    import time
+
+    parent = os.getppid()
+
+    def watch() -> None:
+        while True:
+            time.sleep(1.0)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=watch, name="exit-with-parent", daemon=True).start()
+
+
 def _edit(args: argparse.Namespace) -> int:
     from .app.server import ApiError, run
+    import os
 
+    if os.environ.get("OPENDOCS_HWP_EXIT_WITH_PARENT") == "1":
+        _exit_with_parent()
     try:
         run(args.file, port=args.port, browser=not args.no_browser, verbose=args.verbose)
     except ApiError as exc:
