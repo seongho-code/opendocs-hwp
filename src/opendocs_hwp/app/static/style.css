@@ -461,7 +461,7 @@ dialog.marks-dialog .dlg-error { color: #b42318; min-height: 1.2em; margin-top: 
 #track-author-dialog input { width: 100%; box-sizing: border-box; }
 
 /* 눈금자 (js/ruler.js) */
-.ruler { flex: 0 0 auto; height: 26px; background: #eef0f3; border-bottom: 1px solid var(--line); user-select: none; overflow: hidden; }
+.ruler { flex: 0 0 auto; height: 26px; background: #eef0f3; border-bottom: 1px solid var(--line); -webkit-user-select: none; user-select: none; /* WebKit (Safari, WKWebView) knows only the prefixed name */ overflow: hidden; }
 .ruler[hidden] { display: none; }
 .ruler svg { display: block; }
 .ruler .bg { fill: #dfe3e8; }

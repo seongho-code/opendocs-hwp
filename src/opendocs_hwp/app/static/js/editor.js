@@ -1105,6 +1105,12 @@ export class Editor {
     inp.addEventListener('compositionstart', () => this.compositionStart());
     inp.addEventListener('compositionupdate', e => this.compositionUpdate(e.data || ''));
     inp.addEventListener('compositionend', e => this.compositionEnd(e.data || ''));
+    // WebKit (Safari, WKWebView) enables the Copy / Cut menu items and Cmd+C / Cmd+X only when the focused text field has
+    // a selection of its own; ours is an empty hidden field, the document selection is drawn by the editor. Cancelling
+    // `beforecopy` / `beforecut` is WebKit's way to say "the page handles copy itself" (Editor::canDHTMLCopy), so the
+    // commands stay enabled while the document has a range selected. Chrome ignores it.
+    inp.addEventListener('beforecopy', e => { if (!M.collapsed(this.sel)) e.preventDefault(); });
+    inp.addEventListener('beforecut', e => { if (!M.collapsed(this.sel) && !this.readOnly) e.preventDefault(); });
     inp.addEventListener('copy', e => this.onCopy(e));
     inp.addEventListener('cut', e => this.onCopy(e, true));
     inp.addEventListener('paste', e => this.onPaste(e));

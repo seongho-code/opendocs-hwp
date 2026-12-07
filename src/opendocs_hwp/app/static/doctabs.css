@@ -7,7 +7,7 @@
 .dtab {
   display: flex; align-items: center; gap: 6px; max-width: 220px; min-width: 70px; padding: 3px 4px 3px 10px; cursor: pointer;
   border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: #dde3ee; color: var(--muted);
-  font-size: 12.5px; white-space: nowrap; user-select: none; flex: 0 1 auto;
+  font-size: 12.5px; white-space: nowrap; -webkit-user-select: none; user-select: none; /* WebKit (Safari, WKWebView) knows only the prefixed name */ flex: 0 1 auto;
 }
 .dtab:hover { background: #f3f5fa; }
 .dtab.on { background: #fff; color: var(--text); border-color: var(--line); font-weight: 600; margin-bottom: -1px; padding-bottom: 4px; }
