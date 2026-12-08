@@ -5,12 +5,28 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "opendocs-hwp"
 version = "0.1.0"
-description = "Write (and later read) Hancom 한글 HWPX/HWP documents from publicly disclosed format information"
+description = "Write, read and edit Hancom 한글 HWP/HWPX documents in pure Python, from publicly disclosed format information"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 dependencies = []
+keywords = ["hwp", "hwpx", "hangul", "hancom", "owpml", "korean", "document", "word-processor", "converter"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Natural Language :: Korean",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Office/Business :: Office Suites",
+    "Topic :: Text Processing",
+]
+
+[project.urls]
+Homepage = "https://github.com/seongho-code/opendocs-hwp"
+Source = "https://github.com/seongho-code/opendocs-hwp"
+Issues = "https://github.com/seongho-code/opendocs-hwp/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

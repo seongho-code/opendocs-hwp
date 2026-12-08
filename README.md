@@ -1,7 +1,63 @@
 # opendocs-hwp
 
-한글과컴퓨터 한글 문서를 공개된 자료만으로 **쓰는(생성·저장)** 라이브러리입니다.
-새 문서를 HWPX(OWPML)와 HWP 5.0(.hwp)으로 쓰고, 기존 HWPX·HWP 5.0 문서를 읽고 고쳐 저장합니다.
+한글(HWP·HWPX) 문서를 **공개된 자료만으로** 만들고, 읽고, 고치는 순수 Python 라이브러리와 편집기입니다.
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+
+![브라우저 편집기에서 연 HWPX 문서](https://raw.githubusercontent.com/seongho-code/opendocs-hwp/main/docs/images/editor.png)
+
+<sub>브라우저 편집기(`opendocs-hwp edit`)에서 연 문서입니다. 이 문서도 아래 API로 만들었고, 한글 뷰어에서도 같은 모양으로 열립니다.</sub>
+
+- **새 문서 쓰기**: HWPX(OWPML)와 HWP 5.0(.hwp)으로 씁니다. 글자·문단 모양, 스타일, 표, 그림, 머리말·꼬리말, 각주·미주, 글머리표·번호
+- **기존 문서 고치기**: 한글로 만든 .hwp·.hwpx 양식을 열어 글자를 바꾸고 누름틀과 표를 채웁니다. 건드리지 않은 부분은 원본 바이트 그대로 둡니다
+- **변환**: HWP 5.0 ↔ HWPX, HWP 3.0 → HWPX, DOCX·ODT·HTML·Markdown·TXT로 내보내기와 가져오기
+- **편집기**: 한글과 비슷한 메뉴·리본을 갖춘 WYSIWYG 편집기를 브라우저나 맥 앱에서 씁니다. 표·그림·수식·차트·변경 추적·메일 머지까지
+- **의존성 없음**: Python 3.10 이상의 표준 라이브러리만 씁니다
+
+## 빠르게 시작하기
+
+```sh
+pip install git+https://github.com/seongho-code/opendocs-hwp
+```
+
+새 문서 만들기:
+
+```python
+from opendocs_hwp import HwpxDocument
+
+doc = HwpxDocument()
+doc.add_paragraph("회의록", align="center", size=16, bold=True)
+p = doc.add_paragraph("일시: 2026년 12월 8일  ")
+p.add_run("장소: 3층 회의실", color="#1F5FBF")
+doc.add_table(2, 3, data=[["안건", "담당", "기한"], ["예산안 검토", "홍길동", "12/15"]], header_rows=1)
+doc.save("회의록.hwp")            # 확장자가 .hwpx면 HWPX로 저장
+```
+
+한글로 만든 양식 채우기:
+
+```python
+from opendocs_hwp import HwpFile      # .hwpx 문서는 HwpxFile
+
+doc = HwpFile.open("신청서.hwp")
+doc.fields["성명"] = "홍길동"          # 누름틀 채우기
+doc.replace_text("0000년", "2026년")
+doc.save("신청서_홍길동.hwp")
+```
+
+명령줄:
+
+```sh
+opendocs-hwp edit 문서.hwp                # 편집기 열기 (파일 없이 실행하면 새 문서)
+opendocs-hwp convert 문서.hwp 문서.hwpx    # .hwp ↔ .hwpx, .docx, .odt, .md, .html, .txt
+opendocs-hwp text 문서.hwp                 # 본문 글자 뽑기
+```
+
+**English** — opendocs-hwp writes, reads and edits Hancom Hangul (한글) word-processor documents, HWPX (OWPML, KS X 6101)
+and HWP 5.0, in pure Python, built only from Hancom's published format documents. It converts between HWP, HWPX, DOCX,
+ODT, HTML and Markdown, and comes with a browser-based WYSIWYG editor. No runtime dependencies.
+Hangul, HWP and Hancom are trademarks of Hancom Inc.; this project is independent of Hancom.
 
 > 본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
@@ -11,11 +67,10 @@
 Apache License 2.0으로 배포합니다([LICENSE](LICENSE), [NOTICE](NOTICE)). 한글, HWP, 한컴은 한글과컴퓨터의 상표이며,
 이 프로젝트는 한글과컴퓨터와 관계없는 독립 프로젝트입니다.
 
-## 설치
-
-Python 3.10 이상, 런타임 의존성 없음(표준 라이브러리만 사용).
+## 개발용 설치
 
 ```sh
+git clone https://github.com/seongho-code/opendocs-hwp && cd opendocs-hwp
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev,crosscheck]"   # crosscheck: 교차 검증용 python-hwpx
 ```
@@ -30,7 +85,8 @@ python3 -m venv .venv
 쓸 수 있으며, 문서는 밖으로 보내지 않습니다. 끝내려면 터미널에서 Ctrl+C를 누릅니다.
 `--port N`으로 포트를 정하고, `--no-browser`이면 주소만 출력합니다.
 
-지금 되는 것(1단계):
+<details>
+<summary><b>편집기에서 되는 것 (전체 목록)</b></summary>
 
 - 쪽 단위 표시: 용지·여백, 글자·문단 모양, 표(병합·테두리·배경·제목 행 반복·쪽 넘김), 그림, 글상자·도형,
   캡션, 머리말/꼬리말(양쪽·홀수·짝수), 쪽 번호, 각주·미주, 글머리표·문단 번호, 쪽 테두리/배경
@@ -139,6 +195,8 @@ python3 -m venv .venv
   단계 편집, JSON 내보내기·가져오기(허용된 명령만). 이 브라우저 안에만 저장
 - 문서 탭: 문서마다 되돌리기·선택·화면 위치·확대·찾기·자동 저장을 따로 둠, 닫을 때 저장 물음, 새로 고침하면 탭 되살림, 창 메뉴(문서 목록·다음/이전·닫기),
   Ctrl+Tab(또는 Alt+PageDown/PageUp)으로 옮김. 보기 > 창 나누기(가로·세로): 한 문서를 두 칸에서 따로 스크롤·확대
+
+</details>
 
 macOS에서는 Ctrl 대신 ⌘를 누릅니다.
 
@@ -423,6 +481,11 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 
 ## 현재 상태
 
+확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
+
+<details>
+<summary><b>기능별 확인 상태 (표)</b></summary>
+
 | 항목 | 상태 |
 |---|---|
 | 텍스트 문단, 글자 모양(굵게·기울임·밑줄·취소선·크기·색·글꼴·위/아래 첨자) | 한글 뷰어(macOS)에서 표시 확인 |
@@ -497,7 +560,7 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 | 브라우저 편집기: 동영상 개체, 글상자 연결 보존 | 두 형식·변환에서 확인, 한글 뷰어에서 두 형식 모두 포스터·재생 단추 표시. HWPX 요소는 한글이 쓴 표본(hwpxlib SimpleVideo.hwpx)과 같은 이름. 연결(파일 밖) 동영상은 HWP 5.0에서 LINK BinData로 쓰고 읽으며, 한글 뷰어에서 포스터·재생 단추 표시 확인 |
 | 브라우저 편집기: 매크로, 문서 탭·창 나누기 | 헤드리스 Chrome 시험(문서 파일 형식과 무관) |
 
-확인 환경: Hancom Office HWP Viewer(macOS). 한글 편집기(Windows 2020/2022/2024)에서의 확인은 아직입니다.
+</details>
 
 ## 구조
 
@@ -592,6 +655,9 @@ macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, �
 .venv/bin/python -m pytest
 ```
 
+<details>
+<summary><b>시험 파일별 설명</b></summary>
+
 `tests/test_crosscheck.py`는 독립 구현체(python-hwpx)로 결과물을 다시 읽어 교차 검증하고,
 `tests/test_hwp5.py`는 복합 파일 출력을 olefile로 다시 읽어 봅니다(`crosscheck` 의존성).
 `tests/test_hwp5_writer.py`는 새 HWP 5.0 문서의 레코드 배치(한글 뷰어로 확인한 값)와 검증·다시 읽기를 시험합니다.
@@ -628,6 +694,9 @@ macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, �
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
 입력·한글 조합·되돌리기·셀 편집·서식·목록·찾기·인쇄·줄 나눔·다단·저장을 시험합니다
 (Chrome이 없으면 건너뜀, 다른 위치면 `OPENDOCS_HWP_CHROME`에 경로 지정).
+
+</details>
+
 한글이 저장한 문서는 저장소에 넣지 않습니다. 가지고 있는 `.hwpx`/`.hwp` 파일로 읽기·수정·변환을 시험하려면 폴더를 지정합니다.
 
 ```sh
