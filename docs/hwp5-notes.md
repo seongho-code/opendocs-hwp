@@ -161,10 +161,11 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 캡션 `LIST_HEADER` 30바이트: 8바이트 목록 헤더, 속성 u32(bit0~1 왼·오·위·아래, bit2 폭 전체), 캡션 폭 u32, 간격 u16, 글 폭 u32, 0 8바이트. 표·그림·도형·수식 모두 `CTRL_HEADER` 바로 뒤.
 - 그림 테두리: `SHAPE_COMPONENT_PICTURE` 앞의 (색, 굵기 i32, 선 속성)을 HWPX `lineShape`로 채우고, 끝의 투명도 바이트는 `lineShape alpha`입니다(테두리가 있을 때). 테두리가 없는 그림은 이 바이트에 그림 자체의 투명도(`hc:img@alpha`)를 담습니다 [추정, editor-notes.md "그림 속성"].
 
-### 아직 옮기지 않는 것
+### 옮기지 못하는 것과 확인하지 못한 것
 
-변경 추적(`insertBegin` 등), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
-화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
+셀 필드 이름(`hp:tc@name`)은 `LIST_HEADER` 안의 저장 위치를 몰라 쓰지 않고 `warnings`에 알립니다. 셀 영역(`hp:cellzone`)은 `TABLE` 레코드의 영역 수와
+(시작 열, 시작 행, 끝 열, 끝 행, 테두리/배경) u16 다섯 개로 씁니다 [스펙 표 79]. 문서 정보는 `\005HwpSummaryInformation`에 씁니다(속성 id는 app/docinfo.py).
+변경 추적·연결선·글맵시·그림자는 옮기지만(아래 절) 샘플이 없어 배치는 [추정]이고, 화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
 
 ### OLE 개체와 차트
 
@@ -183,9 +184,6 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - [추정] 그림자: SHAPE_COMPONENT 끝의 22바이트 블록. 종류는 `SHADOW_TYPES` 순서, 알파는 뒤 6바이트의 첫 바이트. 이전의 "도형 그림자" HwpError와 변환기의 "그림자 종류 0 아님"
   오류는 없앴다(`hwp5/shape_ext.py`, `writer.py`, `to_hwpx_objects.py`). 연결선·글맵시·그림자는 어떤 샘플에도 없어 뷰어 확인 전까지는 추정이다.
 - HWPX→HWP→HWPX 왕복은 호·곡선·다각형·묶음·연결선·그림자·글맵시를 같은 모델로 되돌린다(tests/test_editor_draw3.py).
-
-OLE(`hp:ole`), 연결선·글맵시, 도형 그림자(`hp:shadow`가 `NONE`이 아닌 것: 종류 값을 확인할 파일이 없음),
-화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
 
 ## 변경 추적 (trackChange)
 

@@ -10,7 +10,7 @@ HwpFile.open("문서.hwp").to_hwpx()
 ```
 
 명령줄은 `opendocs-hwp convert IN.hwp OUT.hwpx`, 편집기는 HWP 문서를 "다른 이름으로" `.hwpx`에 저장할 수 있습니다
-(모델을 HWP 바이트에 적용 → 변환 → `validate_hwpx` → 임시 파일 후 교체). 변환할 수 없는 내용은 `HwpError`로 알리고 조용히 버리지 않습니다.
+(모델을 HWP 바이트에 적용 → 변환 → `validate_hwpx` → 임시 파일 후 교체). 변환할 수 없는 내용은 `HwpError`로 알리고, 근사하거나 뺀 것은 경고(`convert_ex`)로 돌려주며 편집기는 저장한 뒤 그 목록을 보여 줍니다.
 
 ## 구성
 
@@ -22,7 +22,7 @@ HwpFile.open("문서.hwp").to_hwpx()
 
 ## 검증 (tests/test_hwp5_to_hwpx.py)
 
-hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모두 변환해 `validate_hwpx == []`를 확인하고, HWPX 어댑터로 연 모델을
+hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모두 변환해 `validate_hwpx == []`를 확인하고, HWPX 어댑터로 연 모델을 반대 방향(`writer.py`)도 문서 정보(content.hpf → `HwpSummaryInformation`)와 표의 셀 영역(`cellzone`)을 옮기고, 셀 필드 이름은 HWP 5.0의 저장 위치를 몰라 경고합니다(`hwpx_to_hwp(..., warnings=[])`).
 원본의 HWP5 어댑터 모델과 비교합니다(본문, 문단 수, 글자·문단 모양, 컨트롤 종류, 크기·위치, 목록 구조). 두 어댑터의 표기 차이만 `normalize`에서 맞춥니다.
 - 그림 id: HWP는 BinData 저장소 번호, HWPX는 manifest id라 내용 해시로 비교.
 - 실수 반올림(행렬), 쓰지 않는 취소선 모양, 이름 없는 필드(`%unk`, `%smr`)의 표기, 호/곡선의 `closed`(HWPX 어댑터가 보이지 않음).
@@ -44,9 +44,9 @@ hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모�
 ## 한계
 
 - 차트: 저장소에 `OOXMLChartContents`가 있으면 `hp:switch > hp:case(ooxmlchart 이름공간) > hp:chart(chartIDRef="Chart/chartN.xml")`와 같은 내용의 부품 `Chart/chartN.xml`로 옮기고, `hp:default`에 옛 방식 `hp:ole`을 남깁니다 [관찰: 한글 2024가 저장한 형태, hwpx-docs 프로젝트의 CH01~CH14 노트]. 부품은 `content.hpf`에 올리지 않습니다(한글도 올리지 않음). 옛 `Contents` 스트림만 있는 차트(한글 Neo의 VtChart)는 읽을 수 있는 OOXML이 없어 그냥 OLE 개체로 둡니다 [관찰: basic_차트.hwp].
-- 그림자 종류가 0이 아닌 도형은 값을 확인한 샘플이 없어 `HwpError`입니다.
+- 그림자 종류 값이 알려진 표(`shape_ext.SHADOW_TYPES`)에 없는 도형은 `HwpError`입니다.
 - 금칙 문자 표, 호환 레이아웃 플래그는 옮기지 않고 경고합니다(샘플에는 모두 0이거나 기본값).
 - 변경 추적은 옮깁니다: DocInfo 96/97 레코드를 `hh:trackChanges`/`hh:trackChangeAuthors`로, 본문 코드 5/6 표시를 `hp:insertBegin` 등으로 바꿉니다(배치는 [추정], hwp5-notes.md 참고).
 - 파일 밖에 연결된 그림(링크 BinData)을 쓰는 그림 컨트롤은 `HwpError`, 채우기에 쓰였으면 버리고 경고.
-- 암호/배포용/DRM 문서는 읽을 수 없습니다.
+- 암호/DRM 문서는 읽을 수 없습니다. 배포용 문서는 읽지만, 복사·인쇄 제한이 있으면 변환하지 않습니다(hwp5-notes.md "배포용 문서").
 - 샘플에 없는 레코드(탭 문자, 메모 모양 등)는 스펙대로 만들었지만 실제 파일로 확인하지 못했습니다.
