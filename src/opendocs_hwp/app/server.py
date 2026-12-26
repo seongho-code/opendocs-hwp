@@ -91,7 +91,7 @@ from ..hwp5 import records as R
 from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
-from ..hwp5.to_hwpx import convert as hwp_to_hwpx
+from ..hwp5.to_hwpx import convert_ex as hwp_to_hwpx_ex
 from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
@@ -133,6 +133,14 @@ def distribution_notice(info) -> str:
                 "'다른 이름으로 저장'으로 일반 문서 사본을 만들 수 있습니다.")
     return ("배포용 문서입니다. 복사·인쇄 제한이 설정되어 있어 읽기 전용으로 열었고, "
             "복사, 인쇄, 저장과 다른 형식으로 변환할 수 없습니다.")
+
+
+def _left_out(warnings: list[str]) -> str:
+    """The end of an "opened as a copy" notice: what the converter approximated or left out, by name."""
+    if not warnings:
+        return ""
+    more = f" 외 {len(warnings) - 5}건" if len(warnings) > 5 else ""
+    return f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건 - {' / '.join(warnings[:5])}{more})"
 
 
 class OpenDocument:
@@ -347,8 +355,7 @@ class Session:
         except Exception as exc:  # a damaged HWP 3.0 file: whatever the reader raises is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx", base)
-        doc.notice = ("HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
-                      + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
+        doc.notice = "HWP 3.0 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다." + _left_out(warnings)
         return doc
 
     def _open_office(self, target: Path, raw: bytes, kind: str) -> OpenDocument:
@@ -362,8 +369,7 @@ class Session:
         except Exception as exc:  # a damaged or hostile file: whatever the converters raise is "cannot open"
             raise ApiError(f"cannot open {target.name}: {exc}") from None
         doc = self._add(adapter, None, target.stem + ".hwpx", "hwpx", data)
-        doc.notice = (f"{label} 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다."
-                      + (f" (일부 내용은 근사하거나 생략했습니다: {len(warnings)}건)" if warnings else ""))
+        doc.notice = f"{label} 문서를 HWPX로 변환해 열었습니다. 저장하지 않은 새 문서이며, 원본 파일은 바뀌지 않습니다." + _left_out(warnings)
         return doc
 
     def export_office(self, doc: OpenDocument, model: dict, path: str, fmt: str | None = None) -> dict:
@@ -450,8 +456,10 @@ class Session:
             if doc.distribution is not None and not (doc.distribution.copy_allowed and doc.distribution.convert_allowed):
                 raise ApiError("이 배포용 문서는 복사 제한이 있어 다른 형식으로 저장할 수 없습니다.")
             assets: dict[str, bytes] = {}
+            warnings: list[str] = []
             try:
-                data = fmt.module("export").export(model, assets=assets, name=target.stem, binary=doc.adapter.binary, **options)
+                data = fmt.module("export").export(model, assets=assets, name=target.stem, binary=doc.adapter.binary,
+                                                   warnings=warnings, **options)
             except (ValueError, TypeError) as exc:
                 raise ApiError(f"cannot export: {exc}") from None
             except Exception as exc:  # noqa: BLE001 - whatever an odd model does to the exporter is a 400
@@ -474,7 +482,8 @@ class Session:
             _write_atomically(target, data)
         except OSError as exc:
             raise ApiError(f"cannot write {target.name}: {exc.strerror or exc}") from None
-        return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data)}
+        return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data),
+                "count": len(warnings), "warnings": warnings[:20]}
 
     def _backup(self, target: Path) -> None:
         """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""
@@ -613,8 +622,12 @@ class Session:
                                       author=version["author"], desc=version["desc"])
                     adapter_bytes = doc.adapter.to_bytes()
                     data = adapter_bytes
+                    warnings: list[str] = []  # what the other format could not hold: the answer says it
                     if save_format != doc.adapter.format:
-                        data = hwpx_to_hwp(data) if save_format == "hwp" else hwp_to_hwpx(data)
+                        if save_format == "hwp":
+                            data = hwpx_to_hwp(data, warnings=warnings)
+                        else:
+                            data, warnings = hwp_to_hwpx_ex(data)
                     if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
                         data = PV.set_flag_bytes(data, want_private)
                 except (EditError, HwpError, H.HistoryError, KeyError, TypeError) as exc:
@@ -650,7 +663,7 @@ class Session:
             self.store.clear(old_key)
             self.store.clear(self.autosave_key(doc))
             self._remember(target)
-            return doc.info() | {"created": created} | ({"styleMap": style_map} if style_map else {}) | (
+            return doc.info() | {"created": created} | ({"warnings": warnings[:20], "count": len(warnings)} if warnings else {}) | ({"styleMap": style_map} if style_map else {}) | (
                 {"history": [v.json() for v in H.list_versions(container(doc.adapter))]} if version is not None else {})
 
     def _hwp_track_choice(self, doc: OpenDocument, model: dict, save_format: str, choice: str | None,
@@ -774,8 +787,9 @@ class Session:
                 try:
                     doc.adapter.apply(model)
                     data = doc.adapter.to_bytes()
+                    warnings: list[str] = []
                     if doc.adapter.format != "hwp":
-                        data = hwpx_to_hwp(data)
+                        data = hwpx_to_hwp(data, warnings=warnings)
                     data = make_distribution(data, password=password or None, no_print=bool(no_print), no_copy=bool(no_copy))
                 except (EditError, HwpError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
@@ -787,7 +801,8 @@ class Session:
                 self._roll_back(doc, state)  # the editor keeps its unsaved edits: nothing was saved as this document
             self._remember(target)
             return {"path": str(target.resolve()), "name": target.name, "format": "hwp", "noPrint": bool(no_print),
-                    "noCopy": bool(no_copy), "passwordSet": bool(password)}
+                    "noCopy": bool(no_copy), "passwordSet": bool(password)} | (
+                        {"warnings": warnings, "count": len(warnings)} if warnings else {})
 
     # -- 메일 머지 (app/merge.py) --
 
@@ -923,12 +938,18 @@ class Session:
             raise ApiError("format must be hwpx or hwp")
         used = {c.name.rsplit(".", 1)[0].lower() for c in target.iterdir() if c.suffix.lower() in (".hwp", ".hwpx")}
         files = []
+        lost: list[str] = []  # what converting a record to the other format could not keep (each once)
         index = data.fields.index(name_field) if name_field is not None else None
         for n, row in enumerate(rows):
             out = MG.merge_one(template, load, data.fields, row, missing)
             if out_format != template_format:
                 try:
-                    out = hwpx_to_hwp(out) if out_format == "hwp" else hwp_to_hwpx(out)
+                    said: list[str] = []
+                    if out_format == "hwp":
+                        out = hwpx_to_hwp(out, warnings=said)
+                    else:
+                        out, said = hwp_to_hwpx_ex(out)
+                    lost += [w for w in said if w not in lost]
                 except (HwpError, KeyError, TypeError, ValueError) as exc:
                     raise ApiError(f"cannot convert record {n + 1} to {out_format}: {exc}") from None
             issues = validate_hwpx(out) if out_format == "hwpx" else validate_hwp(out)
@@ -940,7 +961,7 @@ class Session:
             _write_atomically(path, out)
             files.append({"name": path.name, "path": str(path)})
         return {"count": len(files), "files": files, "folder": str(target.resolve()),
-                "warnings": self._merge_warnings(warnings, missing, data.fields, names)}
+                "warnings": self._merge_warnings(warnings + lost, missing, data.fields, names)}
 
     # -- 문서 비교 (app/compare.py) and 스타일 가져오기/내보내기 (app/styleio.py) --
 

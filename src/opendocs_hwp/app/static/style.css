@@ -191,6 +191,7 @@ textarea.ime {
   line-height: 1.45;
 }
 .toast.error { background: #b42318; }
+.toast.warn { background: #92400e; white-space: pre-line; cursor: pointer; }
 
 dialog {
   border: 1px solid var(--line);

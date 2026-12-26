@@ -40,7 +40,8 @@ export async function openDistributionDialog(ctx) {
       if (pw.value !== pw2.value) return '암호와 암호 확인이 다릅니다.';
       const body = { model: editor.serialize(), path: file, password: pw.value, noPrint: noPrint.checked, noCopy: noCopy.checked };
       ctx.call('POST', `/api/doc/${info.id}/distribution`, body)
-        .then(res => ctx.toast(`${res.name}을(를) 배포용 문서로 저장했습니다.`))
+        .then(res => ctx.toast(`${res.name}을(를) 배포용 문서로 저장했습니다.${(res.warnings || []).map(w => `\n· ${w}`).join('')}`,
+          res.warnings?.length ? 'warn' : 'info'))
         .catch(err => ctx.toast(err.message, 'error'));
       return null;
     },

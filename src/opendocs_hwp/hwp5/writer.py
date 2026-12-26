@@ -633,6 +633,7 @@ class SectionWriter:
         self.fields: dict[str, tuple[bytes, int, int]] = {}  # field id → (control id, other byte, attribute)
         self.memos: list[tuple[int, list[R.Record]]] = []  # 한글's memos: (number, MEMO_LIST, LIST_HEADER and paragraphs)
         self.memo_ends: dict[str, int] = {}  # field id of a memo → its number
+        self.cell_names = 0
 
     def records(self, sec: ET.Element) -> list[R.Record]:
         paragraphs = sec.findall(HP + "p")
@@ -1475,7 +1476,11 @@ class SectionWriter:
         attr |= (1 if tbl.get("repeatHeader") == "1" else 0) << 2
         table_data = struct.pack("<IHHH4H", attr, n_rows, n_cols, _int(tbl.get("cellSpacing")), *margins)
         table_data += b"".join(struct.pack("<H", len(tr.findall(HP + "tc"))) for tr in rows)
-        table_data += struct.pack("<HH", self.info.border_fill_id(tbl.get("borderFillIDRef"), 1), 0)
+        zones = tbl.findall(HP + "cellzoneList/" + HP + "cellzone")  # [스펙 표 79] start col, row, end col, row, fill
+        table_data += struct.pack("<HH", self.info.border_fill_id(tbl.get("borderFillIDRef"), 1), len(zones))
+        for z in zones:
+            table_data += struct.pack("<5H", *(_int(z.get(k)) for k in ("startColAddr", "startRowAddr", "endColAddr", "endRowAddr")),
+                                      self.info.border_fill_id(z.get("borderFillIDRef"), 1))
         out = ([_rec(R.TAG_CTRL_HEADER, 0, self.object_common(tbl, _cid("tbl "), 2))] + self.caption(tbl)
                + [_rec(R.TAG_TABLE, 1, table_data)])
         for tr in rows:
@@ -1484,6 +1489,7 @@ class SectionWriter:
         return out
 
     def cell(self, tc: ET.Element) -> list[R.Record]:
+        self.cell_names += bool(tc.get("name"))  # where 한글 keeps a cell's field name in LIST_HEADER is not known
         sub = tc.find(HP + "subList")
         paragraphs = sub.findall(HP + "p") if sub is not None else []
         addr, span, size, margin = (tc.find(HP + k) for k in ("cellAddr", "cellSpan", "cellSz", "cellMargin"))
@@ -1708,13 +1714,37 @@ def _carry_history(pkg: HwpxPackage, cfb: CompoundFile) -> None:
         H.copy_versions(H.wrap(pkg), H.wrap(cfb))
 
 
+def _summary_info(pkg: HwpxPackage, cfb: CompoundFile) -> None:
+    """문서 정보 (title, author, ... and the two dates) from content.hpf into ``\\005HwpSummaryInformation``."""
+    from types import SimpleNamespace
+
+    from ..app import docinfo as DI
+
+    meta = DI.hwpx_export(SimpleNamespace(package=pkg)) or {}
+    summary = DI.new_summary()
+    for key, pid in sorted({**DI.STRING_IDS, **DI.DATE_IDS}.items(), key=lambda kv: kv[1]):
+        value = meta.get(key)
+        if not value:
+            continue
+        if key in DI.STRING_IDS:
+            summary.set(pid, DI.encode_string(value))
+        else:
+            try:
+                summary.set(pid, DI.encode_time(value))
+            except (ValueError, struct.error):  # a date in another shape: better none than a wrong one
+                pass
+    if summary.props:
+        cfb.write(DI.SUMMARY, summary.to_bytes())
+
+
 def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = True,
-                track_changes: str = "keep") -> bytes:
+                track_changes: str = "keep", warnings: list[str] | None = None) -> bytes:
     """Translate an HWPX package (ours, or one with the same elements) to HWP 5.0 bytes.
 
     ``track_changes`` says what happens to tracked changes (``hp:insertBegin`` ... ``hp:deleteEnd``): "keep"
     writes the author/change records and the marks (layouts [추정], see hwp5/track.py), "final" writes the text as
     if every change were accepted (deleted text left out), "original" as if every change were rejected.
+    ``warnings``, when a list is given, gets what the HWP 5.0 file could not hold.
     """
     if track_changes not in ("keep", "final", "original"):
         raise ValueError("track_changes must be 'keep', 'final' or 'original'")
@@ -1768,5 +1798,8 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     preview = "Preview/PrvText.txt"
     if preview in pkg:
         cfb.write("PrvText", pkg.read(preview).decode("utf-8", "replace").encode("utf-16-le"))
+    _summary_info(pkg, cfb)
     _carry_history(pkg, cfb)
+    if warnings is not None and writer.cell_names:
+        warnings.append(f"셀 필드 이름 {writer.cell_names}개는 HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다).")
     return cfb.to_bytes()

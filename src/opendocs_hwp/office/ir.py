@@ -158,7 +158,31 @@ class Bookmark:
     name: str
 
 
-Inline = Union[Text, Tab, Br, Image, Note, NoteRef, PageField, Link, Bookmark]
+@dataclass
+class Ruby:
+    """덧말: ``base`` with the small ``text`` above it (Word and ODF ruby)."""
+
+    base: str
+    text: str
+    fmt: CharFmt = field(default_factory=CharFmt)
+
+
+@dataclass
+class CommentStart:
+    """A 메모 (Word comment, ODF annotation): its range begins here and runs to the ``CommentEnd`` of the same id."""
+
+    id: int
+    author: str = ""
+    date: str = ""  # local time, "YYYY-MM-DD HH:MM[:SS]" or ""
+    blocks: list = field(default_factory=list)
+
+
+@dataclass
+class CommentEnd:
+    id: int
+
+
+Inline = Union[Text, Tab, Br, Image, Note, NoteRef, PageField, Link, Bookmark, CommentStart, CommentEnd, Ruby]
 
 
 # -- blocks ---------------------------------------------------------------------------------------------------------
@@ -282,6 +306,19 @@ class Doc:
     def warn(self, msg: str) -> None:
         if msg not in self.warnings and len(self.warnings) < 200:
             self.warnings.append(msg)
+
+
+#: the most characters a 덧말 (and its 본말) holds (app/textobj.py TEXT_MAX)
+RUBY_MAX = 200
+
+
+def ruby_or_text(base: str, text: str, fmt: CharFmt) -> list:
+    """The inline items for ruby: a 덧말 when 한글 can hold it, else the base text (and the small one in brackets)."""
+    base, text = ("".join(c for c in s if c >= " " and c != "\x7f") for s in (base, text))
+    if base and text and len(base) <= RUBY_MAX and len(text) <= RUBY_MAX:
+        return [Ruby(base, text, fmt)]
+    plain = f"{base}({text})" if base and text else base or text
+    return [Text(plain, fmt)] if plain else []
 
 
 def walk_inlines(inlines: list):

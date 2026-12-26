@@ -465,10 +465,14 @@ class _Odt:
         if depth > MAX_DEPTH:
             self.skip("너무 깊게 중첩된 내용")
             return
+        held: list = []  # pictures anchored to the page: they stand between the paragraphs and join the next one
         for el in elements:
             name = local(el.tag)
             if name in ("p", "h"):
-                yield from self.paragraph(el, depth, list_id, level)
+                for block, master in self.paragraph(el, depth, list_id, level):
+                    if held and isinstance(block, ir.Paragraph):
+                        block.inlines[:0], held = held, []
+                    yield block, master
             elif name == "list":
                 lid = el.get(q("text", "style-name")) or list_id
                 lvl = level + 1
@@ -484,8 +488,23 @@ class _Odt:
             elif name in ("tracked-changes", "sequence-decls", "variable-decls", "user-field-decls", "forms", "soft-page-break",
                           "alphabetical-index-auto-mark-file", "dde-connection-decls"):
                 pass
-            elif name in ("frame",):
-                pass
+            elif name in ("frame", "g", "a"):  # anchored to the page: outside every paragraph
+                frames = [el] if name == "frame" else [f for f in el if local(f.tag) == "frame"]
+                if len(frames) < len(el) and name == "g":
+                    self.skip("도형/개체")
+                for frame in frames:
+                    pending: list = []
+                    before = len(held)
+                    self.frame(frame, held, pending, depth, ir.CharFmt(), anchored="page")
+                    if pending or len(held) > before:
+                        self.doc.warn("쪽에 고정한 그림·글상자는 가까운 문단에 놓았습니다(위치가 다를 수 있습니다)")
+                    for block in pending:
+                        yield block, None
+            elif name in ("rect", "custom-shape", "ellipse", "line", "connector", "polygon", "polyline", "path", "control"):
+                self.skip("도형/개체")
+
+        if held:  # nothing follows: a paragraph of their own
+            yield ir.Paragraph(self.doc.default_style, ir.ParaFmt(), held), None
 
     def table_master(self, el: ET.Element) -> str | None:
         st = self.st.by.get(("table", el.get(q("table", "style-name"), "")))
@@ -536,7 +555,7 @@ class _Odt:
         extra = own_c.diff(self.doc.default_char.over(style.char)) if ("paragraph", sname or "") in self.st.auto else ir.CharFmt()
         if not extra.empty():
             for it in ir_inlines(inl):
-                if isinstance(it, (ir.Text, ir.Tab, ir.Br, ir.PageField)):
+                if isinstance(it, (ir.Text, ir.Tab, ir.Br, ir.PageField, ir.Ruby)):
                     it.fmt = extra.over(it.fmt)
         brk = None
         if direct.break_before:
@@ -594,6 +613,10 @@ class _Odt:
                 out.append(ir.PageField("pages", "decimal", fmt))
             elif n == "frame":
                 self.frame(ch, out, pending, depth, fmt)
+            elif n == "ruby":
+                said = ["".join(part.itertext()) if part is not None else ""
+                        for part in (ch.find(q("text", "ruby-base")), ch.find(q("text", "ruby-text")))]
+                out.extend(ir.ruby_or_text(said[0], said[1], fmt))
             elif n in ("annotation", "annotation-end", "tracked-changes", "change", "change-start", "change-end", "soft-page-break",
                        "bookmark-end", "reference-mark", "reference-mark-start", "reference-mark-end", "index-mark", "toc-mark"):
                 pass
@@ -612,7 +635,7 @@ class _Odt:
         blocks = [b for b, _m in self.blocks(list(body), depth + 1)] if body is not None and depth < MAX_DEPTH else []
         out.append(ir.Note("endnote" if cls == "endnote" else "footnote", blocks))
 
-    def frame(self, fr: ET.Element, out: list, pending: list, depth: int, fmt: ir.CharFmt) -> None:
+    def frame(self, fr: ET.Element, out: list, pending: list, depth: int, fmt: ir.CharFmt, anchored: str = "as-char") -> None:
         w = length_hu(fr.get(q("svg", "width"))) or 0
         h = length_hu(fr.get(q("svg", "height"))) or 0
         tb = fr.find(q("draw", "text-box"))
@@ -652,7 +675,7 @@ class _Odt:
             desc = fr.find(q("svg", "title"))
         if desc is not None and desc.text:
             image.alt = desc.text
-        anchor = fr.get(q("text", "anchor-type"), "as-char")
+        anchor = fr.get(q("text", "anchor-type"), anchored)
         if anchor != "as-char":
             gs = self.st.by.get(("graphic", fr.get(q("draw", "style-name"), "")))
             gp = gs.find(q("style", "graphic-properties")) if gs is not None else None

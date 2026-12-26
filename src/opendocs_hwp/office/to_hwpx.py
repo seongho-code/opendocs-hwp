@@ -58,6 +58,15 @@ class _FieldBegin:
         return Element("hp:ctrl", children=[begin])
 
 
+class _Dutmal:
+    def __init__(self, base: str, text: str) -> None:
+        self.base, self.text = base, text
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        return Element("hp:dutmal", {"posType": "TOP", "szRatio": 0, "option": 0, "styleIDRef": 0, "align": "CENTER"},
+                       [Element("hp:mainText", children=[self.base]), Element("hp:subText", children=[self.text])])
+
+
 class _FieldEnd:
     def __init__(self, fid: int) -> None:
         self.fid = fid
@@ -252,6 +261,8 @@ class _Builder:
             if isinstance(it, ir.Text):
                 if it.text:
                     run_for(it.fmt).content.append(it.text)
+            elif isinstance(it, ir.Ruby):
+                run_for(it.fmt).content.append(_Dutmal(it.base, it.text))
             elif isinstance(it, ir.Tab):
                 run_for(it.fmt).content.append(Tab())
             elif isinstance(it, ir.Br):

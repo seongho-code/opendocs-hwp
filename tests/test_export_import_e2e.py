@@ -8,6 +8,7 @@ import json
 
 import pytest
 from cdp import find_chrome
+from test_convert_losses import source
 from test_editor_e2e import Page, chrome, sample, server  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
@@ -91,4 +92,18 @@ def test_open_markdown_and_html(server, chrome, tmp_path, name, text, first):
     assert chrome.js(f"editor.doc.sections[0].paragraphs[0].items.map(i => i.t || '').join('').includes({json.dumps(first)})")
     assert chrome.js("document.body.innerText").count(name.split(".")[0] + ".hwpx") >= 1
     assert (tmp_path / name).read_text(encoding="utf-8") == text
+    assert page.errors() == []
+
+
+def test_what_a_save_or_export_left_out_is_listed(server, chrome, tmp_path):
+    path = tmp_path / "lossy.hwpx"
+    path.write_bytes(source())  # a cell with a field name, which HWP 5.0 cannot keep
+    page = Page(chrome, server, path)
+    for name, said in (("lossy.hwp", "셀 필드 이름 1개"), ("lossy.txt", None)):
+        open_save_as(chrome)
+        choose(chrome, name)
+        chrome.js("document.querySelector('#fd-ok').click(); 1")
+        chrome.wait(f"document.querySelector('#toasts').textContent.includes({json.dumps(name)})")
+        if said:
+            chrome.wait(f"(document.querySelector('.toast.warn') || {{}}).textContent?.includes({json.dumps(said)})")
     assert page.errors() == []

@@ -208,6 +208,14 @@ class _Writer:
                 cls = "footnote" if it.kind == "footnote" else "endnote"
                 out.append(f'<text:note text:id="{cls[:3]}{self.note_n}" text:note-class="{cls}"><text:note-citation>{self.note_n}</text:note-citation>'
                            f'<text:note-body>{body}</text:note-body></text:note>')
+            elif isinstance(it, ir.CommentStart):
+                master, self.master_for_next = self.master_for_next, None  # (the page style belongs to the body)
+                body = self.blocks(it.blocks, in_note=True)
+                self.master_for_next = master
+                date = f'<dc:date>{attr(it.date.replace(" ", "T") + (":00" if len(it.date) == 16 else ""))}</dc:date>' if len(it.date) >= 16 else ""
+                out.append(f'<office:annotation office:name="memo{it.id}"><dc:creator>{esc(it.author)}</dc:creator>{date}{body}</office:annotation>')
+            elif isinstance(it, ir.CommentEnd):
+                out.append(f'<office:annotation-end office:name="memo{it.id}"/>')
             elif isinstance(it, ir.NoteRef):
                 pass
             elif isinstance(it, ir.PageField):

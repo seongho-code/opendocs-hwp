@@ -174,6 +174,7 @@ class Doc:
     base_size: float = 10.0  # pt, of the body text
     base_face: str = ""
     skipped: list[str] = field(default_factory=list)  # kinds of objects that could not be written (shapes, charts ...)
+    warnings: list[str] = field(default_factory=list)  # what the reader should be told was left out or changed
 
 
 def inline_text(inlines: list[Inline]) -> str:

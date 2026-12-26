@@ -12,14 +12,17 @@ fuzzed file), and a thing it does not know is skipped and counted in ``Doc.skipp
 from __future__ import annotations
 
 import re
+import copy
 from typing import Any, Callable
 
+from ..app import track as TRACK
 from ..docir import (Box, Br, Cell, Doc, Equation, Image, Link, ListInfo, Note, NoteRef, Para, PLAIN, Ruby, Style,
                      Table, Text)
 
 Binary = Callable[[str], "tuple[bytes, str]"]
 
 MAX_DEPTH = 24
+TRACKED_WARNING = "변경 내용 추적 문서는 최종본으로 내보냈습니다(삭제한 내용은 빼고 넣은 내용은 남겼습니다)"
 SAFE_SCHEMES = ("http:", "https:", "mailto:", "ftp:")
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/bmp"}
 _CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -131,6 +134,46 @@ def _num(value: Any, default: float = 0) -> float:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
 
 
+def _delete_ranges(paragraphs: list) -> None:
+    """Close each paragraph of a deletion that runs over several (app/track.py looks at one paragraph at a time): the
+    paragraphs between the begin and the end mark are deleted as a whole."""
+    ends: dict = {}
+    for i, p in enumerate(paragraphs):
+        for it in p["items"]:
+            if "t" not in it:
+                if it.get("kind") == "marker" and it.get("name") == "deleteEnd":
+                    ends[it["tc"]] = i
+                for lst in it.get("lists", ()):
+                    _delete_ranges(lst["paragraphs"])
+    carried: list = []
+    for i, p in enumerate(paragraphs):
+        state = list(carried)
+        for it in p["items"]:
+            if "t" not in it and it.get("kind") == "marker":
+                if it.get("name") == "deleteBegin":
+                    state.append(it["tc"])
+                elif it.get("name") == "deleteEnd" and it["tc"] in state:
+                    state.remove(it["tc"])
+        state = [tc for tc in state if ends.get(tc, -1) > i]
+        p["items"] = ([{"kind": "marker", "name": "deleteBegin", "tc": tc} for tc in carried] + p["items"]
+                      + [{"kind": "marker", "name": "deleteEnd", "tc": tc, "paraend": 1} for tc in state])
+        carried = state
+
+
+def final_version(model: dict) -> tuple[dict, bool]:
+    """(the model with every tracked change accepted, whether it had any): an export shows the final text, never the
+    deleted one as if it were still there. A damaged model is left as it is (the walker skips what it cannot read)."""
+    try:
+        if not TRACK.has_changes(model):
+            return model, False
+        out = copy.deepcopy(model)
+        for sec in out["sections"]:
+            _delete_ranges(sec["paragraphs"])
+        return TRACK.resolve_all(out, "final"), True
+    except (KeyError, TypeError, AttributeError, RecursionError):
+        return model, False
+
+
 class Walker:
     def __init__(self, model: dict, binary: Binary | None = None, *, headers: bool = False, numbers: bool = True) -> None:
         self.model = model if isinstance(model, dict) else {}
@@ -155,6 +198,7 @@ class Walker:
         self._mono_cache: dict[Any, bool] = {}
         self.objects = {"TABLE": 0, "PICTURE": 0, "EQUATION": 0}
         self.section: dict = {}
+        self.left_out = {"메모": 0, "숨은 설명": 0}
         meta = m.get("meta")
         if isinstance(meta, dict) and isinstance(meta.get("title"), str):
             self.doc.title = clean(meta["title"]).strip()
@@ -242,12 +286,16 @@ class Walker:
     # -- structure ----------------------------------------------------------------------------------------------
 
     def run(self) -> Doc:
+        self.model, tracked = final_version(self.model)
+        if tracked:
+            self.doc.warnings.append(TRACKED_WARNING)
         sections = self.model.get("sections")
         for sec in sections if isinstance(sections, list) else []:
             if not isinstance(sec, dict):
                 continue
             self.section = sec
             self.doc.blocks.extend(self.blocks(sec.get("paragraphs"), {}, 0, None))
+        self.doc.warnings.extend(f"{what} {n}개는 내보내지 않았습니다" for what, n in self.left_out.items() if n)
         return self.doc
 
     def blocks(self, paragraphs: Any, counters: dict, depth: int, note: Note | None) -> list:
@@ -318,6 +366,7 @@ class Walker:
                 continue
             kind = it.get("kind")
             if kind == "fieldBegin":
+                self.left_out["메모"] += it.get("fieldType") == "MEMO"
                 target = safe_target(it.get("target")) if it.get("fieldType") == "HYPERLINK" else None
                 stack.append([[], target])
             elif kind == "fieldEnd":
@@ -381,7 +430,9 @@ class Walker:
                             if isinstance(lst, dict):
                                 target.extend(self.blocks(lst.get("paragraphs"), {}, depth + 1, None))
                                 break
-            elif kind in ("secd", "cold", "pageNum", "pageHiding", "bookmark", "comment", "indexMark", "marker"):
+            elif kind == "comment":
+                self.left_out["숨은 설명"] += 1
+            elif kind in ("secd", "cold", "pageNum", "pageHiding", "bookmark", "indexMark", "marker"):
                 pass
             elif kind is not None:
                 self.doc.skipped.append(str(kind))
