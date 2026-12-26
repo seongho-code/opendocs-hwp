@@ -296,7 +296,7 @@ def test_hwp_that_cannot_be_converted_is_not_written(server, tmp_path, monkeypat
     def refuse(data):
         raise HwpError("nothing to convert")
 
-    monkeypatch.setattr(server_module, "hwp_to_hwpx", refuse)
+    monkeypatch.setattr(server_module, "hwp_to_hwpx_ex", refuse)
     path = tmp_path / "d.hwp"
     path.write_bytes(sample_doc().to_hwp_bytes())
     _, doc, _ = request(server, "POST", "/api/open", {"path": str(path)})
