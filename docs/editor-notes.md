@@ -2140,11 +2140,12 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - 이름 있는 스타일(개요 수준 포함), 글머리표·번호(수준별 들여쓰기는 문단에 명시), 표(병합·열 너비·칸 테두리·배경·세로 맞춤·머리 행), 그림(글자처럼 취급은 인라인, 그 밖은 문단에 붙인 앵커; PNG/JPEG/GIF/BMP만), 머리말·꼬리말(쪽 번호·전체 쪽수 필드), 각주·미주, 하이퍼링크·책갈피, 수식(스크립트 글자로).
 - 변경 추적 문서는 최종본으로 내보냅니다(삭제한 글·개체는 빼고 넣은 것은 남기며 `warnings`에 알림). TXT/HTML/Markdown도 같습니다.
 - 메모는 DOCX에서 Word 메모(`word/comments.xml`), ODT에서 `office:annotation`이 됩니다. 머리말·꼬리말·각주 안의 메모와 TXT/HTML/Markdown의 메모는 건수를 알리고 뺍니다.
-- 담지 않는 것: 글상자는 한 칸짜리 표로, 그 밖의 그리기 개체·OLE·차트·양식 개체·숨은 설명은 빼고 `warnings`에 건수를 남깁니다. 덧말(dutmal)·글자 겹침도 DOCX/ODT에서는 빠집니다. 지원하지 않는 그림 형식(EMF/WMF 등)도 같습니다.
+- 담지 않는 것: 글상자는 한 칸짜리 표로, 그 밖의 그리기 개체·OLE·차트·양식 개체·숨은 설명은 빼고 `warnings`에 건수를 남깁니다. 덧말(dutmal)과 글자 겹침은 글자(본말)만 남깁니다. 지원하지 않는 그림 형식(EMF/WMF 등)도 같습니다.
 - DOCX 구성: `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, `styles.xml`, `numbering.xml`, `settings.xml`, `fontTable.xml`, `footnotes.xml`/`endnotes.xml`(구분선 id -1, 0), 머리말·꼬리말 부품과 자체 rels, `word/media/*`, `docProps/*`. 요소 순서는 스키마(rPr·pPr·tblPr·tcPr)를 따릅니다. [스펙]
 - ODT 구성: 첫 항목이 압축 없는 `mimetype`, `META-INF/manifest.xml`, `content.xml`, `styles.xml`, `meta.xml`, `Pictures/*`. 쪽마다 쪽 배치 + 바탕쪽, 구역이 바뀌는 첫 문단·표에 `style:master-page-name`, 제목은 `text:h` + `text:outline-style`. [스펙]
 
 ### 불러오기가 읽는 것과 안전 한계
+- DOCX/ODT의 루비는 덧말(`hp:dutmal`)이 됩니다(200자를 넘으면 `본말(덧말)` 글자). ODT에서 쪽에 고정한 그림·글상자는 가까운 문단에 놓고 `warnings`에 알립니다.
 - DOCX: `docDefaults`와 스타일 상속 사슬, 번호 정의(수준·글머리표), 표 스타일 테두리, `gridSpan`/`vMerge`, `PAGE`/`NUMPAGES`/`HYPERLINK` 필드(복합·간단 모두), `AlternateContent`(Choice만), `sdt`, 글상자(한 칸짜리 표로), `oMath` 글자, 쪽/단 나눔(문단을 나눠 `break_before`로), 각주·미주, 머리말·꼬리말(`first`는 무시), 그림.
   ODT: 자동 스타일(`P1` 등)을 문단에 접고 가장 가까운 이름 있는 스타일을 씁니다. 반복 열·행, 덮인 칸, 바탕쪽 전환(새 구역·쪽 나눔)을 처리합니다.
 - 모르는 부품·요소는 조용히 무시합니다. 제목 스타일은 한글의 "개요 N"에 맞추지 않고 원본 이름의 사용자 스타일로 둡니다. 고정/최소 줄 간격은 퍼센트로 근사합니다. [추정: 한글에서 열었을 때 줄 높이가 원본 Word와 조금 다를 수 있음]

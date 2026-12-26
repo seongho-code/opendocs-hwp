@@ -647,6 +647,14 @@ class _Docx:
             elif n in ("br", "cr"):
                 typ = ch.get(q("type"), "textWrapping")
                 cx.add(ir.Br("page" if typ == "page" else "column" if typ == "column" else "line", fmt))
+            elif n == "ruby":
+                def said(name: str) -> str:
+                    part = ch.find(q(name))
+                    return "".join(t.text or "" for t in part.iter(q("t"))) if part is not None else ""
+
+                base_run = ch.find(q("rubyBase") + "/" + q("r"))
+                for item in ir.ruby_or_text(said("rubyBase"), said("rt"), self.run_fmt(base_run, st_c) if base_run is not None else fmt):
+                    cx.add(item)
             elif n == "noBreakHyphen":
                 cx.add(ir.Text("‑", fmt))
             elif n == "softHyphen":

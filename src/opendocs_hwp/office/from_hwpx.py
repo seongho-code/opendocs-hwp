@@ -525,6 +525,12 @@ class _Reader:
                     items = self.shape(child, cx.add, depth)
                     if items:
                         blocks(items)
+                elif name == "dutmal":
+                    cx.add(ir.Text(child.findtext("{%s}mainText" % HP) or "", cf))
+                    self.doc.warn("덧말은 본말만 남겼습니다")
+                elif name == "compose":
+                    cx.add(ir.Text(child.get("composeText", ""), cf))
+                    self.doc.warn("글자 겹침은 글자만 남겼습니다")
                 elif name in ("secPr", "linesegarray"):
                     pass
                 else:
