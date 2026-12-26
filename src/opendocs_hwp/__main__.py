@@ -14,6 +14,8 @@
                                                  import another format as a new 한글 document
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
+    opendocs-hwp app [FILE]                      the same editor in a window of its own (Edge, Chrome or Whale);
+                                                 ends when the window is closed
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import __version__
 from .hwp5.cfb import SIGNATURE as CFB_SIGNATURE
 from .hwp5.document import HwpFile
 from .hwp5.records import HwpError
@@ -319,13 +322,24 @@ def _edit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _app(args: argparse.Namespace) -> int:
+    from .app.desktop import main as window
+
+    return window(args.file, port=args.port, verbose=args.verbose)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":  # redirected output is in the code page of the system (cp949): a character it lacks is
+        for stream in (sys.stdout, sys.stderr):  # written as "?" instead of ending the command
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(
         prog="opendocs-hwp",
         description="Write, read and edit 한글 HWPX/HWP documents.",
         epilog="본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. "
                "Apache License 2.0 (LICENSE, NOTICE). 한글, HWP and 한컴 are trademarks of Hancom Inc.; this project is "
                "independent of Hancom.")
+    parser.add_argument("--version", action="version", version=f"opendocs-hwp {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     check = sub.add_parser("validate", help="check HWPX/HWP structure and id references")
@@ -358,10 +372,16 @@ def main(argv: list[str] | None = None) -> int:
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")
     edit.add_argument("file", nargs="?")
-    edit.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+    edit.add_argument("--port", type=int, help="port on 127.0.0.1 (default: 48391 or the next free one; 0: any free port)")
     edit.add_argument("--no-browser", action="store_true", help="only print the address")
     edit.add_argument("--verbose", action="store_true", help="log requests")
     edit.set_defaults(run=_edit)
+
+    window = sub.add_parser("app", help="edit documents in a window of its own (Edge, Chrome or Whale)")
+    window.add_argument("file", nargs="?")
+    window.add_argument("--port", type=int, help="port on 127.0.0.1 (default: 48391 or the next free one)")
+    window.add_argument("--verbose", action="store_true", help="log requests")
+    window.set_defaults(run=_app)
 
     args = parser.parse_args(argv)
     return args.run(args)

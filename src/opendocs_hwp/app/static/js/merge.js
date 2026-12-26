@@ -10,6 +10,7 @@
 
 import * as M from './model.js';
 import { h } from './dlgkit.js';
+import { baseName } from './paths.js';
 
 export const MERGE_SHADE = '#DCEBFF';
 const NAME_MAX = 100;
@@ -233,7 +234,6 @@ export function setupMergeUi({ editor, registry, toast, $, call, getInfo, pickFi
   const src = { spec: null, data: null, label: '' }; // the data read: spec is what the server is sent again
 
   const api = (path, body) => call('POST', `/api/doc/${getInfo().id}/${path}`, body);
-  const baseName = p => p.split('/').pop();
 
   async function readSource(spec) {
     const data = await api('merge/source', spec);

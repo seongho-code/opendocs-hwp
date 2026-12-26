@@ -69,6 +69,8 @@ import { setupIndexUi } from './indexing.js';
 import { setupTableFormulaUi } from './tableformula.js';
 import { setupTableResize } from './table-resize.js';
 import { setupTrackUi } from './track.js';
+import { baseName, dirName, joinPath } from './paths.js';
+import { holdWindow } from './window.js';
 
 const params = new URLSearchParams(location.search);
 let token = params.get('t');
@@ -546,7 +548,7 @@ async function openPath(path) {
     if (!confirmDiscard()) { call('POST', `/api/doc/${payload.id}/close`, {}).catch(() => {}); return; }
     await show(payload);
     hostRecent(payload.path);
-    toast(payload.path ? `${state.info.name}을(를) 열었습니다.` : `${path.split('/').pop()}을(를) 새 문서(${state.info.name})로 열었습니다. 아직 저장하지 않았습니다.`);
+    toast(payload.path ? `${state.info.name}을(를) 열었습니다.` : `${baseName(path)}을(를) 새 문서(${state.info.name})로 열었습니다. 아직 저장하지 않았습니다.`);
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -691,11 +693,11 @@ async function browse(path) {
     const res = await call('POST', '/api/fs', { path, exts: dialogOpts.exts || undefined, dirsOnly: dialogOpts.dirsOnly || undefined });
     if (mine !== browseSeq) return;
     dialogPath = res.path;
-    $('#fd-path').value = res.path;
+    $('#fd-path').value = res.path || '내 PC';
     const list = $('#fd-list');
     list.textContent = '';
-    if (res.parent) list.appendChild(entry({ name: '..', dir: true }, res.parent));
-    for (const e of res.entries) list.appendChild(entry(e, `${res.path}/${e.name}`));
+    if (res.parent !== null) list.appendChild(entry({ name: '..', dir: true }, res.parent)); // ('': the drives of Windows)
+    for (const e of res.entries) list.appendChild(entry(e, joinPath(res.path, e.name)));
     if (!res.entries.length) {
       const li = document.createElement('li');
       li.className = 'empty';
@@ -752,7 +754,7 @@ function openDialog(mode) {
     formats.fillChooser(fmt, state.info?.path ? state.info.saveFormat || 'hwpx' : getPrefs().file.format);
     formats.showOptions($('#fd-options'), $('#fd-note'), fmt.value, state.info?.name);
   }
-  const start = state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : dialogPath;
+  const start = state.info?.path ? dirName(state.info.path) : dialogPath;
   browse(start);
   if (mode === 'open') showRecent({ call, container: $('#fd-recent'), open: path => { dialog.close(); openPath(path); } });
   else $('#fd-recent').hidden = true;
@@ -786,12 +788,12 @@ function pickPath(mode, { title, exts = null }) {
     $('#fd-title').textContent = title;
     $('#fd-ok').textContent = mode === 'folder' ? '이 폴더 고르기' : '고르기';
     $('#fd-recent').hidden = true;
-    browse(dialogPath || (state.info?.path ? state.info.path.replace(/\/[^/]*$/, '') : null));
+    browse(dialogPath || (state.info?.path ? dirName(state.info.path) : null));
     dialog.showModal();
   });
 }
 
-$('#fd-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse($('#fd-path').value); } });
+$('#fd-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const typed = $('#fd-path').value.trim(); browse(typed === '내 PC' ? '' : typed); } });
 $('#fd-cancel').addEventListener('click', () => dialog.close());
 $('#fd-ok').addEventListener('click', e => {
   e.preventDefault();
@@ -805,15 +807,16 @@ $('#fd-ok').addEventListener('click', e => {
     if (sel) finishPick(sel.dataset.full);
     return;
   }
-  if (dialogMode === 'folder') { finishPick(dialogPath); return; }
+  if (dialogMode === 'folder') { if (dialogPath) finishPick(dialogPath); return; }
   const name = $('#fd-name').value.trim();
   if (!name) return;
+  if (!dialogPath) { toast('저장할 드라이브나 폴더를 먼저 고르세요.', 'error'); return; }
   const { format, file } = formats.resolve(name, $('#fd-format').value);
   if (format.options) formats.showOptions($('#fd-options'), $('#fd-note'), format.id, state.info?.name); // (when the typed name chose the format)
   const options = formats.optionValues();
   dialog.close();
-  if (format.native) save(`${dialogPath}/${file}`);
-  else exportAs(`${dialogPath}/${file}`, format.id, options);
+  if (format.native) save(joinPath(dialogPath, file));
+  else exportAs(joinPath(dialogPath, file), format.id, options);
 });
 $('#fd-format').addEventListener('change', () => formats.showOptions($('#fd-options'), $('#fd-note'), $('#fd-format').value, state.info?.name));
 dialog.addEventListener('close', () => {
@@ -995,6 +998,7 @@ async function start() {
     toast('주소에 접근 토큰이 없습니다. 터미널에 나온 주소로 여세요.', 'error');
     return;
   }
+  holdWindow(params, token);
   await document.fonts?.ready;
   // Hancom's fonts the server found on this computer (app/localfonts.py): registered here, loaded per document
   try {

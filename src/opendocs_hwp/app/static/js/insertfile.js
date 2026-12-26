@@ -12,6 +12,7 @@
 
 import * as M from './model.js';
 import { h, row, open as openDialog } from './dlgkit.js';
+import { baseName } from './paths.js';
 
 const DEF_KEYS = ['charShapes', 'paraShapes', 'tabDefs', 'borderFills', 'numberings', 'bullets', 'styles'];
 export const OPTION_LABELS = [['char', '글자 모양 유지'], ['para', '문단 모양 유지'], ['style', '스타일 유지'], ['page', '쪽 모양 유지']];
@@ -214,7 +215,7 @@ export function openInsertFileDialog(ctx, path) {
       ctx.toast('문서를 읽는 중…');
       ctx.call('POST', `/api/doc/${info.id}/insert`, body)
         .then(payload => {
-          payload.name = payload.name || path.split('/').pop();
+          payload.name = payload.name || baseName(path);
           const problem = applyInsert(editor, payload);
           if (problem) { ctx.toast(problem, 'error'); return; }
           showReport(editor, payload);

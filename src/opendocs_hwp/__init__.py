@@ -6,7 +6,7 @@ Licensed under the Apache License, Version 2.0 (LICENSE, NOTICE). 한글, HWP an
 this project is independent of Hancom.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from . import units  # noqa: E402
 from .hwp5.document import HwpFile  # noqa: E402

@@ -12,6 +12,7 @@
 // (fonts.js) are keyed by face and size only. So no cache can answer for another document.
 
 import { h } from './dlgkit.js';
+import { dirName } from './paths.js';
 
 // What belongs to one document and is swapped with the tab.
 export const TAB_FIELDS = [
@@ -333,7 +334,7 @@ export function setupTabsUi({ editor, host, $, token }) {
       const li = h('li', { class: `doc-item${t === active ? ' on' : ''}`, tabindex: '0', role: 'option', 'data-id': t.id, title: t.info.path || '저장하지 않은 새 문서',
         'aria-selected': t === active ? 'true' : 'false' });
       li.append(h('span', { class: 'dl-no', text: String(k + 1) }), h('span', { class: 'dl-name', text: t.info.name }),
-        h('span', { class: 'dl-dot', text: dirtyOf(t) ? '●' : '' }), h('span', { class: 'dl-path', text: t.info.path ? t.info.path.replace(/\/[^/]*$/, '') : '저장하지 않은 새 문서' }));
+        h('span', { class: 'dl-dot', text: dirtyOf(t) ? '●' : '' }), h('span', { class: 'dl-path', text: t.info.path ? dirName(t.info.path) : '저장하지 않은 새 문서' }));
       const go = () => { dlg.close(); switchTo(t.id).then(() => editor.focus()); };
       li.addEventListener('click', go);
       li.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });

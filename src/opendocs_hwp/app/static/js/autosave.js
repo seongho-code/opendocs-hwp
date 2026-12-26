@@ -7,6 +7,7 @@
 
 import * as M from './model.js';
 import { h } from './dlgkit.js';
+import { dirName } from './paths.js';
 
 export const INTERVAL = 20000;
 
@@ -157,7 +158,7 @@ export async function showRecent({ call, container, open }) {
   container.append(h('li', { class: 'recent-title', text: '최근 문서' }));
   for (const it of items.slice(0, 20)) {
     const li = h('li', { class: 'recent', tabindex: '0', title: it.path });
-    li.append(h('span', { class: 'rn', text: it.name }), h('span', { class: 'rp', text: it.path.replace(/\/[^/]*$/, '') }));
+    li.append(h('span', { class: 'rn', text: it.name }), h('span', { class: 'rp', text: dirName(it.path) }));
     li.addEventListener('click', () => open(it.path));
     li.addEventListener('keydown', e => { if (e.key === 'Enter') open(it.path); });
     container.append(li);

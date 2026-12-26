@@ -63,6 +63,7 @@ A document is ``{"id", "name", "path", "format", "saveFormat", "model"}``.
 
 from __future__ import annotations
 
+import base64
 import copy
 import dataclasses
 import hashlib
@@ -71,8 +72,10 @@ import mimetypes
 import os
 import secrets
 import shutil
+import stat
 import tempfile
 import threading
+import time
 import unicodedata
 import webbrowser
 from http import HTTPStatus
@@ -111,6 +114,8 @@ from .pictures import MAX_IMAGE_BYTES
 
 STATIC = Path(__file__).with_name("static")
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml"}
+PORTS = range(48391, 48401)  # tried in turn when no port is asked for (see make_server)
 MAX_BODY = 512 * 1024 * 1024
 REBASELINE_LATER = 64_000  # bytes: a saved file this big gets its new baseline read after the response
 
@@ -1280,7 +1285,13 @@ def _write_atomically(target: Path, data: bytes) -> None:
             fh.write(data)
         if target.exists():
             os.chmod(tmp, target.stat().st_mode & 0o7777)
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except PermissionError:  # Windows: a file another program holds open (한글 keeps its document locked) or a read-only one
+            if os.name != "nt":
+                raise
+            raise ApiError(f"{target.name}에 저장할 수 없습니다. 이 파일을 연 다른 프로그램(한글 등)을 닫거나 읽기 전용 속성을 "
+                           "풀고 다시 저장하거나, 다른 이름으로 저장하세요.") from None
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1289,7 +1300,28 @@ def _write_atomically(target: Path, data: bytes) -> None:
         raise
 
 
+def _drives() -> list[str]:
+    """The roots of Windows: ["C:\\", "D:\\", ...]."""
+    if hasattr(os, "listdrives"):  # Python 3.12
+        return os.listdrives()
+    return [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{c}:\\")]
+
+
+def _hidden(child: Path) -> bool:
+    if child.name.startswith("."):
+        return True
+    if os.name != "nt":
+        return False
+    try:  # $Recycle.Bin, NTUSER.DAT, the junctions of old folder names in the user's folder ...
+        return bool(child.stat(follow_symlinks=False).st_file_attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+    except OSError:
+        return True
+
+
 def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx", ".docx", ".odt"), dirs_only: bool = False) -> dict:
+    """A folder for the file dialog; no path: the home folder. On Windows "" is the level above the drives."""
+    if path == "" and os.name == "nt":
+        return {"path": "", "parent": None, "home": str(Path.home()), "entries": [{"name": d, "dir": True} for d in _drives()]}
     folder = Path(path).expanduser() if path else Path.home()
     if folder.is_file():
         folder = folder.parent
@@ -1302,7 +1334,7 @@ def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx", ".docx"
     except PermissionError:
         raise ApiError(f"cannot read {folder}") from None
     for child in children:
-        if child.name.startswith("."):
+        if _hidden(child):
             continue
         try:
             if child.is_dir():
@@ -1311,7 +1343,8 @@ def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx", ".docx"
                 entries.append({"name": child.name, "dir": False, "size": child.stat().st_size})
         except OSError:
             continue
-    return {"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else None,
+    parent = str(folder.parent) if folder.parent != folder else "" if os.name == "nt" else None
+    return {"path": str(folder), "parent": parent,
             "home": str(Path.home()), "entries": entries}
 
 
@@ -1407,8 +1440,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch("POST")
 
+    def _window(self) -> None:
+        """GET /api/window: a WebSocket that a page of ``opendocs-hwp app`` holds open while its window lives (js/window.js,
+        desktop.py). Nothing is said over it: anything that arrives is the close frame of a page that goes."""
+        key = self.headers.get("Sec-WebSocket-Key")
+        if (self.headers.get("Upgrade") or "").lower() != "websocket" or not key:
+            raise ApiError("expected a WebSocket", HTTPStatus.BAD_REQUEST)
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.close_connection = True
+        self.send_response(HTTPStatus.SWITCHING_PROTOCOLS)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.server.window_opened()
+        try:
+            self.rfile.read(1)
+        except OSError:
+            pass
+        finally:
+            self.server.window_closed()
+
     def _dispatch(self, method: str) -> None:
         self._raw = b""
+        self.server.last_used = time.monotonic()
         if not self._host_ok():
             self._refuse(HTTPStatus.FORBIDDEN, "forbidden")
             return
@@ -1458,9 +1513,9 @@ class Handler(BaseHTTPRequestHandler):
         target = (STATIC / path.lstrip("/")).resolve()
         if STATIC.resolve() not in target.parents or not target.is_file():
             raise ApiError("not found", HTTPStatus.NOT_FOUND)
-        kind = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if target.suffix == ".js":
-            kind = "text/javascript"
+        # (Windows reads mimetypes from the registry, where a program may have written anything: with nosniff the page
+        # would lose its scripts or styles)
+        kind = STATIC_TYPES.get(target.suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if kind.startswith("text/") or kind == "application/json":
             kind += "; charset=utf-8"
         csp = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
@@ -1469,7 +1524,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api(self, method: str, parts: list[str]) -> None:
         session = self.server.session
-        if method == "POST" and parts == ["open"]:
+        if method == "GET" and parts == ["window"]:
+            self._window()
+        elif method == "POST" and parts == ["open"]:
             body = self._body()
             if not isinstance(body.get("path"), str):
                 raise ApiError("path is required")
@@ -1687,20 +1744,48 @@ class Handler(BaseHTTPRequestHandler):
 
 class EditorServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Windows: SO_REUSEADDR would let a second server listen on a port that is in use, not only on one just closed
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, port: int = 0, *, verbose: bool = False) -> None:
         super().__init__(("127.0.0.1", port), Handler)
         self.session = Session()
         self.verbose = verbose
         self.local_fonts = LocalFonts()
+        self.windows = 0          # windows of `opendocs-hwp app` that are open now (Handler._window)
+        self.window_seen = False  # whether one has ever been
+        self.last_used = time.monotonic()  # the last request, or the last window that went
+        self._windows_lock = threading.Lock()
+
+    def window_opened(self) -> None:
+        with self._windows_lock:
+            self.windows += 1
+            self.window_seen = True
+
+    def window_closed(self) -> None:
+        with self._windows_lock:
+            self.windows -= 1
+            self.last_used = time.monotonic()
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}/?t={self.session.token}"
 
 
-def run(file: str | None = None, *, port: int = 0, browser: bool = True, verbose: bool = False) -> None:
-    server = EditorServer(port, verbose=verbose)
+def make_server(port: int | None = None, *, verbose: bool = False) -> EditorServer:
+    """A server on `port` (0: any free one). None: the first free one of PORTS, so that the address stays the same from
+    one start to the next: the browser keeps what the page stores (환경 설정, 단축키, 매크로, 상용구 ...) per address, and with
+    another port every time it would all be gone."""
+    for candidate in PORTS if port is None else ():
+        try:
+            return EditorServer(candidate, verbose=verbose)
+        except OSError:
+            continue
+    return EditorServer(port or 0, verbose=verbose)
+
+
+def run(file: str | None = None, *, port: int | None = None, browser: bool = True, verbose: bool = False) -> None:
+    server = make_server(port, verbose=verbose)
     url = server.url
     if file:
         doc = server.session.open(file)
@@ -1717,4 +1802,4 @@ def run(file: str | None = None, *, port: int = 0, browser: bool = True, verbose
         server.server_close()
 
 
-__all__ = ["EditorServer", "Session", "run", "load"]
+__all__ = ["EditorServer", "Session", "make_server", "run", "load"]

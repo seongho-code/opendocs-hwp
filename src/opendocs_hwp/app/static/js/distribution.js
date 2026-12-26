@@ -3,11 +3,12 @@
 // The restriction bit mapping is a guess ([추정], see docs/hwp5-notes.md).
 
 import { h, row, open as openDialog } from './dlgkit.js';
+import { dirName, joinPath } from './paths.js';
 
 export function defaultPath(info, home) {
   const base = (info?.name || '새 문서').replace(/\.(hwpx?|HWPX?)$/, '');
-  const dir = info?.path ? info.path.replace(/\/[^/]*$/, '') : home || '';
-  return `${dir ? dir + '/' : ''}${base}_배포용.hwp`;
+  const dir = info?.path ? dirName(info.path) : home || '';
+  return joinPath(dir, `${base}_배포용.hwp`);
 }
 
 // `ctx`: {editor, call(method, path, body), toast(msg, kind), info(): the open document's info}
