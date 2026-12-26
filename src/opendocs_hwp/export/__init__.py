@@ -5,7 +5,8 @@ extension) is ``app/formats.py``; DOCX/ODT are wired through ``app/officeio.py``
 The interface of the TXT/HTML/Markdown modules, here and in ``opendocs_hwp.importers`` (a format is added by one line
 in ``app/formats.py``):
 
-* ``export(source, **options) -> bytes`` in ``export/<format>.py``: the document as the bytes of the file. ``source`` is
+* ``export(source, warnings=None, **options) -> bytes`` in ``export/<format>.py`` (``warnings``: a list that gets what
+  was left out or changed): the document as the bytes of the file. ``source`` is
   the editor model (a dict, see ``app/common.py``), the bytes or path of an HWPX/HWP file, or an adapter
   (``HwpxAdapter``/``Hwp5Adapter``). ``OPTIONS`` in the module lists the options (id, label, type, default) the editor
   offers; a value that is not valid raises ``ValueError``. A format that wants extra files (pictures next to the
@@ -86,7 +87,8 @@ from . import html as _html, markdown as _markdown, text as _text  # noqa: E402
 
 def _ex(func):
     def export_ex(data, **options):
-        return func(data, **options), []
+        warnings: list[str] = []
+        return func(data, warnings=warnings, **options), warnings
 
     return export_ex
 

@@ -194,7 +194,7 @@ def _export(args: argparse.Namespace, key: str) -> int:
                 return 1
             out, warnings = FORMATS[key][4](data)
         else:
-            out, warnings = FORMATS[key][3](data, name=Path(args.output).stem, **options), []
+            out, warnings = FORMATS[key][4](data, name=Path(args.output).stem, **options)
     except ValueError as exc:  # HwpError, Hwp3Error, a bad option
         print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
         return 1

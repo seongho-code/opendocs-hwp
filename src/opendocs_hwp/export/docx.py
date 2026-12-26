@@ -85,6 +85,7 @@ class _Writer:
         self.text_width = 0
         self.note_ids = {"footnote": 0, "endnote": 0}
         self.hf_count = 0
+        self.comments: list[ir.CommentStart] = []
         self.has_even_odd = False
 
     # -- names -----------------------------------------------------------------------------------------------
@@ -201,6 +202,11 @@ class _Writer:
                 out.append(self.image(part, it))
             elif isinstance(it, ir.Note):
                 out.append(self.note(it))
+            elif isinstance(it, ir.CommentStart):
+                self.comments.append(it)
+                out.append(f'<w:commentRangeStart w:id="{it.id}"/>')
+            elif isinstance(it, ir.CommentEnd):
+                out.append(f'<w:commentRangeEnd w:id="{it.id}"/><w:r><w:commentReference w:id="{it.id}"/></w:r>')
             elif isinstance(it, ir.NoteRef):
                 tag = "footnoteRef" if self._in_note == "footnote" else "endnoteRef"
                 out.append(f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{tag}/></w:r>')
@@ -496,6 +502,15 @@ class _Writer:
         xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{tag} {ROOT_NS}>{"".join(items)}</w:{tag}>'.encode()
         return xml, part
 
+    def comments_xml(self) -> tuple[bytes, _Part]:
+        part = _Part("word/comments.xml")
+        items = []
+        for c in self.comments:
+            date = f' w:date="{attr(c.date.replace(" ", "T") + (":00" if len(c.date) == 16 else ""))}"' if len(c.date) >= 16 else ""
+            items.append(f'<w:comment w:id="{c.id}" w:author="{attr(c.author)}"{date}>{self.blocks(part, c.blocks) or "<w:p/>"}</w:comment>')
+        xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments {ROOT_NS}>{"".join(items)}</w:comments>'.encode()
+        return xml, part
+
     def build(self) -> bytes:
         doc = self.doc
         styles = self.styles_xml()
@@ -533,6 +548,11 @@ class _Writer:
             xml, p = self.notes_xml("endnote", self.endnotes)
             main.rel(REL + "endnotes", "endnotes.xml")
             extra.append((p.name, xml, "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"))
+            self.parts.append((p, b"", ""))
+        if self.comments:
+            xml, p = self.comments_xml()
+            main.rel(REL + "comments", "comments.xml")
+            extra.append((p.name, xml, "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"))
             self.parts.append((p, b"", ""))
         main.rel(REL + "styles", "styles.xml")
         if numbering:

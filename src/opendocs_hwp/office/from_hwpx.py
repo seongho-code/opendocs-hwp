@@ -4,7 +4,8 @@ What is read: page setup, paragraphs (alignment, indents, spacing, line spacing,
 italic, underline, strike, colour, shade, super/subscript, character spacing), styles, 글머리표/문단 번호/개요 번호,
 tables (merged cells, widths, borders, fills, vertical alignment, heading rows), pictures (inline and floating),
 머리말/꼬리말, 쪽 번호, 각주/미주, 하이퍼링크, 책갈피, 다단, 수식 (as its script text), 글상자 (as a one-cell table).
-Everything else (other drawing shapes, OLE objects, charts, forms ...) is left out and counted in ``Doc.warnings``.
+메모 (as comments). Tracked changes are read as the final version (deleted text left out, inserted text kept).
+Everything else (other drawing shapes, OLE objects, charts, forms, 숨은 설명 ...) is left out and counted in ``Doc.warnings``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ OPF = "http://www.idpf.org/2007/opf/"
 DC = "http://purl.org/dc/elements/1.1/"
 
 MAX_DEPTH = 24
+TRACKED_WARNING = "변경 내용 추적 문서는 최종본으로 내보냈습니다(삭제한 내용은 빼고 넣은 내용은 남겼습니다)"
 _ALIGN = {"JUSTIFY": "justify", "LEFT": "left", "RIGHT": "right", "CENTER": "center", "DISTRIBUTE": "distribute",
           "DISTRIBUTE_SPACE": "distribute"}
 _NUM_FORMATS = {"DIGIT": "decimal", "CIRCLED_DIGIT": "circled", "ROMAN_CAPITAL": "upperRoman", "ROMAN_SMALL": "lowerRoman",
@@ -187,6 +189,89 @@ class _Cx:
             self.close()
 
 
+#: Run children that are part of the text: a tracked deletion takes them along (app/track.py TRACKED_CONTROLS).
+_TRACKED_OBJECTS = ("tbl", "pic", "equation", "rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "textart",
+                    "container", "ole", "chart", "switch", "dutmal", "compose", "btn", "radioBtn", "checkBtn", "comboBox",
+                    "listBox", "edit", "scrollBar", "video")
+_TRACK_MARKS = ("insertBegin", "insertEnd", "deleteBegin", "deleteEnd")
+
+
+def drop_deleted(root: ET.Element) -> bool:
+    """Make ``root`` (a section) read as its final version: everything inside a tracked deletion is removed.
+    True when the section had tracked changes at all (the reader says so in its warnings)."""
+    if not any(local(e.tag) in _TRACK_MARKS for e in root.iter()):
+        return False
+    for holder in [e for e in root.iter() if e.find("{%s}p" % HP) is not None]:
+        _final_list(holder)
+    return True
+
+
+def _marks(p: ET.Element) -> list[ET.Element]:
+    return [m for run in p.findall("{%s}run" % HP) for t in run.findall("{%s}t" % HP) for m in t
+            if local(m.tag) in ("deleteBegin", "deleteEnd")]
+
+
+def _final_list(holder: ET.Element) -> None:
+    """The paragraphs of one list. A deletion that runs over several paragraphs is carried on only while its end is
+    still to come, so a stray begin mark takes no more than the rest of its own paragraph."""
+    paragraphs = holder.findall("{%s}p" % HP)
+    ends: dict[str, int] = {}
+    for i, p in enumerate(paragraphs):
+        for m in _marks(p):
+            if local(m.tag) == "deleteEnd":
+                ends[m.get("TcId", "")] = i
+    carried: list[str] = []
+    left = len(paragraphs)
+    for i, p in enumerate(paragraphs):
+        state = list(carried)
+        begun = list(carried)
+        for m in _marks(p):  # an end without a begin: deleted from the start of the paragraph
+            tc = m.get("TcId", "")
+            if local(m.tag) == "deleteBegin":
+                begun.append(tc)
+            elif tc in begun:
+                begun.remove(tc)
+            else:
+                state.append(tc)
+        touched, took_end = bool(state), False
+        for run in p.findall("{%s}run" % HP):
+            for child in list(run):
+                if local(child.tag) != "t":
+                    if state and (local(child.tag) in _TRACKED_OBJECTS or (local(child.tag) == "ctrl" and any(
+                            local(c.tag) in ("footNote", "endNote", "autoNum") for c in child))):
+                        run.remove(child)
+                    continue
+                if state:
+                    child.text = None
+                for el in list(child):
+                    name = local(el.tag)
+                    if name == "deleteBegin":
+                        state.append(el.get("TcId", ""))
+                        touched = True
+                    elif name == "deleteEnd":
+                        if el.get("TcId", "") in state:
+                            state.remove(el.get("TcId", ""))
+                        took_end = took_end or el.get("paraend") == "1"
+                    elif state and name not in _TRACK_MARKS:
+                        child.remove(el)  # (its tail goes with it)
+                        continue
+                    if state:
+                        el.tail = None
+        carried = [tc for tc in state if ends.get(tc, -1) > i]
+        if touched and (took_end or carried) and left > 1 and _is_bare(p):
+            holder.remove(p)
+            left -= 1
+
+
+def _is_bare(p: ET.Element) -> bool:
+    """No text and no object left (a paragraph whose mark was deleted with its contents disappears)."""
+    for run in p.findall("{%s}run" % HP):
+        for child in run:
+            if local(child.tag) != "t" or child.text or any(local(e.tag) not in _TRACK_MARKS or e.tail for e in child):
+                return False
+    return True
+
+
 class _Reader:
     def __init__(self, files: dict[str, bytes], doc: ir.Doc) -> None:
         self.files = files
@@ -197,6 +282,11 @@ class _Reader:
         self.skipped: dict[str, int] = {}
         self.images: dict[str, ir.Image | None] = {}
         self.note_depth = 0
+        self.aside = 0  # inside a header, footer, note or memo, where Office files take no comment
+        self.memo_ids: set[str] = set()  # field ids of memos (their fieldEnd closes no hyperlink)
+        self.open_memos: dict[str, int] = {}
+        self.comments = 0
+        self.tracked = False
 
     # -- package -----------------------------------------------------------------------------------------------
 
@@ -475,7 +565,11 @@ class _Reader:
                 return
             apply = c.get("applyPageType", "BOTH")
             sub = c.find("{%s}subList" % HP)
-            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+            self.aside += 1
+            try:
+                blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+            finally:
+                self.aside -= 1
             target = sec.headers if n == "header" else sec.footers
             if apply == "BOTH":
                 target["default"] = blocks
@@ -490,10 +584,12 @@ class _Reader:
                 return
             sub = c.find("{%s}subList" % HP)
             self.note_depth += 1
+            self.aside += 1
             try:
                 blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
             finally:
                 self.note_depth -= 1
+                self.aside -= 1
             cx.add(ir.Note("footnote" if n == "footNote" else "endnote", blocks))
         elif n == "autoNum":
             nt = c.get("numType", "PAGE")
@@ -519,6 +615,8 @@ class _Reader:
         elif n == "bookmark":
             if c.get("name"):
                 cx.add(ir.Bookmark(c.get("name")))
+        elif n == "fieldBegin" and c.get("type") == "MEMO":
+            self.memo(c, cx, depth)
         elif n == "fieldBegin":
             target = None
             if c.get("type") == "HYPERLINK":
@@ -529,11 +627,38 @@ class _Reader:
                 target = _link_target(cmd) or None
             cx.open(target)
         elif n == "fieldEnd":
-            cx.close()
-        elif n in ("newNum", "pageHiding", "pageNumCtrl", "indexmark", "hiddenComment"):
+            ref = c.get("beginIDRef", "")
+            if ref not in self.memo_ids:
+                cx.close()
+            elif ref in self.open_memos:
+                cx.add(ir.CommentEnd(self.open_memos.pop(ref)))
+        elif n == "hiddenComment":
+            self._skip("숨은 설명")
+        elif n in ("newNum", "pageHiding", "pageNumCtrl", "indexmark"):
             pass
         else:
             self._skip(n)
+
+    def memo(self, c: ET.Element, cx: "_Cx", depth: int) -> None:
+        """A 메모 becomes a comment over the same text; where Office files take no comment it is counted as left out."""
+        from ..app.memo import export_hwpx
+
+        ref = c.get("id", "")
+        self.memo_ids.add(ref)
+        if self.aside:
+            self._skip("메모")
+            return
+        sub = c.find("{%s}subList" % HP)
+        self.aside += 1
+        try:
+            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+        finally:
+            self.aside -= 1
+        info = export_hwpx(c)
+        self.open_memos[ref] = self.comments
+        cx.add(ir.CommentStart(self.comments, info.get("author") or "", info.get("date") or "",
+                               [b for b in blocks if isinstance(b, ir.Paragraph)]))
+        self.comments += 1
 
     # -- objects ---------------------------------------------------------------------------------------------------
 
@@ -737,9 +862,16 @@ def read(data: bytes) -> ir.Doc:
     names = sorted((n for n in files if re.fullmatch(r"Contents/section\d+\.xml", n)),
                    key=lambda n: int(re.findall(r"\d+", n)[0]))
     for i, name in enumerate(names):
-        doc.sections.append(r.section(parse_xml(files[name], name), i == 0))
+        root = parse_xml(files[name], name)
+        r.tracked = drop_deleted(root) or r.tracked
+        doc.sections.append(r.section(root, i == 0))
     if not doc.sections:
         doc.sections.append(ir.Section())
+    if r.open_memos:  # a memo whose end is nowhere to be found: close it at the end of the document
+        ends = [ir.CommentEnd(n) for n in r.open_memos.values()]
+        doc.sections[-1].blocks.append(ir.Paragraph(doc.default_style, ir.ParaFmt(), ends))
+    if r.tracked:
+        doc.warn(TRACKED_WARNING)
     for what, n in r.skipped.items():
         doc.warn(f"{what} {n}개는 내보내지 않았습니다")
     return doc

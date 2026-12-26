@@ -286,9 +286,12 @@ class Writer:
         return text.strip("\n") + "\n"
 
 
-def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None, **options) -> bytes:
+def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None,
+           warnings: list | None = None, **options) -> bytes:
     opt = check_options(OPTIONS, options)
     doc = build_doc(source, binary=binary, headers=opt["headers"], numbers=opt["numbers"])
+    if warnings is not None:
+        warnings.extend(doc.warnings)
     stem = re.sub(r"[^\w.\-가-힣 ]", "_", name).strip() or "document"
     text = Writer(doc, images=opt["images"], numbers=opt["numbers"], assets=assets, name=stem).render()
     return text.encode("utf-8", errors="replace")

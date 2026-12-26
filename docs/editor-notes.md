@@ -2138,7 +2138,9 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - 쪽: 용지 크기·방향·여백·머리말/꼬리말 간격(구역별). 한글은 본문 위쪽 = 위 여백 + 머리말 높이라서 DOCX는 `w:top = 위+머리말`, `w:header = 위`로, ODT는 머리말 스타일의 `min-height`로 옮깁니다. 가로 쪽은 HWPX의 NARROWLY 표시와 맞바꿉니다. [관찰]
 - 문단: 정렬·왼쪽/오른쪽/첫 줄 들여쓰기·줄 간격(퍼센트·고정·최소)·문단 위/아래 간격·쪽 나눔·다단 나눔. 글자: 한글 글꼴 칸(eastAsia / `style:font-name-asian`)·크기·굵게·기울임·밑줄·취소선·색·음영(강조)·위/아래 첨자·자간.
 - 이름 있는 스타일(개요 수준 포함), 글머리표·번호(수준별 들여쓰기는 문단에 명시), 표(병합·열 너비·칸 테두리·배경·세로 맞춤·머리 행), 그림(글자처럼 취급은 인라인, 그 밖은 문단에 붙인 앵커; PNG/JPEG/GIF/BMP만), 머리말·꼬리말(쪽 번호·전체 쪽수 필드), 각주·미주, 하이퍼링크·책갈피, 수식(스크립트 글자로).
-- 담지 않는 것: 글상자는 한 칸짜리 표로, 그 밖의 그리기 개체·OLE·차트·변경 추적·메모·양식 개체·덧말(dutmal)·글자 겹침은 빼고 `warnings`에 건수를 남깁니다. 지원하지 않는 그림 형식(EMF/WMF 등)도 같습니다.
+- 변경 추적 문서는 최종본으로 내보냅니다(삭제한 글·개체는 빼고 넣은 것은 남기며 `warnings`에 알림). TXT/HTML/Markdown도 같습니다.
+- 메모는 DOCX에서 Word 메모(`word/comments.xml`), ODT에서 `office:annotation`이 됩니다. 머리말·꼬리말·각주 안의 메모와 TXT/HTML/Markdown의 메모는 건수를 알리고 뺍니다.
+- 담지 않는 것: 글상자는 한 칸짜리 표로, 그 밖의 그리기 개체·OLE·차트·양식 개체·숨은 설명은 빼고 `warnings`에 건수를 남깁니다. 덧말(dutmal)·글자 겹침도 DOCX/ODT에서는 빠집니다. 지원하지 않는 그림 형식(EMF/WMF 등)도 같습니다.
 - DOCX 구성: `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, `styles.xml`, `numbering.xml`, `settings.xml`, `fontTable.xml`, `footnotes.xml`/`endnotes.xml`(구분선 id -1, 0), 머리말·꼬리말 부품과 자체 rels, `word/media/*`, `docProps/*`. 요소 순서는 스키마(rPr·pPr·tblPr·tcPr)를 따릅니다. [스펙]
 - ODT 구성: 첫 항목이 압축 없는 `mimetype`, `META-INF/manifest.xml`, `content.xml`, `styles.xml`, `meta.xml`, `Pictures/*`. 쪽마다 쪽 배치 + 바탕쪽, 구역이 바뀌는 첫 문단·표에 `style:master-page-name`, 제목은 `text:h` + `text:outline-style`. [스펙]
 

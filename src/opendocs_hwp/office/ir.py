@@ -158,7 +158,22 @@ class Bookmark:
     name: str
 
 
-Inline = Union[Text, Tab, Br, Image, Note, NoteRef, PageField, Link, Bookmark]
+@dataclass
+class CommentStart:
+    """A 메모 (Word comment, ODF annotation): its range begins here and runs to the ``CommentEnd`` of the same id."""
+
+    id: int
+    author: str = ""
+    date: str = ""  # local time, "YYYY-MM-DD HH:MM[:SS]" or ""
+    blocks: list = field(default_factory=list)
+
+
+@dataclass
+class CommentEnd:
+    id: int
+
+
+Inline = Union[Text, Tab, Br, Image, Note, NoteRef, PageField, Link, Bookmark, CommentStart, CommentEnd]
 
 
 # -- blocks ---------------------------------------------------------------------------------------------------------

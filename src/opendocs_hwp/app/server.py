@@ -450,8 +450,10 @@ class Session:
             if doc.distribution is not None and not (doc.distribution.copy_allowed and doc.distribution.convert_allowed):
                 raise ApiError("이 배포용 문서는 복사 제한이 있어 다른 형식으로 저장할 수 없습니다.")
             assets: dict[str, bytes] = {}
+            warnings: list[str] = []
             try:
-                data = fmt.module("export").export(model, assets=assets, name=target.stem, binary=doc.adapter.binary, **options)
+                data = fmt.module("export").export(model, assets=assets, name=target.stem, binary=doc.adapter.binary,
+                                                   warnings=warnings, **options)
             except (ValueError, TypeError) as exc:
                 raise ApiError(f"cannot export: {exc}") from None
             except Exception as exc:  # noqa: BLE001 - whatever an odd model does to the exporter is a 400
@@ -474,7 +476,8 @@ class Session:
             _write_atomically(target, data)
         except OSError as exc:
             raise ApiError(f"cannot write {target.name}: {exc.strerror or exc}") from None
-        return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data)}
+        return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data),
+                "count": len(warnings), "warnings": warnings[:20]}
 
     def _backup(self, target: Path) -> None:
         """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""

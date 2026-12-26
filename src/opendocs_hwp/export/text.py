@@ -88,9 +88,12 @@ def render(doc: Doc, *, numbers: bool = True) -> str:
     return "\n".join(lines) + "\n"
 
 
-def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None, **options) -> bytes:
+def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None,
+           warnings: list | None = None, **options) -> bytes:
     opt = check_options(OPTIONS, options)
     doc = build_doc(source, headers=opt["headers"], numbers=opt["numbers"])
+    if warnings is not None:
+        warnings.extend(doc.warnings)
     text = render(doc, numbers=opt["numbers"])
     if opt["newline"] == "crlf":
         text = text.replace("\n", "\r\n")

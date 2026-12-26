@@ -400,9 +400,12 @@ class Writer:
         return "\n".join(parts + [x for x in body if x] + ["</body>", "</html>", ""])
 
 
-def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None, **options) -> bytes:
+def export(source: Any, *, assets: dict | None = None, name: str = "", binary=None,
+           warnings: list | None = None, **options) -> bytes:
     opt = check_options(OPTIONS, options)
     doc = build_doc(source, binary=binary, headers=opt["headers"], numbers=opt["numbers"])
+    if warnings is not None:
+        warnings.extend(doc.warnings)
     stem = re.sub(r"[^\w.\-가-힣 ]", "_", name).strip() or "document"
     title = doc.title or name or "문서"
     text = Writer(doc, images=opt["images"], lists=opt["lists"], numbers=opt["numbers"], assets=assets, name=stem).render(title)
