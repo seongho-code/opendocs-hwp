@@ -96,3 +96,11 @@ def test_memo_becomes_a_word_comment_and_an_annotation():
     for importer, blob in ((iodt, out), (idocx, FORMATS["docx"][3](data))):
         assert "noted" in "".join(i.get("t", "") for p in load(importer.import_(blob)).export()["sections"][0]["paragraphs"]
                                   for i in p["items"])
+
+
+def test_tracked_changes_that_cannot_be_settled_are_told(monkeypatch):
+    from opendocs_hwp.export import walk
+
+    monkeypatch.setattr(walk.TRACK, "has_changes", lambda model: True)
+    monkeypatch.setattr(walk.TRACK, "resolve_all", lambda model, how: model["missing"])
+    assert walk.final_version({"sections": []}) == ({"sections": []}, walk.TRACKED_FAILED)

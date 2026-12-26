@@ -22,7 +22,7 @@ HwpFile.open("문서.hwp").to_hwpx()
 
 ## 검증 (tests/test_hwp5_to_hwpx.py)
 
-hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모두 변환해 `validate_hwpx == []`를 확인하고, HWPX 어댑터로 연 모델을 반대 방향(`writer.py`)도 문서 정보(content.hpf → `HwpSummaryInformation`)와 표의 셀 영역(`cellzone`)을 옮기고, 셀 필드 이름은 HWP 5.0의 저장 위치를 몰라 경고합니다(`hwpx_to_hwp(..., warnings=[])`).
+hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모두 변환해 `validate_hwpx == []`를 확인하고, HWPX 어댑터로 연 모델을
 원본의 HWP5 어댑터 모델과 비교합니다(본문, 문단 수, 글자·문단 모양, 컨트롤 종류, 크기·위치, 목록 구조). 두 어댑터의 표기 차이만 `normalize`에서 맞춥니다.
 - 그림 id: HWP는 BinData 저장소 번호, HWPX는 manifest id라 내용 해시로 비교.
 - 실수 반올림(행렬), 쓰지 않는 취소선 모양, 이름 없는 필드(`%unk`, `%smr`)의 표기, 호/곡선의 `closed`(HWPX 어댑터가 보이지 않음).
@@ -30,6 +30,8 @@ hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모�
 - OLE/차트는 HWP5 어댑터가 도형 종류 `ole`로, HWPX 어댑터가 `ole` 항목으로 보임.
 - 쪽 테두리가 테두리/배경 0("없음")을 가리키면 변환기가 빈 테두리/배경 하나를 덧붙입니다(HWPX는 0 참조를 받지 않음). 비교에서 그 하나는 제외.
 - HWPX → HWP → HWPX: hwpxlib 샘플과 writer 시연 파일(`demo_*`, `reader_writer_*`, `tool_*`)을 한 바퀴 돌려 같은 방식으로 비교합니다.
+
+반대 방향(`writer.py`)도 문서 정보(content.hpf → `HwpSummaryInformation`)와 표의 셀 영역(`cellzone`)을 옮기고, 셀 필드 이름은 HWP 5.0의 저장 위치를 몰라 경고합니다(`hwpx_to_hwp(..., warnings=[])`).
 
 ## 알게 된 점
 

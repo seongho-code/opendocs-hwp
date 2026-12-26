@@ -23,6 +23,7 @@ Binary = Callable[[str], "tuple[bytes, str]"]
 
 MAX_DEPTH = 24
 TRACKED_WARNING = "변경 내용 추적 문서는 최종본으로 내보냈습니다(삭제한 내용은 빼고 넣은 내용은 남겼습니다)"
+TRACKED_FAILED = "변경 내용 추적을 정리하지 못해 삭제한 내용이 결과에 들어 있을 수 있습니다"
 SAFE_SCHEMES = ("http:", "https:", "mailto:", "ftp:")
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/bmp"}
 _CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -160,18 +161,21 @@ def _delete_ranges(paragraphs: list) -> None:
         carried = state
 
 
-def final_version(model: dict) -> tuple[dict, bool]:
-    """(the model with every tracked change accepted, whether it had any): an export shows the final text, never the
-    deleted one as if it were still there. A damaged model is left as it is (the walker skips what it cannot read)."""
+def final_version(model: dict) -> tuple[dict, str | None]:
+    """(the model with every tracked change accepted, what to tell about it): an export shows the final text, never the
+    deleted one as if it were still there. A damaged model is left as it is (the walker skips what it cannot read), and
+    when it had changes the warning says that deleted text may be in the result."""
+    tracked = False
     try:
-        if not TRACK.has_changes(model):
-            return model, False
+        tracked = TRACK.has_changes(model)
+        if not tracked:
+            return model, None
         out = copy.deepcopy(model)
         for sec in out["sections"]:
             _delete_ranges(sec["paragraphs"])
-        return TRACK.resolve_all(out, "final"), True
+        return TRACK.resolve_all(out, "final"), TRACKED_WARNING
     except (KeyError, TypeError, AttributeError, RecursionError):
-        return model, False
+        return model, TRACKED_FAILED if tracked else None
 
 
 class Walker:
@@ -288,7 +292,7 @@ class Walker:
     def run(self) -> Doc:
         self.model, tracked = final_version(self.model)
         if tracked:
-            self.doc.warnings.append(TRACKED_WARNING)
+            self.doc.warnings.append(tracked)
         sections = self.model.get("sections")
         for sec in sections if isinstance(sections, list) else []:
             if not isinstance(sec, dict):
