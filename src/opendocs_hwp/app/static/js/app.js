@@ -136,7 +136,16 @@ function toast(message, kind = 'info') {
   el.className = `toast ${kind}`;
   el.textContent = message;
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), kind === 'error' ? 8000 : 3000);
+  if (kind === 'warn') el.onclick = () => el.remove();  // (a list to read: it stays longer, a click takes it away)
+  setTimeout(() => el.remove(), kind === 'warn' ? 15000 : kind === 'error' ? 8000 : 3000);
+}
+
+// What a save or an export could not keep, one line each (the server sends at most 20 of them and their number).
+function lossList(res) {
+  const list = res.warnings || [];
+  if (!list.length) return '';
+  const more = res.count > list.length ? `\n· 외 ${res.count - list.length}건` : '';
+  return `\n${list.map(w => `· ${w}`).join('\n')}${more}`;
 }
 
 function refreshStatus() {
@@ -623,7 +632,8 @@ async function save(path = null, opts = {}) {
     if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
     state.info.privacy = res.privacy || null;
     if (!editor.readOnly && (res.privacy || document.getElementById('doc-banner').textContent.startsWith('개인 정보 보안'))) showBanner(privacyNotice(res.privacy));
-    toast(`${res.name}에 저장했습니다.`);
+    if (res.warnings?.length) toast(`${res.name}에 저장했습니다. 옮기지 못했거나 근사한 내용 ${res.count}건:${lossList(res)}`, 'warn');
+    else toast(`${res.name}에 저장했습니다.`);
     saved = true;
     return res;
   } catch (err) {
@@ -661,8 +671,8 @@ async function exportAs(path, format, options) {
   try {
     const res = await call('POST', `/api/doc/${state.info.id}/export`, { model: editor.serialize(), path, format, options });
     const pics = res.files && res.files.length ? ` 그림 ${res.files.length}개는 '${res.files[0].split('/')[0]}' 폴더에 있습니다.` : '';
-    const approx = res.count ? ` 근사하거나 생략한 내용 ${res.count}건.` : ''; // (DOCX/ODT)
-    toast(`${res.name}(으)로 내보냈습니다. 지금 문서(${state.info.name})의 파일과 형식은 바뀌지 않았습니다.${pics}${approx}`);
+    const approx = res.count ? ` 근사하거나 생략한 내용 ${res.count}건.${lossList(res)}` : '';
+    toast(`${res.name}(으)로 내보냈습니다. 지금 문서(${state.info.name})의 파일과 형식은 바뀌지 않았습니다.${pics}${approx}`, res.count ? 'warn' : 'info');
     return res;
   } catch (err) {
     toast(err.message, 'error');

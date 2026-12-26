@@ -124,7 +124,10 @@ def _convert_hwp3(args: argparse.Namespace, suffix: str) -> int:
         for line in warnings:
             print(f"warning: {line}", file=sys.stderr)
         if suffix == ".hwp":
-            data = hwpx_to_hwp(data)
+            lost: list[str] = []
+            data = hwpx_to_hwp(data, warnings=lost)
+            for line in lost:
+                print(f"warning: {line}", file=sys.stderr)
     except ValueError as exc:  # Hwp3Error and HwpError are ValueErrors
         print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
         return 1
@@ -144,13 +147,16 @@ def _convert_distribution(args: argparse.Namespace) -> int:
     if Path(args.output).resolve() == Path(args.input).resolve():
         print("write the 배포용 문서 to a new file, not over the source", file=sys.stderr)
         return 1
+    lost: list[str] = []
     try:
         if _is_hwp3(args.input):
-            data = hwpx_to_hwp(hwp3_convert_ex(args.input)[0])
+            data = hwpx_to_hwp(hwp3_convert_ex(args.input)[0], warnings=lost)
         elif _is_hwp5(args.input):
             data = HwpFile.open(args.input).to_bytes()
         else:
-            data = hwpx_to_hwp(args.input)
+            data = hwpx_to_hwp(args.input, warnings=lost)
+        for line in lost:
+            print(f"warning: {line}", file=sys.stderr)
         data = make_distribution(data, password=args.password, no_print=args.no_print, no_copy=args.no_copy)
     except HwpError as exc:
         print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
@@ -277,7 +283,10 @@ def _convert(args: argparse.Namespace) -> int:
             for line in warnings:
                 print(f"warning: {line}", file=sys.stderr)
         else:
-            data = hwpx_to_hwp(args.input)
+            warnings = []
+            data = hwpx_to_hwp(args.input, warnings=warnings)
+            for line in warnings:
+                print(f"warning: {line}", file=sys.stderr)
     except HwpError as exc:
         print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
         return 1
