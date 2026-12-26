@@ -1476,10 +1476,10 @@ class SectionWriter:
         attr |= (1 if tbl.get("repeatHeader") == "1" else 0) << 2
         table_data = struct.pack("<IHHH4H", attr, n_rows, n_cols, _int(tbl.get("cellSpacing")), *margins)
         table_data += b"".join(struct.pack("<H", len(tr.findall(HP + "tc"))) for tr in rows)
-        zones = tbl.findall(HP + "cellzoneList/" + HP + "cellzone")  # [스펙 표 79] start col, row, end col, row, fill
+        zones = tbl.findall(HP + "cellzoneList/" + HP + "cellzone")  # start row, col, end row, col, fill [관찰: 한글 뷰어] (스펙 표 79 names the columns first)
         table_data += struct.pack("<HH", self.info.border_fill_id(tbl.get("borderFillIDRef"), 1), len(zones))
         for z in zones:
-            table_data += struct.pack("<5H", *(_int(z.get(k)) for k in ("startColAddr", "startRowAddr", "endColAddr", "endRowAddr")),
+            table_data += struct.pack("<5H", *(_int(z.get(k)) for k in ("startRowAddr", "startColAddr", "endRowAddr", "endColAddr")),
                                       self.info.border_fill_id(z.get("borderFillIDRef"), 1))
         out = ([_rec(R.TAG_CTRL_HEADER, 0, self.object_common(tbl, _cid("tbl "), 2))] + self.caption(tbl)
                + [_rec(R.TAG_TABLE, 1, table_data)])

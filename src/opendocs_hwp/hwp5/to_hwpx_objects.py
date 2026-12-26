@@ -119,7 +119,7 @@ def table(self, node) -> Element:
     zones = []
     if rd.left() >= 2:
         for _ in range(rd.u16()):
-            zones.append([rd.u16() for _ in range(5)])  # start column, start row, end column, end row, border fill
+            zones.append([rd.u16() for _ in range(5)])  # start row, column, end row, column, border fill [관찰: 한글 뷰어] (스펙 표 79 names the columns first)
     el = Element("hp:tbl", common.attrs(**{
         "pageBreak": pick(["NONE", "TABLE", "CELL"], attr & 3, "table page break"), "repeatHeader": attr >> 2 & 1,
         "rowCnt": rows, "colCnt": cols, "cellSpacing": spacing, "borderFillIDRef": self.head.border(border),
@@ -128,7 +128,7 @@ def table(self, node) -> Element:
     el.sub("hp:inMargin", dict(zip(("left", "right", "top", "bottom"), margins)))
     if zones:
         zl = el.sub("hp:cellzoneList")
-        for c0, r0, c1, r1, bf in zones:
+        for r0, c0, r1, c1, bf in zones:
             zl.sub("hp:cellzone", {"startRowAddr": r0, "startColAddr": c0, "endRowAddr": r1, "endColAddr": c1,
                                    "borderFillIDRef": self.head.border(bf)})
     after = node.children.index(rec)

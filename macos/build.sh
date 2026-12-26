@@ -27,21 +27,36 @@ PY_BUILD=20261215
 PY_SHA256_arm64=31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c
 PY_SHA256_x86_64=9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191
 
-add_runtime() {  # arm64|x86_64: Resources/runtime/ARCH/{bin/python3,lib/python3.14}, without what the editor never uses
-  local arch="$1" cpu="${1/arm64/aarch64}" sum="PY_SHA256_$1" to="$APP/Contents/Resources/runtime/$1"
-  local file="cpython-$PY_VERSION+$PY_BUILD-$cpu-apple-darwin-install_only_stripped.tar.gz" cache="$ROOT/build/downloads"
-  mkdir -p "$cache" "$WORK/$arch" "$to/bin" "$to/lib"
+unpack_python() {  # arm64|x86_64: $WORK/py-ARCH/{python3,python3.14/}, without what the editor never uses
+  local arch="$1" cpu="${1/arm64/aarch64}" sum="PY_SHA256_$1" cache="$ROOT/build/downloads" xy="${PY_VERSION%.*}"
+  local file="cpython-$PY_VERSION+$PY_BUILD-$cpu-apple-darwin-install_only_stripped.tar.gz" to="$WORK/py-$arch"
+  mkdir -p "$cache" "$WORK/$arch" "$to"
   if [[ ! -f "$cache/$file" ]]; then
     curl -fsSL -o "$cache/$file.part" "https://github.com/astral-sh/python-build-standalone/releases/download/$PY_BUILD/${file/+/%2B}"
     mv "$cache/$file.part" "$cache/$file"
   fi
   echo "${!sum}  $cache/$file" | shasum -a 256 -c - >/dev/null || { echo "$file: wrong SHA-256" >&2; exit 1; }
   tar xzf "$cache/$file" -C "$WORK/$arch"
-  local lib="$WORK/$arch/python/lib/python${PY_VERSION%.*}"
+  local lib="$WORK/$arch/python/lib/python$xy"
   rm -rf "$lib"/{site-packages,test,idlelib,tkinter,turtledemo,turtle.py,ensurepip,venv,pydoc_data,config-*} "$lib"/lib-dynload/{_tkinter,_test,_ctypes_test,xxlimited}*
   find "$lib" -name __pycache__ -type d -prune -exec rm -rf {} +
-  cp "$WORK/$arch/python/bin/python${PY_VERSION%.*}" "$to/bin/python3"
-  cp -R "$lib" "$to/lib/"
+  mv "$lib" "$to/python$xy"
+  mv "$WORK/$arch/python/bin/python$xy" "$to/python3"
+}
+
+# Resources/runtime/{bin/python3,lib/python3.14}: one Python whose programs run on both kinds of Mac. (Two Pythons side by
+# side would do too, but then the app holds programs for Intel only, and macOS 27 warns that it will not run on macOS 28.)
+add_runtime() {
+  local xy="${PY_VERSION%.*}" to="$APP/Contents/Resources/runtime" f
+  unpack_python arm64
+  unpack_python x86_64
+  mkdir -p "$to/bin" "$to/lib"
+  lipo -create "$WORK/py-arm64/python3" "$WORK/py-x86_64/python3" -output "$to/bin/python3"
+  cp -R "$WORK/py-arm64/python$xy" "$to/lib/"
+  (cd "$WORK/py-arm64/python$xy" && find . -name '*.so') | while read -r f; do
+    lipo -create "$WORK/py-arm64/python$xy/$f" "$WORK/py-x86_64/python$xy/$f" -output "$to/lib/python$xy/$f"
+  done
+  find "$to" \( -name '*.so' -o -name python3 \) -type f -exec codesign --force --sign - {} + 2>/dev/null  # (both halves)
 }
 
 echo "building $NAME $VERSION"
@@ -70,7 +85,7 @@ iconutil -c icns -o "$APP/Contents/Resources/AppIcon.icns" "$WORK/AppIcon.iconse
 # the editor (Python package, no caches), the licence and notices
 rsync -a --exclude '__pycache__' --exclude '*.pyc' "$ROOT/src/opendocs_hwp" "$APP/Contents/Resources/python/"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"
-if [[ "$MODE" == "--release" ]]; then add_runtime arm64; add_runtime x86_64; fi
+if [[ "$MODE" == "--release" ]]; then add_runtime; fi
 
 # .hwp/.hwpx: the type identifiers the Hancom viewer declares, and our own for computers without it. Rank Alternate:
 # the app is listed under 다음으로 열기 and can be made the default (정보 가져오기 > 다음으로 열기 > 모두 변경).

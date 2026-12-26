@@ -4,6 +4,7 @@ format answers with the converter's warnings."""
 from __future__ import annotations
 
 import io
+import struct
 import threading
 import xml.etree.ElementTree as ET
 
@@ -11,6 +12,8 @@ import pytest
 
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer, load
+from opendocs_hwp.hwp5 import records as R
+from opendocs_hwp.hwp5.document import HwpFile
 from opendocs_hwp.hwp5.to_hwpx import convert
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
@@ -71,6 +74,9 @@ def test_summary_information_and_cell_zones_survive_hwp():
     assert any("셀 필드 이름 1개" in w for w in warnings)
     meta = load(data).export()["meta"]
     assert {k: meta[k] for k in META} == META
+    # the zone (row 0, columns 0-1) in the TABLE record: rows before columns, as the 한글 viewer reads them
+    table = next(r for r in HwpFile.open(data).sections[0].records if r.tag == R.TAG_TABLE)
+    assert struct.unpack("<5H", table.data[-10:])[:4] == (0, 0, 0, 1)
     back = convert(data)
     assert [str(i) for i in validate_hwpx(back) if i.severity == "error"] == []
     assert {k: load(back).export()["meta"][k] for k in META} == META

@@ -25,7 +25,7 @@ from test_editor_e2e import Page
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
-CHECK = (Path(__file__).parent / "incremental_check.js").read_text()
+CHECK = (Path(__file__).parent / "incremental_check.js").read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")

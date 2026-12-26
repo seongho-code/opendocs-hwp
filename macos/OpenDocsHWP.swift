@@ -40,15 +40,8 @@ struct PythonFinder {
         "/opt/homebrew/bin/python3.11", "/opt/homebrew/bin/python3.10", "/usr/bin/python3",
     ]
 
-    /// The Python inside a released app, for this kind of Mac.
-    static var bundled: String? {
-        #if arch(arm64)
-        let arch = "arm64"
-        #else
-        let arch = "x86_64"
-        #endif
-        return Bundle.main.resourceURL?.appendingPathComponent("runtime/\(arch)/bin/python3").path
-    }
+    /// The Python inside a released app.
+    static var bundled: String? { Bundle.main.resourceURL?.appendingPathComponent("runtime/bin/python3").path }
 
     /// The first Python 3.10+ found, or nil.
     static func find() -> String? {

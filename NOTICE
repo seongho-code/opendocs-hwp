@@ -13,5 +13,5 @@ No font files are included. The editor can use 함초롬바탕, 함초롬돋움 
 application installed on the same computer; those fonts remain under their owners' terms.
 
 The programs for Windows and macOS in the releases carry Python (Copyright (c) Python Software Foundation, Python
-Software Foundation License; its licence text is in the program's python/LICENSE.txt or runtime/*/lib/python3.14/LICENSE.txt),
+Software Foundation License; its licence text is in the program's python/LICENSE.txt or runtime/lib/python3.14/LICENSE.txt),
 from python.org and github.com/astral-sh/python-build-standalone. The source distribution does not.

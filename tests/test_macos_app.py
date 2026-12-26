@@ -138,9 +138,13 @@ def test_the_bundle(built):
     res = contents / "Resources"
     assert (res / "python" / "opendocs_hwp" / "app" / "static" / "js" / "host.js").is_file()
     assert not list((res / "python").rglob("__pycache__"))
-    for arch in ("arm64", "x86_64"):  # the Python of a released app
-        assert (res / "runtime" / arch / "bin" / "python3").is_file()
-        assert (res / "runtime" / arch / "lib" / "python3.14" / "LICENSE.txt").is_file()
+    runtime = res / "runtime"  # the Python of a released app
+    assert (runtime / "lib" / "python3.14" / "LICENSE.txt").is_file()
+    programs = [runtime / "bin" / "python3", *runtime.rglob("*.so")]
+    assert len(programs) > 20
+    for program in programs:  # none for one kind of Mac only: macOS warns about an app with Intel parts
+        archs = subprocess.run(["lipo", "-archs", str(program)], capture_output=True, text=True).stdout
+        assert set(archs.split()) == {"x86_64", "arm64"}, program
     assert (built.parent / "OpenDocs-HWP-Mac.zip").is_file()
     assert (res / "LICENSE").is_file() and (res / "NOTICE").is_file() and (res / "AppIcon.icns").is_file()
 
