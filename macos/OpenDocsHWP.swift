@@ -10,9 +10,10 @@
 //   - alert/confirm/prompt, <input type=file>, downloads (<a download>) and links to other sites (the default browser).
 // Nothing leaves the computer: the server listens on 127.0.0.1 with a per-run token, as `opendocs-hwp edit` does.
 //
-// Built by macos/build.sh (swiftc, no Xcode project). Python 3.10 or later is needed on the computer: the app looks in
-// the `PythonPath` default (defaults write <bundle id> PythonPath /path/to/python3), OPENDOCS_HWP_PYTHON, then the usual
-// places (Homebrew, python.org, /usr/bin).
+// Built by macos/build.sh (swiftc, no Xcode project). The released app has its own Python (Resources/runtime); one built
+// without it needs Python 3.10 or later on the computer. The app looks in the `PythonPath` default (defaults write
+// <bundle id> PythonPath /path/to/python3), OPENDOCS_HWP_PYTHON, its own, then the usual places (Homebrew, python.org,
+// /usr/bin).
 
 import Cocoa
 import WebKit
@@ -39,11 +40,22 @@ struct PythonFinder {
         "/opt/homebrew/bin/python3.11", "/opt/homebrew/bin/python3.10", "/usr/bin/python3",
     ]
 
+    /// The Python inside a released app, for this kind of Mac.
+    static var bundled: String? {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        return Bundle.main.resourceURL?.appendingPathComponent("runtime/\(arch)/bin/python3").path
+    }
+
     /// The first Python 3.10+ found, or nil.
     static func find() -> String? {
         var list: [String] = []
         if let p = UserDefaults.standard.string(forKey: "PythonPath"), !p.isEmpty { list.append(p) }
         if let p = ProcessInfo.processInfo.environment["OPENDOCS_HWP_PYTHON"], !p.isEmpty { list.append(p) }
+        if let own = bundled { list.append(own) }
         list += candidates
         for path in list where FileManager.default.isExecutableFile(atPath: path) {
             if isRecent(path) { return path }
@@ -54,7 +66,7 @@ struct PythonFinder {
     static func isRecent(_ path: String) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]
+        p.arguments = ["-B", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]  // -B: no cache files in the app, they would break its signature
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return false }

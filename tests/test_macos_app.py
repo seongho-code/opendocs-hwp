@@ -1,5 +1,5 @@
 """The Mac app (macos/): the editor server it starts goes when the app goes (OPENDOCS_HWP_EXIT_WITH_PARENT), and,
-with OPENDOCS_HWP_MAC_APP=1 on a Mac with the Swift compiler, the app is built (macos/build.sh into a temporary
+with OPENDOCS_HWP_MAC_APP=1 on a Mac with the Swift compiler, the app is built (macos/build.sh --release into a temporary
 folder), checked (both architectures, signature, Info.plist, the bundled package) and run: it opens a document, keeps
 the window's title and unsaved mark in step with the page and prints to a PDF without any panel."""
 
@@ -112,7 +112,7 @@ APP = "OpenDocs HWP.app"
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     dist = tmp_path_factory.mktemp("dist")
-    res = subprocess.run([str(ROOT / "macos" / "build.sh")], capture_output=True, text=True,
+    res = subprocess.run([str(ROOT / "macos" / "build.sh"), "--release"], capture_output=True, text=True,
                          env=dict(os.environ, ODH_APP_DIST=str(dist)), timeout=900)
     assert res.returncode == 0, res.stdout + res.stderr
     return dist / APP
@@ -138,6 +138,10 @@ def test_the_bundle(built):
     res = contents / "Resources"
     assert (res / "python" / "opendocs_hwp" / "app" / "static" / "js" / "host.js").is_file()
     assert not list((res / "python").rglob("__pycache__"))
+    for arch in ("arm64", "x86_64"):  # the Python of a released app
+        assert (res / "runtime" / arch / "bin" / "python3").is_file()
+        assert (res / "runtime" / arch / "lib" / "python3.14" / "LICENSE.txt").is_file()
+    assert (built.parent / "OpenDocs-HWP-Mac.zip").is_file()
     assert (res / "LICENSE").is_file() and (res / "NOTICE").is_file() and (res / "AppIcon.icns").is_file()
 
 
@@ -173,3 +177,5 @@ def test_the_app_opens_a_document_and_prints_it_to_pdf(built, tmp_path):
     assert data.startswith(b"%PDF")
     assert len(re.findall(rb"/Type\s*/Page[^s]", data)) == 2
     assert re.search(rb"/MediaBox\s*\[0 0 595 842\]", data)  # A4
+    # running it wrote nothing into the app: its signature still holds (Gatekeeper refuses an app whose files changed)
+    assert subprocess.run(["codesign", "--verify", "--strict", str(built)], capture_output=True).returncode == 0

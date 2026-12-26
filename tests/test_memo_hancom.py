@@ -42,6 +42,8 @@ def server():
 @pytest.fixture(autouse=True)
 def seoul(monkeypatch):
     """The dates of memos are shown in local time: pin it."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("Windows cannot change the time zone of a process")
     monkeypatch.setenv("TZ", "Asia/Seoul")
     time.tzset()
     yield

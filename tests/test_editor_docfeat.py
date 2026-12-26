@@ -41,6 +41,11 @@ def server():
     srv.server_close()
 
 
+def private(path, mode):
+    """The mode of a private file or folder. Windows has none: there the user's own folder keeps others out."""
+    return os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == mode
+
+
 def check(path, hwp: bool) -> dict:
     data = Path(path).read_bytes()
     assert (validate_hwp(data) if hwp else validate_hwpx(data)) == []
@@ -426,9 +431,9 @@ def test_autosave_files_are_private(server, tmp_path):
     root = autosave.cache_root()
     files = list((root / "autosave").glob("*.json"))
     assert len(files) == 1 and not list((root / "autosave").glob(".~*"))
-    assert stat.S_IMODE(files[0].stat().st_mode) == 0o600
-    assert stat.S_IMODE((root / "autosave").stat().st_mode) == 0o700
-    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert private(files[0], 0o600)
+    assert private((root / "autosave"), 0o700)
+    assert private(root, 0o700)
     # the name is a hash: no path of the document in it, and nothing client-chosen
     assert len(files[0].stem) == 40 and all(c in "0123456789abcdef" for c in files[0].stem)
     assert "t.hwpx" not in files[0].name
@@ -486,7 +491,7 @@ def test_recent_files(server, tmp_path):
     b.unlink()
     assert [r["name"] for r in request(server, "GET", "/api/recent")[1]] == ["c.hwpx", "a.hwpx"]
     recent = autosave.cache_root() / "recent.json"
-    assert stat.S_IMODE(recent.stat().st_mode) == 0o600
+    assert private(recent, 0o600)
     assert post(server, "/api/recent/clear")[1] == {"ok": True}
     assert request(server, "GET", "/api/recent")[1] == []
 

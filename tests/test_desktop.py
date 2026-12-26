@@ -20,19 +20,22 @@ from opendocs_hwp.app.server import PORTS, make_server
 HERE = Path(__file__).resolve().parent
 
 
+#: Runs `opendocs-hwp app` with fake_browser.py in the browser's place. (Not a .cmd file named by OPENDOCS_HWP_BROWSER:
+#: cmd.exe would cut the address at its "&".)
+APP = """
+import subprocess, sys
+real, fake, log = subprocess.Popen, sys.argv[1], sys.argv[2]
+subprocess.Popen = lambda command, **kw: real([sys.executable, fake, log, *command[1:]], **kw)
+from opendocs_hwp.__main__ import main
+sys.exit(main(["app", *sys.argv[3:]]))
+"""
+
+
 @pytest.fixture()
 def log(tmp_path, monkeypatch):
     """The log of the stand-in browser (one JSON line per window)."""
-    path = tmp_path / "browser.log"
-    if os.name == "nt":
-        script = tmp_path / "browser.cmd"
-        script.write_text(f'@"{sys.executable}" "{HERE / "fake_browser.py"}" "{path}" %*\r\n', encoding="utf-8")
-    else:
-        script = tmp_path / "browser"
-        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_browser.py"}" "{path}" "$@"\n', encoding="utf-8")
-        script.chmod(0o755)
-    monkeypatch.setenv("OPENDOCS_HWP_BROWSER", str(script))
-    return path
+    monkeypatch.setenv("OPENDOCS_HWP_BROWSER", "browser")
+    return tmp_path / "browser.log"
 
 
 def lines(log: Path, count: int) -> list[dict]:
@@ -44,9 +47,9 @@ def lines(log: Path, count: int) -> list[dict]:
     raise AssertionError(f"{count} window(s) expected; {log.read_text(encoding='utf-8') if log.exists() else 'none'}")
 
 
-def start(*args: str) -> subprocess.Popen:
-    env = dict(os.environ, PYTHONPATH=str(HERE.parent / "src"))
-    return subprocess.Popen([sys.executable, "-m", "opendocs_hwp", "app", *args], env=env,
+def start(log: Path, *args: str) -> subprocess.Popen:
+    env = dict(os.environ, PYTHONPATH=str(HERE.parent / "src"), PYTHONIOENCODING="utf-8")
+    return subprocess.Popen([sys.executable, "-c", APP, str(HERE / "fake_browser.py"), str(log), *args], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
@@ -58,7 +61,7 @@ def document(path: Path, text: str) -> Path:
 
 
 def test_the_server_lives_as_long_as_its_windows_and_a_second_file_joins_it(log, tmp_path):
-    first = start(str(document(tmp_path / "첫 문서.hwpx", "가")))
+    first = start(log, str(document(tmp_path / "첫 문서.hwpx", "가")))
     try:
         one = lines(log, 1)[0]
         assert one["status"] == 200 and one["page"] and one["socket"].startswith("HTTP/1.1 101")
@@ -66,7 +69,7 @@ def test_the_server_lives_as_long_as_its_windows_and_a_second_file_joins_it(log,
         assert "&w=1#doc=" in one["url"] and any(a.startswith("--user-data-dir=") for a in one["args"])
         assert json.loads((cache_root() / "window.json").read_text(encoding="utf-8"))["pid"]
 
-        second = start(str(document(tmp_path / "둘째 문서.hwpx", "나")))
+        second = start(log, str(document(tmp_path / "둘째 문서.hwpx", "나")))
         two = lines(log, 2)[1]
         assert second.wait(30) == 0  # it handed the file over and went
         assert [d["name"] for d in two["docs"]] == ["첫 문서.hwpx", "둘째 문서.hwpx"]
@@ -84,7 +87,7 @@ def test_the_server_lives_as_long_as_its_windows_and_a_second_file_joins_it(log,
 def test_a_file_that_cannot_be_opened_is_told_and_nothing_stays_running(log, tmp_path):
     bad = tmp_path / "깨진 문서.hwp"
     bad.write_bytes(b"not a document")
-    process = start(str(bad))
+    process = start(log, str(bad))
     out = process.communicate(timeout=60)[0]
     assert process.returncode == 1 and out
     assert not log.exists() and not (cache_root() / "window.json").exists()

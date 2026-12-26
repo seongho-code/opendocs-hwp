@@ -212,8 +212,8 @@ def test_hhs_history_parts_of_a_package_are_listed(server, tmp_path):
     v = post(server, doc, "list")["versions"]
     assert [(x["n"], x["kind"], x["author"], x["desc"], x["lock"], x["date"]) for x in v] == [(3, "hancom", "누구", "설명", True, "2025-05-06T07:08:09Z")]
     save_version(server, doc)
-    z = zipfile.ZipFile(path)
-    assert "DocHistory/versionlog0.xml" in z.namelist() and "OpenDocsHistory/Version1.bin" in z.namelist()
+    with zipfile.ZipFile(path) as z:  # closed again: Windows does not let a file that is open be replaced
+        assert "DocHistory/versionlog0.xml" in z.namelist() and "OpenDocsHistory/Version1.bin" in z.namelist()
     ok(path.read_bytes())
     assert post(server, doc, "clear")["versions"] == []
     assert not [n for n in zipfile.ZipFile(path).namelist() if "istory" in n]

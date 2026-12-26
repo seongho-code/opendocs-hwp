@@ -423,7 +423,7 @@ def test_equation_record():
 
 def test_picture_border_line():
     image = HwpxDocument()
-    from tests.test_hwp5_writer import png
+    from test_hwp5_writer import png
 
     image.add_picture(png(40, 20))
     from opendocs_hwp import HwpxFile  # noqa: F401  (the package is importable)

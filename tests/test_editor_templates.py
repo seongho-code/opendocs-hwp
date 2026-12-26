@@ -206,8 +206,9 @@ def test_save_list_open_and_delete_a_user_template(server, tmp_path, fmt):
     assert saved["name"] == "우리 팀 회의록" and saved["format"] == fmt and len(saved["id"]) == 16
     root = T.user_root()
     assert sorted(p.suffix for p in root.iterdir()) == sorted([".json", "." + fmt])
-    assert stat.S_IMODE(root.stat().st_mode) == 0o700
-    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in root.iterdir())
+    if os.name != "nt":  # (Windows has no modes: the user's own folder keeps others out)
+        assert stat.S_IMODE(root.stat().st_mode) == 0o700
+        assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in root.iterdir())
     # the open document is untouched
     assert request(server, "GET", f"/api/doc/{doc['id']}")[1]["path"] is None
     status, gallery, _ = request(server, "GET", "/api/templates")

@@ -2,7 +2,9 @@
 # Builds "OpenDocs HWP.app" (the editor as a Mac application) into dist/, with the Command Line Tools only (no Xcode project).
 #   macos/build.sh             build dist/OpenDocs HWP.app
 #   macos/build.sh --install   build, then copy it to ~/Applications (replacing an older copy)
-# The app carries this checkout's src/opendocs_hwp (Resources/python) and runs it with a Python 3.10+ found on the computer.
+#   macos/build.sh --release   the app people download: with a Python of its own inside, and dist/OpenDocs-HWP-Mac.zip
+# The app carries this checkout's src/opendocs_hwp (Resources/python). Without --release it runs it with a Python 3.10+
+# found on the computer; with it, with the one in Resources/runtime (python-build-standalone, for both kinds of Mac).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +18,31 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/pyproject.toml" | head -1)
 MIN_MACOS=12.0
 
 command -v swiftc >/dev/null || { echo "swiftc not found: install the Command Line Tools (xcode-select --install)" >&2; exit 1; }
+
+MODE="${1:-}"
+
+# The Python put into a release: github.com/astral-sh/python-build-standalone, checked against these SHA-256 sums.
+PY_VERSION=3.14.11
+PY_BUILD=20261215
+PY_SHA256_arm64=31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c
+PY_SHA256_x86_64=9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191
+
+add_runtime() {  # arm64|x86_64: Resources/runtime/ARCH/{bin/python3,lib/python3.14}, without what the editor never uses
+  local arch="$1" cpu="${1/arm64/aarch64}" sum="PY_SHA256_$1" to="$APP/Contents/Resources/runtime/$1"
+  local file="cpython-$PY_VERSION+$PY_BUILD-$cpu-apple-darwin-install_only_stripped.tar.gz" cache="$ROOT/build/downloads"
+  mkdir -p "$cache" "$WORK/$arch" "$to/bin" "$to/lib"
+  if [[ ! -f "$cache/$file" ]]; then
+    curl -fsSL -o "$cache/$file.part" "https://github.com/astral-sh/python-build-standalone/releases/download/$PY_BUILD/${file/+/%2B}"
+    mv "$cache/$file.part" "$cache/$file"
+  fi
+  echo "${!sum}  $cache/$file" | shasum -a 256 -c - >/dev/null || { echo "$file: wrong SHA-256" >&2; exit 1; }
+  tar xzf "$cache/$file" -C "$WORK/$arch"
+  local lib="$WORK/$arch/python/lib/python${PY_VERSION%.*}"
+  rm -rf "$lib"/{site-packages,test,idlelib,tkinter,turtledemo,turtle.py,ensurepip,venv,pydoc_data,config-*} "$lib"/lib-dynload/{_tkinter,_test,_ctypes_test,xxlimited}*
+  find "$lib" -name __pycache__ -type d -prune -exec rm -rf {} +
+  cp "$WORK/$arch/python/bin/python${PY_VERSION%.*}" "$to/bin/python3"
+  cp -R "$lib" "$to/lib/"
+}
 
 echo "building $NAME $VERSION"
 rm -rf "$APP"
@@ -43,6 +70,7 @@ iconutil -c icns -o "$APP/Contents/Resources/AppIcon.icns" "$WORK/AppIcon.iconse
 # the editor (Python package, no caches), the licence and notices
 rsync -a --exclude '__pycache__' --exclude '*.pyc' "$ROOT/src/opendocs_hwp" "$APP/Contents/Resources/python/"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"
+if [[ "$MODE" == "--release" ]]; then add_runtime arm64; add_runtime x86_64; fi
 
 # .hwp/.hwpx: the type identifiers the Hancom viewer declares, and our own for computers without it. Rank Alternate:
 # the app is listed under 다음으로 열기 and can be made the default (정보 가져오기 > 다음으로 열기 > 모두 변경).
@@ -108,7 +136,14 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 codesign --force --deep --sign - "$APP" 2>/dev/null
 echo "built: $APP"
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ "$MODE" == "--release" ]]; then
+  codesign --verify --strict "$APP"
+  rm -f "$DIST/OpenDocs-HWP-Mac.zip"
+  ditto -c -k --keepParent "$APP" "$DIST/OpenDocs-HWP-Mac.zip"
+  echo "built: $DIST/OpenDocs-HWP-Mac.zip"
+fi
+
+if [[ "$MODE" == "--install" ]]; then
   mkdir -p "$HOME/Applications"
   rm -rf "$HOME/Applications/$NAME.app"
   cp -R "$APP" "$HOME/Applications/"
