@@ -344,10 +344,10 @@ dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .ctxmenu {
   position: fixed; z-index: 60; min-width: 210px; padding: 4px; display: flex; flex-direction: column;
   background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
-  font-size: 13px;
+  font-size: 13px; max-height: calc(100vh - 8px); overflow-y: auto;
 }
 .ctxmenu button {
-  display: flex; align-items: center; justify-content: space-between; gap: 24px; text-align: left; font: inherit;
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 24px; text-align: left; font: inherit;
   padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); cursor: pointer;
 }
 .ctxmenu button:hover:not(:disabled), .ctxmenu button:focus-visible { background: #e8effd; outline: none; }

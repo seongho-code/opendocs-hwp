@@ -3,6 +3,7 @@
 // 머리말/꼬리말 지우기 when the caret is in one, 편집 용지 and 구역 나누기. Also opens with the context-menu key
 // and Shift+F10; arrow keys move, Enter runs, Esc / a click elsewhere closes.
 
+import { ARRANGE } from './arrange.js';
 import * as M from './model.js';
 import { openPageSetupDialog } from './pagesetup.js';
 import { openColumnsDialog } from './columns.js';
@@ -115,6 +116,9 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     sep();
     add('group', '개체 묶기', () => editor.groupSelected(), { enabled: group.canGroup, key: 'G' });
     add('ungroup', '개체 풀기', () => editor.ungroupSelected(), { enabled: group.canUngroup, key: 'U' });
+  }
+  if (editor.arrangeState?.()) {
+    for (const [how, label] of ARRANGE) add(`arrange-${how}`, label, () => editor.arrangeObjects(how));
   }
   if (editor.addCaption) {
     const target = editor.captionTarget();

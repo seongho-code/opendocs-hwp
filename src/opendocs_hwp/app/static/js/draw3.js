@@ -16,6 +16,8 @@ const MIN_SIZE = 150;
 const DEFAULT_W = Math.round(30 * MM);
 const DEFAULT_H = Math.round(20 * MM);
 const IDENTITY = [1, 0, 0, 0, 1, 0];
+// what a selection of several objects can hold
+const MULTI = new Set(['shape', 'picture', 'ole']);
 // shapes that can be grouped and made from a group (no text, no pictures)
 const GROUPABLE = new Set(['rect', 'ellipse', 'line', 'polygon', 'arc', 'curve', 'connectLine', 'textart', 'container']);
 const NEEDS_OID = new Set(['rect', 'ellipse', 'line', 'polygon', 'arc', 'curve', 'connectLine', 'textart', 'container']);
@@ -107,7 +109,7 @@ const methods = {
   floatingObjects(pageIndex) {
     const out = [];
     for (const e of flatten(this.layout.pages[pageIndex], this.env)) {
-      if (e.k === 'shape' && e.item?.c && !e.item.inline) out.push({ item: e.item, pageIndex, x: e.x, y: e.y, w: e.w, h: e.h, home: e.home });
+      if ((e.k === 'shape' || e.k === 'picture') && e.item?.c && !e.item.inline) out.push({ item: e.item, pageIndex, x: e.x, y: e.y, w: e.w, h: e.h, home: e.home });
     }
     return out;
   },
@@ -414,7 +416,7 @@ const methods = {
     const r = Math.max(d.x0, d.x1);
     const t = Math.min(d.y0, d.y1);
     const b = Math.max(d.y0, d.y1);
-    const found = this.floatingObjects(d.pageIndex).filter(o => o.item.kind === 'shape' && o.x <= r && o.x + o.w >= l && o.y <= b && o.y + o.h >= t);
+    const found = this.floatingObjects(d.pageIndex).filter(o => o.x <= r && o.x + o.w >= l && o.y <= b && o.y + o.h >= t);
     this.multi = found.length > 1 ? found.map(o => o.item.c) : [];
     if (found.length) this.selectObject(found[found.length - 1].item.c);
     else this.paintSelection();
@@ -437,8 +439,8 @@ const methods = {
   },
 
   beginMultiMove(e) {
-    const members = this.multiRects();
-    if (members.length < 2) return false;
+    const members = this.multiRects().filter(m => !m.item.inline);
+    if (!members.length) return false;
     const page = members[0].rect.pageIndex;
     const l = Math.min(...members.map(m => m.rect.x));
     const t = Math.min(...members.map(m => m.rect.y));
@@ -680,9 +682,10 @@ export function installDraw3(Editor) {
     if (this.tool) return base.call(this, e);
     const hit = this.objectAt(e.clientX, e.clientY);
     const multi = this.multi || [];
-    if (hit && e.shiftKey && hit.item.c && !hit.item.inline && hit.item.kind === 'shape') {
-      const cur = this.selectedObject();
-      const set = multi.length ? [...multi] : (cur?.item.c && cur.item.kind === 'shape' && !cur.item.inline ? [cur.item.c] : []);
+    const cur = this.selectedObject();
+    // 글자처럼 취급 objects join a selection of objects (the commands leave them out and say so)
+    if (hit && e.shiftKey && hit.item.c && MULTI.has(hit.item.kind) && (!hit.item.inline || multi.length || cur)) {
+      const set = multi.length ? [...multi] : (cur?.item.c && MULTI.has(cur.item.kind) ? [cur.item.c] : []);
       const k = set.indexOf(hit.item.c);
       if (k >= 0) set.splice(k, 1);
       else set.push(hit.item.c);
@@ -740,7 +743,7 @@ export function installDraw3(Editor) {
         e.preventDefault();
         const step = Math.round(MM);
         const patches = [];
-        for (const m of this.multiRects()) {
+        for (const m of this.multiRects().filter(m => !m.item.inline)) {
           const pos = this.offsetsFor(m.rect, m.rect.x + dir[0] * step, m.rect.y + dir[1] * step);
           if (pos) patches.push([m.c, { pos }]);
         }

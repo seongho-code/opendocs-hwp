@@ -923,7 +923,13 @@ class HwpxAdapter:
         if not width:
             cur = el.find(HP + "curSz")
             width, height = _int(g(cur, "width")), _int(g(cur, "height"))
+        locks = {}
+        if el.get("lock") == "1":
+            locks["locked"] = True
+        if g(sz, "protect") == "1":
+            locks["sizeLocked"] = True
         return {
+            **locks,
             "inline": g(pos, "treatAsChar") == "1", "width": width, "height": height,
             "zOrder": _int(el.get("zOrder")),
             "pos": {"vertRelTo": g(pos, "vertRelTo", "PARA"), "vertAlign": g(pos, "vertAlign", "TOP"),
