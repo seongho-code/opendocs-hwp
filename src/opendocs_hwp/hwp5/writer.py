@@ -15,12 +15,14 @@ writes, so that ten outline/numbering levels can be stored.
 
 from __future__ import annotations
 
+import base64
 import re
 import struct
 import xml.etree.ElementTree as ET
 from os import PathLike
 from typing import BinaryIO, Iterable
 
+from .. import dropcap as DC
 from ..hwpx import namespaces as ns
 from ..linenames import LineNames
 from ..hwpx.archive import HwpxPackage
@@ -136,6 +138,11 @@ def color(value: str | None) -> int:
 def _width(value: str | None) -> int:
     norm = (value or "0.1 mm").replace("mm", " mm").replace("  ", " ").strip()
     return WIDTHS.index(norm) if norm in WIDTHS else 0
+
+
+def _memo_width(value: str) -> int:
+    """A memo's line width: "0.12 mm", or the number of the width itself as 한글's HWPX writes it."""
+    return int(value) if value.isdigit() and int(value) < len(WIDTHS) else _width(value)
 
 
 def _char(value: str | None) -> int:
@@ -257,6 +264,7 @@ class DocInfoWriter:
         self.para_prs = self._all("paraProperties", "paraPr")
         self.styles = self._all("styles", "style")
         self.memo_prs = self._all("memoProperties", "memoPr")
+        self.caret = (0, 0, 0)  # settings.xml: list, paragraph, character position
         self.needs_memo_shape = False  # the body has memos: DocInfo gets a MEMO_SHAPE even when the head has none
         self.border_fill_id = _Ids(self.border_fills, 1)
         self.char_pr_id = _Ids(self.char_prs, 0)
@@ -278,7 +286,7 @@ class DocInfoWriter:
             line = m.get("lineType", "SOLID")
             shapes.append(struct.pack("<IBBIIII", _int(m.get("width"), 15591),
                                       BORDER_TYPES.index(line) if line in BORDER_TYPES else 1,
-                                      _width(m.get("lineWidth", "0.12 mm")), color(m.get("lineColor", "#000000")),
+                                      _memo_width(m.get("lineWidth", "0.12 mm")), color(m.get("lineColor", "#000000")),
                                       color(m.get("fillColor", "#99FFCC")), color(m.get("activeColor", "#99FFFF")),
                                       types.index(m.get("memoType")) if m.get("memoType") in types else 0))
         if not shapes and self.needs_memo_shape:
@@ -294,7 +302,8 @@ class DocInfoWriter:
         b = (lambda k: _int(begin.get(k), 1)) if begin is not None else (lambda k: 1)
         props = struct.pack("<7H", self.section_count, b("page"), b("footnote"), b("endnote"), b("pic"),
                             b("tbl"), b("equation"))
-        props += struct.pack("<III", 0, 0, 16)  # caret: list 0, paragraph 0, after secd/cold
+        # [스펙 표 14] the caret; without one (our own documents say 0, 0, 0) the start of the text, after secd/cold
+        props += struct.pack("<III", *(self.caret if any(self.caret) else (0, 0, 16)))
         counts = [len(self.bin_items)] + [len(self.fonts[lang]) for lang in LANGS] + [
             len(self.border_fills), len(self.char_prs), len(self.tab_prs), len(self.numberings),
             len(self.bullets), len(self.para_prs), len(self.styles), len(self.memo_shapes()), len(self.changes),
@@ -1068,7 +1077,8 @@ class SectionWriter:
             "<IiiIIi4HIi", attr, _s32(g(pos, "vertOffset")), _s32(g(pos, "horzOffset")), _int(g(sz, "width")),
             _int(g(sz, "height")), _s32(el.get("zOrder")),
             *(_u16(g(out, k)) for k in ("left", "right", "top", "bottom")),
-            _int(el.get("id")) & 0xFFFFFFFF, 1 if el.get("lock") == "1" else 0)
+            # [스펙 표 69] 쪽 나눔 방지: OWPML's "keep the object and its anchor on one page" [추정]
+            _int(el.get("id")) & 0xFFFFFFFF, 1 if g(pos, "holdAnchorAndSO") == "1" else 0)
         return data + _wstr(text)
 
     def shape_component(self, el: ET.Element, ctrl_id: bytes, top: bool = True, text: bool = False) -> bytes:
@@ -1805,6 +1815,71 @@ def _carry_scripts(pkg: HwpxPackage, cfb: CompoundFile, header: R.FileHeader, co
     return lost
 
 
+def _settings(pkg: HwpxPackage) -> ET.Element | None:
+    if "settings.xml" not in pkg:
+        return None
+    try:
+        return pkg.xml("settings.xml").root
+    except (ET.ParseError, ValueError):
+        return None
+
+
+def _caret(pkg: HwpxPackage) -> tuple[int, int, int]:
+    root = _settings(pkg)
+    el = next((e for e in root.iter() if e.tag.endswith("}CaretPosition")), None) if root is not None else None
+    if el is None:
+        return (0, 0, 0)
+    return tuple(_int(el.get(k)) & 0xFFFFFFFF for k in ("listIDRef", "paraIDRef", "pos"))
+
+
+#: settings.xml ``PrintInfo`` items as most of 한글's files have them
+PRINT_DEFAULTS = {"PrintAutoFootNote": "false", "PrintAutoHeadNote": "false", "PrintMethod": "0", "OverlapSize": "0",
+                  "PrintCropMark": "0", "BinderHoleType": "0", "ZoomX": "100", "ZoomY": "100"}
+
+
+def _small_losses(pkg: HwpxPackage, roots: list[ET.Element]) -> list[tuple[int, str]]:
+    """(count, what) of the small settings without a known place in HWP 5.0, counted only when not the default."""
+    head = pkg.xml(pkg.header_name()).root
+    settings = _settings(pkg)
+
+    def blank(word: str | None) -> bool:
+        try:
+            return not base64.b64decode(word or "").decode("utf-16-le").strip("\0 \r\n\t")
+        except ValueError:
+            return False
+
+    words = sum(not blank(w.text) for w in head.iter(HH + "forbiddenWord"))
+    printing = 0
+    if settings is not None:
+        printing = sum(e.get("name") in PRINT_DEFAULTS and (e.text or "").strip() != PRINT_DEFAULTS[e.get("name")]
+                       for e in settings.iter() if e.tag.endswith("}config-item"))
+    elements = [el for root in roots for el in root.iter()]
+    locked_styles = sum(s.get("lockForm") == "1" for s in head.iter(HH + "style"))
+    split = sum(b.get("breakCellSeparateLine") == "1" for b in head.iter(HH + "borderFill"))
+    linked = sum(bool(e.get("path")) for e in head.iter(HH + "linkinfo"))
+    password = sum(e.get("name") == "TrackChangePasswordInfo" for e in head.iter() if e.tag.endswith("}config-item-set"))
+    fixed = sum(el.tag == HP + "tbl" and el.get("noAdjust") == "1" for el in elements)
+    labels = sum(el.tag == HP + "label" for el in elements)
+    tabs = sum(el.tag == HP + "tab" and (el.get("leader", "0") not in ("0", "") or el.get("type", "0") not in ("0", "1", ""))
+               for el in elements)
+    locked = sum(el.get("lock") == "1" for el in elements)
+    dropcaps = 0
+    for el in elements:
+        if el.get("dropcapstyle", "None") != "None":
+            comment = el.find(HP + "shapeComment")
+            dropcaps += DC.style_of(None, (comment.text or "") if comment is not None else "") != el.get("dropcapstyle")
+    params = sum(el.tag == HP + "parameterset" for el in elements)
+    memos = any(el.tag == HP + "fieldBegin" and el.get("type") == "MEMO" for el in elements)
+    memo_shapes = sum(memos and _int(el.get("memoShapeIDRef")) > 1 for el in elements if el.tag == HP + "secPr")
+    return [(words, f"금칙 문자 {words}개 목록은"), (printing, "인쇄 설정은"),
+            (locked_styles, f"스타일 {locked_styles}개의 양식 모드 보호 설정은"),
+            (split, f"테두리 {split}개의 '나눠진 경계선' 설정은"), (linked, "연결 문서 설정은"),
+            (password, "변경 추적 암호 설정은"), (fixed, f"표 {fixed}개의 '크기 고정' 설정은"),
+            (labels, f"표 {labels}개의 라벨 용지 설정은"), (tabs, f"탭 {tabs}개의 채움 모양·종류 정보는"),
+            (locked, f"개체 {locked}개의 잠금은"), (dropcaps, f"개체 {dropcaps}개의 첫 글자 장식 설정은"),
+            (params, f"개체 {params}개의 추가 속성은"), (memo_shapes, f"구역 {memo_shapes}개의 메모 모양 지정은")]
+
+
 def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
     """Warnings for what an HWPX document holds and no known place of HWP 5.0 takes: where 한글 keeps these is
     not public and no sample shows it, so nothing is guessed."""
@@ -1822,7 +1897,7 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
         numbered += shown or shaped
     history = sum(bool(H.HWPX_HANCOM.match(n)) for n in pkg.names())
     shows = sum(1 for root in sections for _ in root.iter(HP + "presentation"))
-    tags = sum((el.get("metaTag") or (el.text if str(el.tag).endswith("}metaTag") else "") or "").strip()
+    tags = sum((el.get("metaTag") or el.get("metatag") or (el.text if str(el.tag).endswith("}metaTag") else "") or "").strip()
                not in ("", "{}", '{"name":""}') for root in sections + masters + [pkg.xml(pkg.header_name()).root]
                for el in root.iter())
 
@@ -1842,7 +1917,8 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
         (hrefs, f"개체 하이퍼링크 {hrefs}개는"), (numbered, f"구역 {numbered}개의 줄 번호 설정은"),
         (links, f"글상자 연결 {links}개는"), (history, f"한글 문서 이력 {history}개는"),
         (replies, f"메모 답글 연결 {replies}개는"), (sources, f"참고 문헌 자료 {sources}개는"),
-        (shows, f"구역 {shows}개의 프레젠테이션 설정은"), (tags, f"메타태그 {tags}개는")) if n]
+        (shows, f"구역 {shows}개의 프레젠테이션 설정은"), (tags, f"메타태그 {tags}개는"),
+        *_small_losses(pkg, sections + masters)) if n]
 
 
 def _summary_info(pkg: HwpxPackage, cfb: CompoundFile) -> None:
@@ -1891,6 +1967,7 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     bin_items = [(m.id, m.href.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()) for m in binaries]
     info = DocInfoWriter(head, len(sections), bin_items, track_changes)
     info.links = links
+    info.caret = _caret(pkg)
     # a picture refers to the storage id of its BIN_DATA record; the records written above get 1, 2 ... in this order
     writer = SectionWriter(info, {m.id: k + 1 for k, m in enumerate(binaries)})
 

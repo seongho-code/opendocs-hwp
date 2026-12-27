@@ -154,6 +154,15 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
   CR LF로 씁니다 [추정, 뷰어 확인 필요].
 - 마지막 쪽·임의 쪽 바탕쪽은 HWP 5.0에서의 위치를 몰라 저장을 거절합니다.
 
+#### 작은 설정 (issue #4)
+
+- 옮기는 것: 캐럿 위치(`settings.xml` `CaretPosition` ↔ `DOCUMENT_PROPERTIES`의 리스트·문단·글자 위치 [스펙 표 14]), `hp:pos@holdAnchorAndSO` ↔ 개체 공통
+  속성의 '쪽 나눔 방지' [스펙 표 69, 이름 대응은 추정], 숫자로 적은 메모 선 굵기(`memoPr@lineWidth="3"`).
+- HWP 5.0 안의 위치를 몰라 기본값이 아닐 때만 알리는 것: 금칙 문자(`forbiddenWordList`; 빈칸만 있으면 조용), 인쇄 설정(`PrintInfo`), 스타일 `lockForm`,
+  표 `noAdjust`·`hp:label`, 탭의 채움 모양·종류(`hp:tab@leader/type`; 탭 정의의 채움은 옮김), 테두리 `breakCellSeparateLine`, 연결 문서 `linkinfo@path`,
+  변경 추적 암호, 개체 `lock`·`dropcapstyle`·`parameterset`, 구역의 `memoShapeIDRef`(2 이상이고 메모가 있을 때).
+- 알리지 않는 것: 미리보기 그림(`Preview/PrvImage`, 편집 뒤에는 낡은 그림이 되므로 쓰지 않음), 번호 문단 머리의 `checkable`(화면에 나타나지 않음).
+
 ### 그리기 개체, 수식, 캡션
 
 - 구조: `CTRL_HEADER gso `(개체 공통) → [캡션 `LIST_HEADER` + 문단] → `SHAPE_COMPONENT` → [`CTRL_DATA` 6바이트(사각형만)] → [글상자 `LIST_HEADER` + 문단] → 모양별 레코드.

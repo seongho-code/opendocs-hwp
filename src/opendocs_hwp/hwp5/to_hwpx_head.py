@@ -179,6 +179,7 @@ class Head:
         rd = Rd(props[0].data)
         self.section_count = rd.u16()
         self.begin = [rd.u16() if rd.left() >= 2 else 1 for _ in range(6)]  # page, footnote, endnote, pic, tbl, eq
+        self.caret = tuple(rd.u32() if rd.left() >= 4 else 0 for _ in range(3))  # list, paragraph, position
         counts = [0] * 18
         if by_tag.get(R.TAG_ID_MAPPINGS):
             data = by_tag[R.TAG_ID_MAPPINGS][0].data
