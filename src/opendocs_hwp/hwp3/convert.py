@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..hwpx.document import HwpxDocument
 from ..hwpx.picture import image_info
-from ..hwpx.section import PageSetup
+from ..hwpx.section import AutoNumber, PageSetup
 from . import reader as R
 from .reader import SIGNATURE, Hwp3Error
 
@@ -26,6 +26,12 @@ ALIGNS = ["justify", "left", "right", "center", "distribute", "justify", "justif
 UNIT = 4  # 1/1800 inch -> HWPUNIT (1/7200 inch)
 #: [추정] mapping of the 쪽번호달기 position codes 0-8; only used to choose bottom/top
 _FORMATS = {0: "DIGIT", 1: "ROMAN_CAPITAL", 2: "ROMAN_SMALL"}
+#: [스펙] table 53, the kinds of a number code; 1 and 2 (the note's own number) are written by the library
+_NUMBERS = {0: "PAGE", 3: "PICTURE", 4: "TABLE", 5: "EQUATION"}
+#: The grid of a table comes from its cells' edges, so a few hostile cells could claim millions of positions, each
+#: written as a cell. A table may have MAX_GRID positions and MAX_COLS columns (한글's limit [추정]); positions
+#: beyond four per cell also come out of one SPARE_GRID for the whole document. Other tables become lines.
+MAX_GRID, MAX_COLS, SPARE_GRID = 20000, 256, 20000
 
 
 def _hu(v: int) -> int:
@@ -39,6 +45,8 @@ class _Converter:
         self.warnings: list[str] = list(src.warnings)
         self.embedded = 0
         self.page_number: tuple | None = None
+        self.furniture: set = set()  # (footer, which) already defined
+        self.spare = SPARE_GRID
 
     # -- page / summary --
 
@@ -115,52 +123,76 @@ class _Converter:
             fmt["space_after"] = _hu(shape.space_after)
         return fmt
 
-    def paragraphs(self, container, paras: list[R.Para], *, cell: bool = False) -> None:
+    def paragraphs(self, container, paras: list[R.Para]) -> None:
         for para in paras:
             self.paragraph(container, para)
 
     def paragraph(self, container, para: R.Para) -> None:
         """One HWP 3.0 paragraph becomes one or more HWPX paragraphs (a table or picture splits it)."""
+        self.check_shape(para)
         fmt = self.para_format(para.shape)
         current = None  # the HWPX paragraph being filled
-        pending: list = []  # footnotes etc. are attached in order, so nothing waits
+        started = False
 
         def start():
-            nonlocal current
+            nonlocal current, started
             if current is None:
-                current = container.add_paragraph("", page_break=para.page_break and not started[0], **fmt)
-                started[0] = True
+                current = container.add_paragraph("", page_break=para.page_break and not started, **fmt)
+                started = True
             return current
 
-        started = [False]
         for item in para.items:
             if isinstance(item, R.Text):
-                cf = self.char_format(item.shape)
-                start().add_run(item.text, **cf)
+                start().add_run(item.text, **self.char_format(item.shape))
             elif isinstance(item, R.Tab):
                 start().add_run("\t", **self.char_format(item.shape))
-            elif isinstance(item, R.Table):
-                current = None
-                self.table(container, item, fmt)
-                started[0] = True
-            elif isinstance(item, R.Picture):
-                current = None
-                self.picture(container, item, fmt)
-                started[0] = True
+            elif isinstance(item, (R.Table, R.Picture)):
+                before = len(container._paragraphs)
+                self.object(container, item, fmt)
+                if para.page_break and not started and len(container._paragraphs) > before:
+                    container._paragraphs[before].page_break = True
+                current, started = None, True
             elif isinstance(item, R.HeaderFooter):
-                self.header_footer(item)
+                if container is self.doc:
+                    self.header_footer(item)
+                else:
+                    self.warnings.append("표·머리말·각주 안에서 정의한 머리말/꼬리말은 그 자리에 글로 옮겼습니다")
+                    self.paragraphs(container, item.paragraphs)
+                    current, started = None, True
             elif isinstance(item, R.Note):
                 note = start().add_endnote() if item.endnote else start().add_footnote()
                 self.paragraphs(note, item.paragraphs)
+            elif isinstance(item, R.Hidden):
+                self.paragraphs(start().add_hidden_comment(), item.paragraphs)
             elif isinstance(item, R.Simple):
                 if item.kind == "pagenum":
                     self.page_number = item.value
                 elif item.kind == "datecode":
                     start().add_run(self.date_text(item.value))
                 elif item.kind == "autonum":
-                    self.warnings.append("번호 코드는 변환하지 않았습니다")
-        if current is None and not started[0]:
+                    self.auto_number(start, item)
+        if current is None and not started:
             start()  # an empty paragraph keeps its place
+
+    def check_shape(self, para: R.Para) -> None:
+        """Say which parts of the paragraph's and characters' looks are not carried over."""
+        shape = para.shape
+        if shape.columns > 1:
+            self.warnings.append("다단(여러 단)은 한 단으로 옮겼습니다")
+        if shape.shade or shape.border:
+            self.warnings.append("문단 테두리·음영은 옮기지 않았습니다")
+        if any(kind or leader or pos % 1000 for kind, leader, pos in shape.tabs):  # not the default stops
+            self.warnings.append("탭 설정은 옮기지 않았습니다")
+        if any(it.shape.shade_ratio or it.shape.attrs & 0x18 for it in para.items if isinstance(it, R.Text)):
+            self.warnings.append("글자 음영·외곽선·그림자는 옮기지 않았습니다")
+
+    def auto_number(self, start, item: R.Simple) -> None:
+        kind, number = item.value
+        if kind in _NUMBERS:
+            run = start()._run_for(self.char_format(item.shape))
+            run.content.append(AutoNumber(_NUMBERS[kind], number))
+        elif kind not in (1, 2):
+            self.warnings.append("알 수 없는 번호 코드는 옮기지 않았습니다")
 
     def date_text(self, value) -> str:
         fmt, date, time = value
@@ -197,56 +229,63 @@ class _Converter:
     # -- controls --
 
     def header_footer(self, item: R.HeaderFooter) -> None:
-        page_type = ("both", "even", "odd")[item.which] if item.which < 3 else "both"
-        hf = (self.doc.add_footer if item.footer else self.doc.add_header)("", page_type=page_type)
-        self.paragraphs(hf, item.paragraphs)
+        which = item.which if item.which < 3 else 0
+        if (item.footer, which) in self.furniture:
+            self.warnings.append("머리말/꼬리말이 여러 번 정의되어 마지막 것만 남겼습니다")
+        self.furniture.add((item.footer, which))
+        add = self.doc.add_footer if item.footer else self.doc.add_header
+        self.paragraphs(add("", page_type=("both", "even", "odd")[which]), item.paragraphs)
+
+    def object(self, container, item, fmt: dict) -> None:
+        if isinstance(item, R.Table):
+            self.table(container, item, fmt)
+        else:
+            self.picture(container, item, fmt)
+
+    def has_caption(self, item) -> bool:
+        return any(p.items for p in item.caption)
+
+    def caption_side(self, item) -> str:
+        return "top" if item.caption_pos % 2 else "bottom"  # [관찰: LibreOffice] odd positions are above
+
+    def around(self, container, item, place) -> None:
+        """For what cannot carry a caption: its paragraphs go before or after, as ``caption_pos`` says."""
+        above = self.has_caption(item) and self.caption_side(item) == "top"
+        if above:
+            self.paragraphs(container, item.caption)
+        place()
+        if self.has_caption(item) and not above:
+            self.paragraphs(container, item.caption)
 
     def table(self, container, t: R.Table, fmt: dict) -> None:
+        align = {k: v for k, v in fmt.items() if k == "align"}
         if t.kind == 2:  # equation: the paragraph list holds the script
             text = " ".join(self.plain(p) for c in t.cells for p in c.paragraphs).strip()
-            container.add_paragraph(f"[수식] {text}" if text else "[수식]", **{k: v for k, v in fmt.items() if k == "align"})
+            self.around(container, t, lambda: container.add_paragraph(f"[수식] {text}" if text else "[수식]", **align))
             self.warnings.append("수식은 글자로만 옮겼습니다")
             return
         if not t.cells:
+            self.around(container, t, lambda: self.warnings.append("칸이 없는 표는 옮기지 않았습니다"))
             return
-        xs = sorted({c.x for c in t.cells} | {c.x + c.w for c in t.cells})
-        ys = sorted({c.y for c in t.cells} | {c.y + c.h for c in t.cells})
-        xs = _merge_close(xs)
-        ys = _merge_close(ys)
+        if t.kind == 3:
+            self.warnings.append("버튼(하이퍼텍스트)은 글자만 옮겼습니다")
+        xs = _merge_close(sorted({c.x for c in t.cells} | {c.x + c.w for c in t.cells}))
+        ys = _merge_close(sorted({c.y for c in t.cells} | {c.y + c.h for c in t.cells}))
         cols, rows = len(xs) - 1, len(ys) - 1
-        if cols < 1 or rows < 1 or cols * rows > 4096:
+        spans = self.spans(t, xs, ys) if self.fits(cols, rows, len(t.cells)) else None
+        if spans is None:
+            self.warnings.append("너무 크거나 칸이 어긋난 표는 글자(탭으로 나눈 줄)로 옮겼습니다")
+            self.around(container, t, lambda: self.table_lines(container, t, fmt))
             return
         widths = [max(1, _hu(xs[i + 1] - xs[i])) for i in range(cols)]
-        if container is not self.doc:  # [한계] the library places tables in the body only
-            self.warnings.append("표 안/머리말/각주의 표는 글자(탭으로 나눈 줄)로 옮겼습니다")
-            for row in sorted({c.y for c in t.cells}):
-                line = [self.plain(p) for c in sorted((c for c in t.cells if c.y == row), key=lambda c: c.x)
-                        for p in c.paragraphs]
-                container.add_paragraph("\t".join(line))
-            return
-        table = self.doc.add_table(rows, cols, col_widths=widths, border=t.kind == 0, treat_as_char=False)
-        covered: set = set()
-        spans = []
-        for c in t.cells:
-            r0, c0 = _index(ys, c.y), _index(xs, c.x)
-            r1, c1 = max(r0, _index(ys, c.y + c.h) - 1), max(c0, _index(xs, c.x + c.w) - 1)
-            if (r0, c0) in covered:
-                continue
-            spans.append((c, r0, c0, r1, c1))
-            for r in range(r0, r1 + 1):
-                for k in range(c0, c1 + 1):
-                    covered.add((r, k))
+        body = container is self.doc
+        table = self.doc.add_table(rows, cols, col_widths=widths, border=t.kind == 0,
+                                   treat_as_char=not body, into=None if body else container)
         for c, r0, c0, r1, c1 in spans:
             if (r1, c1) != (r0, c0):
-                try:
-                    table.merge(r0, c0, r1, c1)
-                except (KeyError, IndexError, ValueError):
-                    continue
+                table.merge(r0, c0, r1, c1)
         for c, r0, c0, r1, c1 in spans:
-            try:
-                cell = table.cell(r0, c0)
-            except (KeyError, IndexError):
-                continue
+            cell = table.cell(r0, c0)
             cell._node.paragraphs.clear()
             self.paragraphs(cell, c.paragraphs)
             if not cell._node.paragraphs:
@@ -254,6 +293,47 @@ class _Converter:
             if c.shade and c.fill:
                 gray = 255 - round(255 * min(c.shade, 100) / 100)
                 cell.background = f"#{gray:02X}{gray:02X}{gray:02X}"
+        if self.has_caption(t):
+            self.paragraphs(table.add_caption(self.caption_side(t)), t.caption)
+
+    def fits(self, cols: int, rows: int, ncells: int) -> bool:
+        extra = max(0, cols * rows - 4 * ncells)
+        if not (1 <= cols <= MAX_COLS and rows >= 1 and cols * rows <= MAX_GRID and extra <= self.spare):
+            return False
+        self.spare -= extra
+        return True
+
+    def spans(self, t: R.Table, xs: list[int], ys: list[int]) -> list | None:
+        """(cell, first row, first column, last row, last column), or None if cells overlap (text would be lost)."""
+        out, area = [], 0
+        for c in t.cells:
+            r0, c0 = _index(ys, c.y), _index(xs, c.x)
+            r1, c1 = max(r0, _index(ys, c.y + c.h) - 1), max(c0, _index(xs, c.x + c.w) - 1)
+            if r0 >= len(ys) - 1 or c0 >= len(xs) - 1:
+                return None
+            out.append((c, r0, c0, r1, c1))
+            area += (r1 - r0 + 1) * (c1 - c0 + 1)
+        if area > (len(xs) - 1) * (len(ys) - 1):  # checked first: bounds the work below
+            return None
+        covered = {(r, k) for _, r0, c0, r1, c1 in out for r in range(r0, r1 + 1) for k in range(c0, c1 + 1)}
+        return out if len(covered) == area else None
+
+    def table_lines(self, container, t: R.Table, fmt: dict) -> None:
+        """One line per row, cells separated by tabs; what is inside the cells besides text follows its line."""
+        rows: dict = {}
+        for c in sorted(t.cells, key=lambda c: (c.y, c.x)):
+            rows.setdefault(c.y, []).extend(c.paragraphs)
+        for paras in rows.values():
+            line = container.add_paragraph("\t".join(self.plain(p) for p in paras))
+            for item in (it for p in paras for it in p.items):
+                if isinstance(item, (R.Table, R.Picture)):
+                    self.object(container, item, fmt)
+                elif isinstance(item, R.Note):
+                    self.paragraphs(line.add_endnote() if item.endnote else line.add_footnote(), item.paragraphs)
+                elif isinstance(item, R.Hidden):
+                    self.paragraphs(line.add_hidden_comment(), item.paragraphs)
+                elif isinstance(item, R.HeaderFooter):
+                    self.paragraphs(container, item.paragraphs)
 
     def picture(self, container, p: R.Picture, fmt: dict) -> None:
         data = b""
@@ -264,25 +344,36 @@ class _Converter:
             self.embedded += 1
             if hit is not None:
                 data = hit[1]
-        if not data:
-            self.warnings.append(f"그림 '{p.name}'을(를) 옮기지 못했습니다 (종류 {p.kind})")
-            return
-        try:
-            image_info(data)
-        except ValueError:
-            self.warnings.append(f"그림 '{p.name}'은(는) 지원하지 않는 형식입니다")
-            return
-        width, height = _hu(p.width) or None, _hu(p.height) or None
-        if container is self.doc:
-            para = self.doc.add_picture(data, width=width, height=height, align=fmt.get("align"))
+        problem = None
+        if p.kind == 3:
+            problem = "그리기 개체(글상자 속 글 포함)는 옮기지 않았습니다"
+        elif not data:
+            problem = f"그림 '{p.name}'을(를) 옮기지 못했습니다 (종류 {p.kind})"
         else:
-            para = container.add_paragraph("", **{k: v for k, v in fmt.items() if k == "align"})
-            para.add_picture(data, width=width, height=height)
-        if p.caption:
-            self.paragraphs(container, p.caption)
+            try:
+                image_info(data)
+            except ValueError:
+                problem = f"그림 '{p.name}'은(는) 지원하지 않는 형식입니다"
+        if problem:
+            self.around(container, p, lambda: self.warnings.append(problem))
+            return
+        para = container.add_paragraph("", **{k: v for k, v in fmt.items() if k == "align"})
+        para.add_picture(data, width=_hu(p.width) or None, height=_hu(p.height) or None)
+        if self.has_caption(p):
+            self.paragraphs(para.add_caption(self.caption_side(p)), p.caption)
 
     def plain(self, para: R.Para) -> str:
-        return "".join(it.text if isinstance(it, R.Text) else "\t" if isinstance(it, R.Tab) else "" for it in para.items)
+        out = []
+        for it in para.items:
+            if isinstance(it, R.Text):
+                out.append(it.text)
+            elif isinstance(it, R.Tab):
+                out.append("\t")
+            elif isinstance(it, R.Simple) and it.kind == "datecode":
+                out.append(self.date_text(it.value))
+            elif isinstance(it, R.Simple) and it.kind == "autonum" and it.value[0] in _NUMBERS:
+                out.append(str(it.value[1]))
+        return "".join(out)
 
 
 def _merge_close(values: list[int], tol: int = 2) -> list[int]:
@@ -302,7 +393,8 @@ def _index(edges: list[int], v: int) -> int:
 def to_document(data: bytes) -> tuple[HwpxDocument, list[str]]:
     src = R.read(data)
     conv = _Converter(src)
-    return conv.build(), conv.warnings
+    doc = conv.build()
+    return doc, list(dict.fromkeys(conv.warnings))  # each loss is said once
 
 
 def convert_ex(source: "bytes | str | PathLike") -> tuple[bytes, list[str]]:

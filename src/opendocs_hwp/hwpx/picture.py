@@ -13,7 +13,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-from .section import WriteContext
+from .section import CaptionNode, WriteContext
 from .xmlwriter import Element
 
 # 1 inch = 7200 HWPUNIT; images without DPI information are treated as 96 DPI.
@@ -85,6 +85,7 @@ class PictureNode:
     image_width: int  # original image size, HWPUNIT (imgDim)
     image_height: int
     treat_as_char: bool = True
+    caption: CaptionNode | None = None
 
     def to_element(self, ctx: WriteContext) -> Element:
         object_id = ctx.new_id()
@@ -149,5 +150,7 @@ class PictureNode:
             },
         )
         pic.sub("hp:outMargin", {"left": 0, "right": 0, "top": 0, "bottom": 0})
+        if self.caption:
+            pic.append(self.caption.to_element(ctx, w))
         pic.sub("hp:shapeComment")
         return pic

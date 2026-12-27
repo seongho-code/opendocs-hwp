@@ -269,6 +269,33 @@ def sub_list(
 
 
 @dataclass
+class CaptionNode:
+    """``hp:caption`` of a table or picture."""
+
+    side: str = "BOTTOM"  # LEFT | RIGHT | TOP | BOTTOM
+    width: int = 8504  # used when the caption is beside the object
+    gap: int = 850
+    paragraphs: list[ParagraphNode] = field(default_factory=list)
+
+    def to_element(self, ctx: WriteContext, object_width: int) -> Element:
+        last = self.width if self.side in ("LEFT", "RIGHT") else object_width
+        caption = Element("hp:caption", {"side": self.side, "fullSz": 0, "width": self.width, "gap": self.gap,
+                                         "lastWidth": last})
+        caption.append(sub_list(self.paragraphs, ctx))
+        return caption
+
+
+@dataclass
+class HiddenCommentNode:
+    """숨은 설명: a paragraph list anchored in a run, not shown on the page."""
+
+    paragraphs: list[ParagraphNode] = field(default_factory=list)
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        return Element("hp:ctrl", children=[Element("hp:hiddenComment", children=[sub_list(self.paragraphs, ctx)])])
+
+
+@dataclass
 class HeaderFooterNode:
     """머리말 (``kind="header"``) or 꼬리말 (``kind="footer"``) of a section."""
 
