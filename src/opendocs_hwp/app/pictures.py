@@ -101,6 +101,22 @@ class UploadStore:
         self.total += len(up.storage)
         return up
 
+    def add_storage(self, storage: bytes, class_name: str) -> "ObjectUpload":
+        """An OLE item as another document holds it, to go into this one as it is (clone.py, clip.py)."""
+        from .. import ole as OLE
+        from .oleobj import ObjectUpload
+
+        if len(storage) > MAX_IMAGE_BYTES or self.total + len(storage) > MAX_UPLOADS_BYTES:
+            raise EditError("too many files uploaded in this session")
+        try:
+            picture, mime = OLE.view(storage)
+        except Exception:  # noqa: BLE001 - whatever an unusual item does to the reader
+            raise EditError("the embedded object cannot be read") from None
+        up = ObjectUpload(f"o{len(self.objects) + 1}", bytes(storage), picture, mime, "", class_name, 0, 0, "")
+        self.objects[up.id] = up
+        self.total += len(storage)
+        return up
+
     def get_object(self, key: str) -> "ObjectUpload | None":
         return self.objects.get(key)
 

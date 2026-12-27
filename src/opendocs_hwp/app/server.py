@@ -60,6 +60,8 @@ API (JSON):
     POST /api/templates/delete {"user"}               → {"deleted"}: remove a template of the user's
     POST /api/doc/<id>/template {"model", "name", "replace"?} → {"id", "name", "format"}: store the document as a user template
     POST /api/doc/<id>/check    {"model"} → {"ok": true}: whether the model could be saved (a scratch copy, nothing changes; 400 with the reason otherwise)
+    POST /api/doc/<id>/clip     {"clip", "paragraphs", "defs"} → {"ok": true}: keep what was copied, for another document (app/clip.py)
+    POST /api/doc/<id>/paste    {"clip", "defs", "names", "at"} → the paragraphs to paste, like /insert (404 when the clip is gone)
     GET  /api/recent                                  → recently opened/saved files that still exist
     POST /api/recent/clear                            → forget them
     POST /api/doc/<id>/autosave {"payload"}           → store the browser's unsaved state (see autosave.py)
@@ -115,6 +117,7 @@ from ..hwpx.editor import HwpxFile
 from ..hwpx.header import Font, per_lang
 from ..hwpx.validate import validate_hwpx
 from .autosave import MAX_PAYLOAD, Store
+from . import clip as CLIP
 from . import compare as CMP
 from . import labels as LB
 from .localfonts import LocalFonts
@@ -177,6 +180,7 @@ def _left_out(warnings: list[str]) -> str:
 class OpenDocument:
     def __init__(self, doc_id: str, adapter, path: Path | None, name: str, save_format: str) -> None:
         self.id = doc_id
+        self.origin = secrets.token_hex(8)  # tells a clipboard of this very document from any other (js/editconv.js)
         self.adapter = adapter
         self.path = path
         self.name = name
@@ -203,7 +207,7 @@ class OpenDocument:
         return model
 
     def info(self) -> dict:
-        out = {"id": self.id, "name": self.name, "path": str(self.path) if self.path else None,
+        out = {"id": self.id, "origin": self.origin, "name": self.name, "path": str(self.path) if self.path else None,
                "format": self.adapter.format, "saveFormat": self.save_format}
         if self.distribution is not None:
             d = self.distribution
@@ -348,6 +352,7 @@ class Session:
         self.token = secrets.token_hex(16)
         self.sid = secrets.token_hex(8)
         self.store = Store()
+        self.clips = CLIP.ClipStore()  # what was copied, for a paste into another document (clip.py)
         self.docs: dict[str, OpenDocument] = {}
         self._lock = threading.Lock()
         self._counter = 0
@@ -863,6 +868,49 @@ class Session:
                 raise ApiError(f"cannot insert {target.name}: {exc}") from None
             except Exception as exc:  # whatever a damaged file does to the parsers
                 raise ApiError(f"cannot read {target.name}: {type(exc).__name__}: {exc}") from None
+
+    def copy_clip(self, doc: OpenDocument, body: dict) -> dict:
+        """Keep what was copied (with its pictures and files) for a paste into another document."""
+        with doc.lock:
+            if doc.distribution is not None and not doc.distribution.copy_allowed:
+                raise ApiError("복사 제한이 있는 배포용 문서입니다.", HTTPStatus.FORBIDDEN)
+            try:
+                self.clips.put(body.get("clip"), CLIP.build(doc.adapter, body))
+            except EditError as exc:
+                raise ApiError(str(exc)) from None
+        return {"ok": True}
+
+    def paste_clip(self, doc: OpenDocument, req: dict) -> dict:
+        """A clip of another document in this one's terms; the images it brings are uploaded, nothing else changes."""
+        clip = self.clips.get(req.get("clip"))
+        if clip is None:
+            raise ApiError("복사한 내용이 더는 남아 있지 않습니다. 다시 복사해 주세요.", HTTPStatus.NOT_FOUND)
+        counter = [0]
+        stamp = secrets.token_hex(4)
+
+        def new_tmp() -> str:
+            counter[0] += 1
+            return f"p{stamp}x{counter[0]}"
+
+        with doc.lock:
+            base = doc.base
+            if doc.distribution is not None or base is None:
+                raise ApiError("이 문서에는 붙여 넣을 수 없습니다.")
+            adapter = doc.adapter
+
+            def make_scratch():
+                scratch = load(base)
+                scratch.uploads = adapter.uploads
+                return scratch
+
+            try:
+                return CLIP.paste(clip, req, uploads=adapter.uploads, make_scratch=make_scratch,
+                                  validate=lambda scratch: SC.refusals(scratch.to_bytes(), base), new_tmp=new_tmp,
+                                  fmt=adapter.format)
+            except (EditError, HwpError) as exc:
+                raise ApiError(f"cannot paste: {exc}") from None
+            except Exception as exc:  # noqa: BLE001 - an unusual object must be a refusal, never a server error
+                raise ApiError(f"cannot paste: {type(exc).__name__}: {exc}") from None
 
     def save_distribution(self, doc: OpenDocument, model: dict, path: str | None, *, password: str | None = None,
                           no_print: bool = False, no_copy: bool = False) -> dict:
@@ -1857,6 +1905,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(session.save_template(doc, self._body()))
             elif method == "POST" and rest == ["insert"]:
                 self._json(session.insert_document(doc, self._body()))
+            elif method == "POST" and rest == ["clip"]:
+                self._json(session.copy_clip(doc, self._body()))
+            elif method == "POST" and rest == ["paste"]:
+                self._json(session.paste_clip(doc, self._body()))
             elif method == "POST" and rest == ["distribution"]:
                 body = self._body()
                 if not isinstance(body.get("model"), dict):

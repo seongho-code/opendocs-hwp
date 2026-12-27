@@ -24,6 +24,7 @@ from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
 from ..hwpx import namespaces as ns
+from . import clone as CLONE
 from . import sections as secs
 from . import masterpage as MP
 from . import notes as NOTES
@@ -1614,7 +1615,7 @@ class Hwp5Adapter:
         """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
         self._restore_objects()
         self._track_objects()
-        self._apply_model(model)
+        self._apply_model(CLONE.expand(self, model))  # pasted copies (clone.py)
         self._track_objects()
         self._purge_objects()
 
