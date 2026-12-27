@@ -778,7 +778,7 @@ fontType,textShape,lineSpacing,charSpacing,align,pts}), 묶음 `container`의 `c
 - 연결선 [추정]: HWPX `hp:connectLine`의 `hp:startPt`/`hp:endPt`/`hp:controlPoints`, HWP5 `$col` 레코드(종류 u32, 시작·끝 x,y,ID,인덱스, 제어점 수와 각 x,y,type).
   연결점 번호는 0 위, 1 왼쪽, 2 아래, 3 오른쪽. 연결된 개체를 움직이면 연결선 끝이 따라가고 저장한다.
 - 글맵시 [추정]: HWPX `hp:textart`/`hp:textartPr`, HWP5 `$tat`(SHAPE_COMPONENT 태그 BEGIN+74). 모양(PLAIN, ARCH_UP, ARCH_DOWN, WAVE, SLANT_UP, SLANT_DOWN)의
-  번호와 레코드 필드 순서는 추측이며 화면은 글을 상자에 맞추거나 `textPath`로 휜다. 샘플에는 연결선·글맵시·그림자가 없어 모두 한글 뷰어 확인이 필요하다.
+  번호와 레코드 필드 순서는 추측이며 화면은 글을 상자에 맞추거나 `textPath`로 휜다. 샘플에는 연결선·글맵시·그림자가 없어 당시에는 확인하지 못했다(그 뒤 한글 뷰어에서 연결선 끝점과 글맵시를 확인, HWPX·HWP).
 
 ### 글상자·그림 묶기, 풀기 (`app/grouping.py`)
 
