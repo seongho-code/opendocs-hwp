@@ -134,6 +134,14 @@ hwplib 시험 파일)과 한글 뷰어(macOS) 표시를 비교해 확인한 내�
 - 인쇄(`print.js`): 쪽을 전부 그려 `#print-root`에 넣고(쪽은 화면에서 보일 때만 그리므로), 인쇄 스타일이 나머지를 숨깁니다.
   용지 크기는 `@page <이름> { size }`와 쪽마다 `page:` 속성으로 정합니다(구역마다 용지가 달라도 됩니다). 1 HWPUNIT = 1/7200 in.
   인쇄 대화상자(범위, 매수, 모아 찍기, 쪽 순서, 워터마크, 메모, 머리말·꼬리말 숨기기)는 "인쇄 대화상자" 절을 보세요.
+- PDF로 저장(`pdf.js`, `app/headless.py`, `pdf.py`): 인쇄와 같은 `#print-root`와 인쇄 스타일을 씁니다.
+  - 편집기: 페이지가 만든 print root·스타일·글꼴 `@font-face`를 `POST /api/doc/<id>/pdf`로 보내면(저장하지 않은 변경 포함), 서버가 이를
+    스크립트가 없는 CSP의 페이지(`/api/print-job/<key>`)로 만들어 headless 브라우저에 읽히고 `Page.printToPDF`(`preferCSSPageSize`)로 받습니다.
+  - 명령줄·라이브러리: 임시 서버(최근 문서·자동 저장본은 임시 폴더)에서 편집기 페이지를 열고 `printApi.preparePrint`를 부른 뒤 같은 방법.
+  - 브라우저는 `--remote-debugging-pipe`(fd 3·4; Windows는 작은 Python 실행기가 C 런타임으로 넘김 [추정: 실제 Windows 확인 전])로만 다루므로
+    포트가 없고, 토큰이 든 주소는 명령줄에 나오지 않습니다. 준비 확인은 `headless.READY_JS`(글꼴·그림·두 프레임).
+  - 맥 앱: `hostPdf` → Swift `PDFRenderer`가 보이지 않는 WKWebView에 같은 페이지를 읽혀 쪽마다 `createPDF`로 찍고 용지 크기의 한 파일로 합칩니다.
+    (WebKit의 `NSPrintOperation`은 `@page` 크기를 모릅니다.) 실패하면 서버(설치된 브라우저), 그것도 없으면 인쇄 창.
 
 ## 새 컨트롤과 표 편집
 

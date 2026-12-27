@@ -152,6 +152,27 @@ opendocs-hwp convert 보고서.docx 보고서.hwpx    # .odt, .txt, .html, .md�
   `numbers`(개요 번호), HTML·Markdown의 그림 방식 등은 잘못된 키를 주면 오류 메시지에 나옵니다. 명령줄에서는 그림을 파일 안에 담습니다.
 - 가져오기는 HTML·Markdown의 그림을 `data:` 주소나 그 파일이 있는 폴더 안의 파일에서만 읽고, 네트워크에서는 받지 않습니다.
 
+## PDF로 저장
+
+```sh
+opendocs-hwp convert 문서.hwp 문서.pdf                       # .hwpx, HWP 3.0, .docx, .odt, .txt, .html, .md도 같음
+opendocs-hwp convert 문서.hwp 문서.pdf --option pages=1-3,5 --option nup=2
+```
+
+```python
+from opendocs_hwp.pdf import PdfError, to_pdf
+
+to_pdf("문서.hwp", "문서.pdf")                                  # PDF 바이트도 돌려줍니다
+data = to_pdf("문서.hwpx", pages="2-", hide_furniture=True)     # nup, reverse, watermark, memos
+```
+
+- 편집기의 인쇄와 같은 쪽을 만듭니다. 이 컴퓨터의 Chromium 계열 브라우저(Edge, Chrome, 웨일, Brave, Chromium)를 창 없이 띄워 쓰고,
+  다른 것을 쓰려면 `--browser 경로`나 `OPENDOCS_HWP_BROWSER`, `to_pdf(..., browser=...)`로 알려 줍니다. 없으면 메시지를 내고
+  종료 코드 1로 끝납니다(`PdfError`).
+- 브라우저는 임시 프로필로 띄워 DevTools 파이프로만 다루고(포트를 열지 않음), 끝나면 프로필을 지웁니다. 제한 시간은 120초(`timeout=`)입니다.
+- 글꼴은 이 컴퓨터에 있는 것을 씁니다. 용지 크기는 Chromium이 0.24pt 단위로 맞추므로 0.3mm 이내로 다를 수 있습니다.
+- 인쇄 제한이 있는 배포용 문서는 만들지 않습니다.
+
 ## HWP 3.0(한글 3.x/97) 문서 바꾸기
 
 ```sh
