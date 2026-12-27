@@ -12,6 +12,9 @@
                                                  export a copy in another format (--option: see the error for keys)
     opendocs-hwp convert IN.docx|.odt|.txt|.html|.md OUT.hwpx|.hwp
                                                  import another format as a new 한글 document
+    opendocs-hwp convert IN OUT.pdf [--browser PATH] [--option KEY=VALUE ...]
+                                                 save as PDF what 인쇄 would print (needs Edge, Chrome or another
+                                                 Chromium browser; --option pages=1-3,5 nup=2 memos=true ...)
     opendocs-hwp edit [FILE] [--port N] [--no-browser]
                                                  edit in the browser (local server on 127.0.0.1)
     opendocs-hwp app [FILE]                      the same editor in a window of its own (Edge, Chrome or Whale);
@@ -241,16 +244,56 @@ def _import(args: argparse.Namespace, module: str, suffix: str) -> int:
     return 1 if errors else 0
 
 
+_PDF_OPTIONS = {"pages": "pages", "nup": "nup", "reverse": "reverse", "watermark": "watermark", "memos": "memos",
+                "hide-furniture": "hide_furniture"}
+
+
+def _pdf(args: argparse.Namespace) -> int:
+    from .pdf import PdfError, to_pdf
+
+    options: dict = {}
+    for key, value in _options(args.option).items():
+        if key not in _PDF_OPTIONS:
+            print(f"unknown --option {key} for .pdf; known: {', '.join(_PDF_OPTIONS)}", file=sys.stderr)
+            return 1
+        if key == "nup":
+            value = int(value) if str(value).isdigit() else 0
+        elif key == "pages":
+            value = str(value)
+        elif not isinstance(value, bool):
+            print(f"--option {key} must be true or false", file=sys.stderr)
+            return 1
+        options[_PDF_OPTIONS[key]] = value
+    warnings: list[str] = []
+    try:
+        to_pdf(args.input, args.output, browser=args.browser, warnings=warnings, **options)
+    except PdfError as exc:
+        print(f"cannot convert {args.input}: {exc}", file=sys.stderr)
+        return 1
+    for line in warnings:
+        print(f"warning: {line}", file=sys.stderr)
+    print(f"wrote {args.output} (PDF)")
+    return 0
+
+
 def _convert(args: argparse.Namespace) -> int:
     from .export import format_for_path
 
     foreign_out = format_for_path(args.output)
     foreign_in = _IMPORTS.get(Path(args.input).suffix.lower())
-    if args.distribution and (foreign_out or foreign_in):
+    if args.distribution and (foreign_out or foreign_in or Path(args.output).suffix.lower() == ".pdf"):
         print("--distribution writes .hwp from a 한글 document", file=sys.stderr)
         return 1
     if args.distribution:
         return _convert_distribution(args)
+    if Path(args.output).suffix.lower() == ".pdf":
+        if args.password or args.no_print or args.no_copy:
+            print("--password, --no-print and --no-copy need --distribution", file=sys.stderr)
+            return 1
+        return _pdf(args)
+    if args.browser:
+        print("--browser is for writing .pdf", file=sys.stderr)
+        return 1
     if foreign_in:
         return _import(args, foreign_in, Path(args.output).suffix.lower())
     if foreign_out:
@@ -376,7 +419,10 @@ def main(argv: list[str] | None = None) -> int:
     convert.add_argument("--no-print", action="store_true", help="with --distribution: 인쇄 제한")
     convert.add_argument("--no-copy", action="store_true", help="with --distribution: 복사 제한")
     convert.add_argument("--option", action="append", default=[], metavar="KEY=VALUE",
-                         help="exporter option for .txt/.html/.md (e.g. encoding=cp949, newline=crlf, headers=true)")
+                         help="exporter option for .txt/.html/.md (e.g. encoding=cp949, newline=crlf, headers=true) or "
+                              ".pdf (pages=1-3,5 nup=2 reverse=true watermark=false memos=true hide-furniture=true)")
+    convert.add_argument("--browser", help="for .pdf: the Chromium browser to use (default: the installed one, or "
+                                           "OPENDOCS_HWP_BROWSER)")
     convert.set_defaults(run=_convert)
 
     edit = sub.add_parser("edit", help="edit documents in the browser (local server, nothing leaves this machine)")

@@ -1,8 +1,9 @@
 // Printing: the pages are drawn at their true size (1 HWPUNIT = 1/7200 in) into a hidden print root, one page (or one
 // group of pages: 모아 찍기) per sheet; the print stylesheet hides everything else and `@page` takes the paper size, so
 // landscape sections and sections with another paper size print right. Pages are painted lazily on screen, so all
-// the printed ones are rendered here. `window.print()` is the browser's: no PDF library; "PDF로 저장" is the browser's
-// own PDF printer (choose it as the destination in the print window).
+// the printed ones are rendered here. `window.print()` is the browser's: no PDF library. PDF로 저장 (js/pdf.js) hands the
+// same print root to a headless browser (the Mac app: to a web view of its own); choosing "PDF로 저장" in the print
+// window works as well.
 //
 // The 인쇄 dialog (openPrintDialog) builds `options`; planPrint turns them into the list of sheets and buildPrint into
 // the DOM, so the tests can check both without printing:
@@ -16,6 +17,7 @@
 //   hideFurniture  true: no 머리말 / 꼬리말 in this print (the document is not changed)
 
 import { renderPage } from './render.js';
+import { fontFaceCss } from './fonts.js';
 import { flatten, caretRect } from './layout.js';
 import { orderedMemos, memoText } from './memo.js';
 import { open as openDialog, row, select, number, h } from './dlgkit.js';
@@ -301,6 +303,17 @@ export async function printDocument(editor, options = {}) {
   setTimeout(done, 1000); // browsers that do not block in print() or skip afterprint
 }
 
+// The print pages as parts of a page of their own, for PDF로 저장 (js/pdf.js): the print root and its style sheet as the
+// print command builds them (with the unsaved changes and `options`), the fonts and the document's title.
+export async function snapshotPrint(editor, options = {}, title = '') {
+  await preparePrint(editor, options);
+  try {
+    const meta = editor.doc.meta;
+    return { root: document.getElementById(ROOT).outerHTML, css: document.getElementById(STYLE).textContent,
+      fonts: fontFaceCss(), title: (meta?.title || '').trim() || title };
+  } finally { cleanupPrint(); }
+}
+
 // ------------------------------------------------------------- dialog --
 
 export function storedOptions() {
@@ -314,12 +327,14 @@ function remember(o) {
 const checkbox = (id, checked, disabled = false) => h('input', { id, type: 'checkbox', checked: !!checked, disabled });
 
 // 인쇄: what to print and how. `onPrint(options)` runs after the dialog closed (the default prints with the browser).
-export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o), initial = {} } = {}) {
+// `pdf`: the options of PDF로 저장 (no 매수: a file holds each page once), `onPrint` then asks where to save.
+export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o), initial = {}, pdf = false } = {}) {
   const facts = printFacts(editor);
   const cur = { ...storedOptions(), ...initial };
   const ranges = [['all', `모두 (${facts.pages}쪽)`], ['current', `현재 쪽 (${currentPageIndex(editor) + 1}쪽)`], ['pages', '쪽 지정'],
     ...(facts.selection ? [['selection', '선택한 부분이 있는 쪽']] : [])];
-  const note = h('div', { class: 'dlg-note', id: 'print-note' },
+  const note = pdf ? h('div', { class: 'dlg-note', id: 'print-note' },
+    h('p', { text: '인쇄할 모양 그대로 PDF 파일을 만듭니다. 저장하지 않은 변경도 들어갑니다.' })) : h('div', { class: 'dlg-note', id: 'print-note' },
     h('p', { text: inApp() ? '인쇄 창 아래의 PDF 단추에서 "PDF로 저장"을 고르면 PDF 파일로 저장됩니다.'
       : '인쇄 창에서 대상을 "PDF로 저장"으로 고르면 PDF 파일로 저장됩니다.' }),
     h('p', { text: `프린터 고르기, 양면, 용지 칸은 ${inApp() ? '' : '브라우저의 '}인쇄 창에서 정합니다. 매수와 한 부씩은 여기서 쪽을 되풀이해 만들기 때문에 인쇄 창의 매수는 1로 두세요.` }));
@@ -327,37 +342,38 @@ export function openPrintDialog(editor, { onPrint = o => printDocument(editor, o
   const sync = () => {
     const q = id => dlg.querySelector(`#${id}`);
     q('pr-pages').disabled = q('pr-range').value !== 'pages';
-    q('pr-collate').disabled = Number(q('pr-copies').value) <= 1;
+    if (!pdf) q('pr-collate').disabled = Number(q('pr-copies').value) <= 1;
   };
   dlg = openDialog(editor, {
-    id: 'print-dialog', title: '인쇄', okLabel: '인쇄', extra: note,
+    id: 'print-dialog', title: pdf ? 'PDF로 저장' : '인쇄', okLabel: pdf ? '다음' : '인쇄', extra: note,
     rows: [
-      row('인쇄 범위', select('pr-range', ranges, ranges.some(r => r[0] === cur.range) ? cur.range : 'all')),
+      row(pdf ? '쪽 범위' : '인쇄 범위', select('pr-range', ranges, ranges.some(r => r[0] === cur.range) ? cur.range : 'all')),
       row('쪽 (예: 1-3,5)', h('input', { id: 'pr-pages', type: 'text', value: cur.pages || '', placeholder: '1-3,5', class: 'num', disabled: true })),
-      row('매수', number('pr-copies', cur.copies, { min: 1, max: MAX_COPIES })),
-      row('한 부씩 인쇄', checkbox('pr-collate', cur.collate)),
+      ...(pdf ? [] : [row('매수', number('pr-copies', cur.copies, { min: 1, max: MAX_COPIES })),
+        row('한 부씩 인쇄', checkbox('pr-collate', cur.collate))]),
       row('모아 찍기', select('pr-nup', NUPS.map(n => [String(n), n === 1 ? '하지 않음' : `한 장에 ${n}쪽`]), String(cur.nup))),
       row('쪽 순서', select('pr-order', [['forward', '쪽 번호 순서'], ['reverse', '역순']], cur.reverse ? 'reverse' : 'forward')),
-      row('워터마크 인쇄', checkbox('pr-watermark', cur.watermark, !facts.background)),
-      row('메모 인쇄', checkbox('pr-memos', cur.memos && facts.memos > 0, !facts.memos)),
+      row(pdf ? '워터마크 넣기' : '워터마크 인쇄', checkbox('pr-watermark', cur.watermark, !facts.background)),
+      row(pdf ? '메모 넣기' : '메모 인쇄', checkbox('pr-memos', cur.memos && facts.memos > 0, !facts.memos)),
       row('머리말·꼬리말 숨기기', checkbox('pr-hide', cur.hideFurniture)),
     ],
     onApply: d => {
       const q = id => d.querySelector(`#${id}`);
       const options = {
-        range: q('pr-range').value, pages: q('pr-pages').value, copies: Number(q('pr-copies').value), collate: q('pr-collate').checked,
+        range: q('pr-range').value, pages: q('pr-pages').value,
+        copies: pdf ? 1 : Number(q('pr-copies').value), collate: pdf ? true : q('pr-collate').checked,
         nup: Number(q('pr-nup').value), reverse: q('pr-order').value === 'reverse',
         watermark: !facts.background || q('pr-watermark').checked, memos: q('pr-memos').checked, hideFurniture: q('pr-hide').checked,
       };
       const plan = planPrint(editor, options);
       if (plan.error) return plan.error;
-      remember(options);
+      remember(pdf ? { ...options, copies: cur.copies, collate: cur.collate } : options);
       setTimeout(() => onPrint(options), 0);
       return null;
     },
   });
   dlg.querySelector('#pr-range').addEventListener('change', sync);
-  dlg.querySelector('#pr-copies').addEventListener('input', sync);
+  dlg.querySelector('#pr-copies')?.addEventListener('input', sync);
   sync();
   return dlg;
 }

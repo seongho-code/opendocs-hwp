@@ -222,6 +222,8 @@ dialog .files li.empty { color: var(--muted); }
 dialog .files .size { margin-left: auto; color: var(--muted); font-size: 11px; }
 dialog .save-only { display: none; gap: 12px; margin-bottom: 10px; }
 dialog[data-mode="save"] .save-only { display: flex; }
+dialog[data-mode="savefile"] .save-only:not(.fd-extra) { display: flex; }
+dialog[data-mode="savefile"] .save-only label:not(:first-child), dialog[data-mode="savefile"] .recent-list { display: none; }
 dialog .save-only label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 dialog .save-only label:first-child { flex: 1; }
 dialog .save-only input, dialog .save-only select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); }
