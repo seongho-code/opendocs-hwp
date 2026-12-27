@@ -197,7 +197,7 @@ def test_what_hwp_has_no_known_place_for_is_said():
     def change(pkg, root):
         next(root.iter(HP + "rect")).set("href", "http://example.com;1;0;0;")
         next(root.iter(HP + "lineNumberShape")).set("countBy", "1")
-        next(root.iter(HP + "drawText")).find(HP + "subList").set("linkListNextIDRef", "7")
+        next(root.iter(HP + "drawText")).find(HP + "subList").set("linkListNextIDRef", str(2**32))  # does not fit
         ET.SubElement(next(root.iter(HP + "secPr")), HP + "presentation", {"effect": "none"})
         pkg.write("DocHistory/versionlog0.xml", b"<x/>")
         root.append(ET.Comment("a comment is not an element"))
@@ -235,8 +235,6 @@ def test_records_that_may_hold_more_are_said():
     for r in sec.records:
         if r.tag == R.TAG_CTRL_HEADER and r.data[:4] == b"dces":
             r.data = r.data[:30] + b"\x01" + r.data[31:]
-        if r.tag == R.TAG_LIST_HEADER and len(r.data) == 33:
-            r.data = r.data[:20] + b"\x01" + r.data[21:]
     at = next(i for i, r in enumerate(sec.records) if r.tag == R.TAG_CTRL_HEADER and r.data[:4] == b" osg")
     params = struct.pack("<HhHHHH", 0x21B, 1, 0, 0x4000, 1, 0)
     sec.records.insert(at + 1, R.Record(R.TAG_CTRL_DATA, sec.records[at].level + 1, params))
@@ -246,9 +244,9 @@ def test_records_that_may_hold_more_are_said():
     cfb.write("DocHistory/VersionLog0", b"x")
     back, notes = convert_ex(cfb.to_bytes())
     said = "\n".join(notes)
-    for part in ("개체 1개의 추가 설정", "줄 번호", "글상자 연결", "문서 이력 1개"):
+    for part in ("개체 1개의 추가 설정", "줄 번호", "문서 이력 1개"):
         assert part in said
-    assert len(notes) == 4 and validate_hwpx(back) == []
+    assert len(notes) == 3 and validate_hwpx(back) == []
 
 
 def test_outline_levels_8_to_10_keep_their_numbering_and_margins():

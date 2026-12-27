@@ -139,7 +139,29 @@ class NoStyleDefinitions(Definitions):
         return out
 
 
+def _link_dicts(node):
+    """The "link" of every linked text box under ``node`` (글상자 연결)."""
+    if isinstance(node, dict):
+        text = node.get("text")
+        if isinstance(text, dict) and isinstance(text.get("link"), dict):
+            yield text["link"]
+        node = list(node.values())
+    if isinstance(node, list):
+        for v in node:
+            yield from _link_dicts(v)
+
+
 class OldConverter(Converter):
+    link_top = 0  # the highest link number of the newer document
+
+    def item(self, it, top, keep_section, depth, stack):
+        new = super().item(it, top, keep_section, depth, stack)
+        if new is not None and self.link_top and "shape" in new:
+            text = new["shape"].get("text")
+            if isinstance(text, dict) and isinstance(text.get("link"), dict):  # keep the two documents' chains apart
+                text["link"] = {k: v + self.link_top if v else 0 for k, v in text["link"].items()}
+        return new
+
     def _nested_style(self, i: int) -> int:
         return self.d.style_idx(i)
 
@@ -173,6 +195,7 @@ class Comparer:
         at = {"cs": 0, "ps": 0, "st": 0}
         self.defs = NoStyleDefinitions(new_model, old_model, opts, at, self.report)
         self.conv = OldConverter(self.defs, old_ad, new_ad.uploads, opts, at, set(), self.report, self.new_tmp, new_ad.format)
+        self.conv.link_top = max((n for link in _link_dicts(new_model.get("sections")) for n in link.values()), default=0)
 
     # -- small helpers -------------------------------------------------------------------------------------------
 

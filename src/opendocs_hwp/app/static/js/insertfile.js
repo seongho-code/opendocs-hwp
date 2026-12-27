@@ -11,6 +11,7 @@
 //    page setup, and the text after the caret continues in a new section that copies the one it was in.
 
 import * as M from './model.js';
+import { shiftLinks } from './linkbox.js';
 import { h, row, open as openDialog } from './dlgkit.js';
 import { baseName } from './paths.js';
 
@@ -146,6 +147,7 @@ export function applyInsert(editor, payload) {
   const info = M.indexOf(base).lists.get(pos.list);
   if (!info || info.parent || info.zone !== 'body') return '문서 끼워 넣기는 본문에서만 할 수 있습니다 (표·머리말·각주 안은 안 됩니다).';
   const doc = withDefs(base, payload.defs);
+  shiftLinks(doc, payload.sections);
   let r;
   if (payload.keepPage) {
     r = sectionsIn(doc, pos, payload.sections);

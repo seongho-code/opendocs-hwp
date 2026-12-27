@@ -62,6 +62,7 @@ from ..hwpx.editor import HwpxFile
 from .common import EditError
 from .hwp5_model import Hwp5Adapter, Node, flatten
 from .hwpx_model import HwpxAdapter
+from .objects import HWP5_LINK_AT, hwp5_apply_link
 from . import sections as secs
 
 HP = "{%s}" % ns.HP
@@ -378,6 +379,21 @@ def _hwpx_top(root: ET.Element) -> int:
     return top
 
 
+def _hwpx_links(el: ET.Element) -> list[ET.Element]:
+    """The hp:subList of the linked text boxes (글상자 연결) under ``el``."""
+    return [s for s in el.iterfind(f".//{HP}drawText/{HP}subList")
+            if any((_numeric(s.get(k)) or 0) > 0 for k in ("linkListIDRef", "linkListNextIDRef"))]
+
+
+def _hwpx_shift_links(el: ET.Element, offset: int) -> None:
+    """Move the link numbers of a copy past those already used, so that the copies stay chains of their own."""
+    for s in _hwpx_links(el):
+        for k in ("id", "linkListIDRef", "linkListNextIDRef"):
+            n = _numeric(s.get(k)) or 0
+            if n > 0:
+                s.set(k, str(n + offset))
+
+
 def _hwpx_renumber(el: ET.Element, counter: list[int]) -> None:
     """New ids for the objects and fields of a copied element (``id`` and ``instid``; a field end follows its begin)."""
     ids: dict[str, str] = {}
@@ -436,6 +452,11 @@ def _copy_master_pages(ad: HwpxAdapter, root: ET.Element) -> None:
         pkg.mark_dirty(href)
 
 
+def _hwpx_link_top(roots: list[ET.Element]) -> int:
+    return max((_numeric(s.get(k)) or 0 for root in roots for s in _hwpx_links(root)
+                for k in ("linkListIDRef", "linkListNextIDRef")), default=0)
+
+
 def copy_hwpx(data: bytes, count: int) -> tuple[bytes, int, int]:
     """The template with ``count`` copies of its content (see the module docstring): (bytes, sections per copy,
     top-level paragraphs per copy). ``count`` >= 1."""
@@ -446,20 +467,22 @@ def copy_hwpx(data: bytes, count: int) -> tuple[bytes, int, int]:
     for s in sections[1:]:
         counter[0] = max(counter[0], _hwpx_top(s.root))
     per_sections = len(sections)
+    top = _hwpx_link_top([s.root for s in sections])
     if per_sections == 1:
         root = sections[0].root
         originals = [p for p in root if p.tag == HP + "p"]
-        for _ in range(count - 1):
+        for k in range(1, count):
             for p in originals:
                 clone = copy.deepcopy(p)
                 _hwpx_renumber(clone, counter)
+                _hwpx_shift_links(clone, k * top)
                 root.append(clone)
         pkg.mark_dirty(sections[0].name)
         ad.file._sections_changed = True
         return ad.file.to_bytes(), 1, len(originals)
     last = sections[-1].name
     originals = [(s.name, list(s.root)) for s in sections]
-    for _ in range(count - 1):
+    for k in range(1, count):
         for name, children in originals:
             new = secs.hwpx_new_section(ad, name, last)
             last = new
@@ -467,6 +490,7 @@ def copy_hwpx(data: bytes, count: int) -> tuple[bytes, int, int]:
             for child in children:
                 clone = copy.deepcopy(child)
                 _hwpx_renumber(clone, counter)
+                _hwpx_shift_links(clone, k * top)
                 new_root.append(clone)
             _copy_master_pages(ad, new_root)
             pkg.mark_dirty(new)
@@ -517,6 +541,23 @@ def _hwp5_renumber(node: Node, counter: list[int]) -> None:
         _hwp5_renumber(c, counter)
 
 
+def _hwp5_links(node: Node) -> list[Node]:
+    """The LIST_HEADER nodes of the linked text boxes under ``node``."""
+    out = []
+    if node.rec.tag == R.TAG_SHAPE_COMPONENT:
+        out = [c for c in node.children if c.rec.tag == R.TAG_LIST_HEADER
+               and len(c.rec.data) >= HWP5_LINK_AT + 8 and any(c.rec.data[HWP5_LINK_AT:HWP5_LINK_AT + 8])]
+    for c in node.children:
+        out += _hwp5_links(c)
+    return out
+
+
+def _hwp5_shift_links(node: Node, offset: int) -> None:
+    for lh in _hwp5_links(node):
+        link = struct.unpack_from("<II", lh.rec.data, HWP5_LINK_AT)
+        lh.rec.data = hwp5_apply_link(lh.rec.data, tuple((n + offset) & 0xFFFFFFFF if n else 0 for n in link))
+
+
 def _clear_last(node: Node) -> None:
     (n,) = struct.unpack_from("<I", node.rec.data)
     if n & 0x80000000:
@@ -531,13 +572,16 @@ def copy_hwp5(data: bytes, count: int) -> tuple[bytes, int, int]:
     trees = ad.trees
     counter = [_hwp5_top(trees)]
     per_sections = len(trees)
+    top = max((n for roots in trees for root in roots for lh in _hwp5_links(root)
+               for n in struct.unpack_from("<II", lh.rec.data, HWP5_LINK_AT)), default=0)
     if per_sections == 1:
         originals = list(trees[0])
         roots = list(originals)
-        for _ in range(count - 1):
+        for k in range(1, count):
             for n in originals:
                 clone = copy.deepcopy(n)
                 _hwp5_renumber(clone, counter)
+                _hwp5_shift_links(clone, k * top)
                 roots.append(clone)
         paragraphs_per_copy = sum(1 for n in originals if n.rec.tag == R.TAG_PARA_HEADER)
         new_trees = [roots]
@@ -548,9 +592,12 @@ def copy_hwp5(data: bytes, count: int) -> tuple[bytes, int, int]:
     else:
         originals_all = [list(t) for t in trees]
         new_trees = [list(t) for t in trees]
-        for _ in range(count - 1):
+        for k in range(1, count):
             for tree in originals_all:
-                new_trees.append([_renumbered(n, counter) for n in tree])
+                copies = [_renumbered(n, counter) for n in tree]
+                for n in copies:
+                    _hwp5_shift_links(n, k * top)
+                new_trees.append(copies)
         paragraphs_per_copy = 0
     names = [f"BodyText/Section{i}" for i in range(len(new_trees))]
     for name, roots in zip(names, new_trees):

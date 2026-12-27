@@ -392,6 +392,7 @@ dialog.fmt-dialog .num { width: 100%; box-sizing: border-box; }
 .shapebar button { padding: 3px 7px; }
 .shapebar button[aria-pressed="true"] { background: #dbe6fd; border-color: #b9cdf6; }
 .pages.drawing-tool, .pages.drawing-tool .page { cursor: crosshair; }
+.pages.linking, .pages.linking .page { cursor: copy; }
 .page svg.overlay .draw-preview { fill: rgba(47, 111, 237, 0.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
 dialog.fmt-dialog input.num.small { width: 52px; }
 

@@ -109,7 +109,7 @@ def _scripts(hwp: HwpFile, warnings: list[str]) -> list[ExtraPart]:
 
 def _losses(hwp: HwpFile, sections: list[str], warnings: list[str]) -> None:
     """Warn about records that may hold settings whose layout is not known (nothing is guessed from them)."""
-    params = numbered = links = 0
+    params = numbered = 0
     for stream in sections:
         stack: list[R.Record] = []
         for r in hwp.records(stream):
@@ -122,9 +122,6 @@ def _losses(hwp: HwpFile, sections: list[str], warnings: list[str]) -> None:
             elif r.tag == R.TAG_CTRL_HEADER and r.data[:4][::-1] == b"secd":
                 # [추정] 줄 번호 is in the bits or trailing bytes the spec (표 129, 130) leaves open; all zero without it
                 numbered += any(r.data[30:]) or bool(int.from_bytes(r.data[4:8], "little") & 0x1F80FCC0)
-            elif r.tag == R.TAG_LIST_HEADER and stack and stack[-1].tag == R.TAG_SHAPE_COMPONENT:
-                # [추정] a text box link would be in the 8 undescribed bytes after the text width
-                links += any(r.data[20:28])
             stack.append(r)
     history = sum(bool(re.match(r"DocHistory/VersionLog\d+$", s, re.I)) for s in hwp.cfb.streams())
     from .. import signature as SIG
@@ -135,7 +132,6 @@ def _losses(hwp: HwpFile, sections: list[str], warnings: list[str]) -> None:
     warnings += [f"{what} {kept}" for n, what in (
         (params, f"개체 {params}개의 추가 설정(하이퍼링크 등)은 형식을 몰라"),
         (numbered, f"구역 {numbered}개의 해석하지 못하는 설정(줄 번호 등)은"),
-        (links, f"글상자 {links}개의 해석하지 못하는 설정(글상자 연결 등)은"),
         (history, f"한글 문서 이력 {history}개는")) if n]
 
 

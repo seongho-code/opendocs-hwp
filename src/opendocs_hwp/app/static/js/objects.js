@@ -318,7 +318,7 @@ const methods = {
     const sel = this.selectedObject();
     if (!sel) {
       if (e.key === 'Escape' && M.collapsed(this.sel)) {
-        const owner = this.shapeOf(this.sel.focus.list);
+        const owner = this.shapeOf(this.sel.focus.list) && (this.caretChainBox?.() || this.shapeOf(this.sel.focus.list));
         if (owner) {
           e.preventDefault();
           this.selectObject(owner);
@@ -419,6 +419,12 @@ const methods = {
     const p = M.paragraphsOf(this.doc, at.list)[at.para];
     const items = p.items.slice();
     const was = items[at.item];
+    if ('textDir' in patch && was.shape?.text?.link) {
+      this.toast?.('연결된 글상자의 글자 방향은 바꿀 수 없습니다. 먼저 연결을 끊으세요.', 'error');
+      patch = { ...patch };
+      delete patch.textDir;
+      if (!Object.keys(patch).length) return false;
+    }
     items[at.item] = patchItem(items[at.item], patch);
     this.commit(M.withPara(this.doc, at.list, at.para, { ...p, items, lines: null }), this.sel);
     this.warnSmallChart(ctrl, was, patch);

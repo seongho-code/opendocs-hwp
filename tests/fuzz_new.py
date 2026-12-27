@@ -1,6 +1,7 @@
 """Random valid edits of the features of waves 7-8 (see fuzz_lib.py / fuzz_ops.py for the setting): memos, 덧말,
 글자 겹치기, 바탕쪽, 각주/미주 모양, numbering and bullet definitions, form objects, computed fields (날짜, 쪽 번호
-쓰기 ... 계산식, 상호 참조), 메일 머지 fields, 찾아보기 marks and the drop cap of a text box. Each op is
+쓰기 ... 계산식, 상호 참조), 메일 머지 fields, 찾아보기 marks the drop cap of a text box and
+linked text boxes (글상자 연결). Each op is
 ``op(client, rng) -> bool`` like those of fuzz_ops.py and builds what the editor builds (the new-control protocol of
 docs/editor-notes.md), so a save of its result must be accepted, validate, and reopen to the same model."""
 
@@ -420,7 +421,51 @@ def op_edit_video(c: Client, rng: random.Random) -> bool:
     return True
 
 
-NEW_OPS = [op_new_video, op_edit_video, op_new_memo, op_edit_memo, op_new_dutmal, op_new_compose, op_edit_textobj, op_master_page, op_note_shape,
+def plain_boxes(c: Client) -> list[dict]:
+    return [it for it in walk_items(c.model) if it.get("kind") == "shape" and (it.get("shape") or {}).get("text")
+            and not it.get("dropcap") and not it.get("wm") and it.get("lists")]
+
+
+def op_link_textboxes(c: Client, rng: random.Random) -> bool:
+    """글상자 연결: give one box a link to another, emptied, box, as the editor does it (all the text stays first)."""
+    boxes = plain_boxes(c)
+    if len(boxes) < 2:
+        return False
+    head, tail = rng.sample(boxes, 2)
+    if (head["shape"]["text"].get("link") or {}).get("next") or tail["shape"]["text"].get("link"):
+        return False
+    lst = tail["lists"][tail["shape"]["text"]["list"]]
+    if any(it.get("t") or "t" not in it for p in lst["paragraphs"] for it in p["items"]):
+        return False
+    top = max((v for b in boxes for v in (b["shape"]["text"].get("link") or {}).values()), default=0)
+    own = (head["shape"]["text"].get("link") or {}).get("id") or top + 1
+    head["shape"]["text"]["link"] = {"id": own, "next": max(top, own) + 1}
+    tail["shape"]["text"]["link"] = {"id": max(top, own) + 1, "next": 0}
+    return True
+
+
+def op_unlink_textbox(c: Client, rng: random.Random) -> bool:
+    linked = [b for b in plain_boxes(c) if b["shape"]["text"].get("link")]
+    if not linked:
+        return False
+    del rng.choice(linked)["shape"]["text"]["link"]
+    return True
+
+
+def op_new_empty_textbox(c: Client, rng: random.Random) -> bool:
+    """A text box with nothing in it: what a box can be linked to."""
+    def make(cs):
+        item = new_shape_item(c, rng, cs)
+        while "lists" not in item:
+            item = new_shape_item(c, rng, cs)
+        lst = item["lists"][0]
+        lst["paragraphs"] = [para("", c.tmp())]
+        return item
+
+    return insert_inline(c, rng, make, no_zone=True)
+
+
+NEW_OPS = [op_new_empty_textbox, op_link_textboxes, op_unlink_textbox, op_new_video, op_edit_video, op_new_memo, op_edit_memo, op_new_dutmal, op_new_compose, op_edit_textobj, op_master_page, op_note_shape,
            op_numbering, op_bullet, op_new_form, op_edit_form, op_new_computed_field, op_edit_computed_field,
            op_new_mailmerge, op_edit_mailmerge, op_new_index_mark, op_edit_index_mark, op_drop_cap]
 

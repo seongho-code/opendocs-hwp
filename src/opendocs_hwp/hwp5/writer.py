@@ -1406,7 +1406,9 @@ class SectionWriter:
         data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
         data += struct.pack("<4H", *(_u16(margin.get(k), 283) if margin is not None else 283
                                      for k in ("left", "right", "top", "bottom")))
-        data += struct.pack("<I", _int(draw.get("lastWidth"))) + b"\x00" * 8
+        data += struct.pack("<I", _int(draw.get("lastWidth")))
+        link = _hwp5_link(sub)
+        data += struct.pack("<II", *(link or (0, 0)))  # 글상자 연결 [관찰: 한글 뷰어, docs/hwp5-notes.md]
         data += struct.pack("<i", draw.get("editable") == "1") + self.list_name(draw.get("name", ""))
         return [_rec(R.TAG_LIST_HEADER, 0, data)] + self.paragraph_list(paragraphs, 0)
 
@@ -1901,13 +1903,25 @@ def _small_losses(pkg: HwpxPackage, roots: list[ET.Element]) -> list[tuple[int, 
             (params, f"개체 {params}개의 추가 속성은"), (memo_shapes, f"구역 {memo_shapes}개의 메모 모양 지정은")]
 
 
+def _hwp5_link(sub: ET.Element) -> tuple[int, int] | None:
+    """(own, next) link numbers of a text box's hp:subList; None when they do not fit the two u32 of HWP 5.0."""
+    try:
+        link = int(sub.get("linkListIDRef") or 0), int(sub.get("linkListNextIDRef") or 0)
+    except ValueError:
+        return None
+    return link if all(0 <= v <= 0xFFFFFFFF for v in link) else None
+
+
 def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
     """Warnings for what an HWPX document holds and no known place of HWP 5.0 takes: where 한글 keeps these is
     not public and no sample shows it, so nothing is guessed."""
     from .. import history as H
 
     masters = [pkg.xml(n).root for n in pkg.names() if re.match(r"Contents/masterpage\d*\.xml$", n, re.I)]
-    links = sum(el.get("linkListNextIDRef", "0") not in ("", "0") for root in sections + masters
+    # a link is carried by text boxes only, and only with numbers that fit
+    boxes = {s for root in sections + masters for s in root.iterfind(f".//{HP}drawText/{HP}subList")
+             if _hwp5_link(s) is not None}
+    links = sum(el.get("linkListNextIDRef", "0") not in ("", "0") and el not in boxes for root in sections + masters
                 for el in root.iter(HP + "subList"))
     hrefs = sum(bool(el.get("href")) for root in sections + masters for el in root.iter())
     numbered = 0
@@ -1939,7 +1953,7 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
     signed = ["전자 서명 정보는 " + kept] if SIG.present(pkg) else []
     return signed + [f"{what} {kept}" for n, what in (
         (hrefs, f"개체 하이퍼링크 {hrefs}개는"), (numbered, f"구역 {numbered}개의 줄 번호 설정은"),
-        (links, f"글상자 연결 {links}개는"), (history, f"한글 문서 이력 {history}개는"),
+        (links, f"글상자 연결 {links}개(번호가 범위를 벗어났거나 글상자가 아닌 곳)는"), (history, f"한글 문서 이력 {history}개는"),
         (replies, f"메모 답글 연결 {replies}개는"), (sources, f"참고 문헌 자료 {sources}개는"),
         (shows, f"구역 {shows}개의 프레젠테이션 설정은"), (tags, f"메타태그 {tags}개는"),
         *_small_losses(pkg, sections + masters)) if n]
