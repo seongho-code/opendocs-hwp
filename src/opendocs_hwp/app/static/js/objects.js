@@ -9,6 +9,7 @@
 //
 // New shapes follow the new-control protocol (app/common.py, app/objects.py).
 
+import { TEXT_DIRS, textDirOf, turnLists } from './textdir.js';
 import * as M from './model.js';
 import * as U from './units.js';
 import { flatten, indexLines, matApply } from './layout.js';
@@ -115,6 +116,7 @@ export function patchItem(old, patch) {
     else item.m = m;
   }
   if ('crop' in patch) item.crop = patch.crop;
+  if ('textDir' in patch) item.lists = turnLists(old, patch.textDir, k => patch.textList === null || patch.textList === undefined || k === patch.textList);
   if (patch.pic) Object.assign(item, patch.pic); // adjustments and effects of a picture (picfxdlg.js)
   if ('shadow' in patch) {
     const sh = { ...item.shape };
@@ -737,6 +739,8 @@ export function openObjectDialog(editor, item) {
   }
   const extras = styled ? dialogHooks.map(hook => hook(editor, item, rows)).filter(Boolean) : [];
   const picUi = item.kind === 'picture' && 'bright' in item ? pictureRows(editor, item, rows) : null;
+  const textList = item.kind === 'shape' ? (item.lists || []).find(l => !l.caption) : null;
+  if (textList) rows.push(row('글자 방향', select('od-textdir', TEXT_DIRS, textDirOf(textList))));
   const dlg = h('dialog', { id: 'object-dialog', class: 'fmt-dialog' });
   const form = h('form', { method: 'dialog' }, h('h2', { text: item.kind === 'picture' ? '그림 속성' : '개체 속성' }),
     h('div', { class: 'grid' }, ...rows),
@@ -810,6 +814,7 @@ export function openObjectDialog(editor, item) {
           if (!same3) patch.fill = nf;
         }
       }
+      if (textList && q('od-textdir').value !== textDirOf(textList)) patch.textDir = q('od-textdir').value;
       for (const x of extras) Object.assign(patch, x.read(q, patch));
       if (picUi) Object.assign(patch, picUi.read(q));
       if (Object.keys(patch).length) editor.setObject(item.c, patch);

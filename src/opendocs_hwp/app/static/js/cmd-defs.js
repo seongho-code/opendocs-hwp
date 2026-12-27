@@ -41,6 +41,7 @@ import { defineConvCommands } from './cmd-conv.js';
 import { defineTableStyleCommands } from './table-style.js';
 import { defineBlockToolCommands } from './blocktools.js';
 import { defineMacroCommands } from './macro.js';
+import { defineTextDirCommands } from './textdir.js';
 
 // icons of the arrange commands (js/arrange.js)
 const ARRANGE_ICONS = {
@@ -58,6 +59,7 @@ const heading = ctx => ctx.st?.paraShape?.heading || { type: 'NONE', level: 0 };
 export function defineBuiltins(registry, app) {
   const { toast } = app;
   defineMasterCommands(registry, app);
+  defineTextDirCommands(registry);
   defineManuscriptCommands(registry, app);
   defineNoteCommands(registry, app);
   defineLineNumberCommands(registry, app);

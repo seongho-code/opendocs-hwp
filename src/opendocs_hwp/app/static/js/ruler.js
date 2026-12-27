@@ -33,7 +33,7 @@ export function setupRuler(editor, root) {
 
   const geometry = () => {
     const rec = lineFor(editor.layout, editor.sel.focus);
-    if (!rec) return null;
+    if (!rec || rec.vert) return null; // (the ruler measures horizontal lines)
     const pageEl = editor.pageEls[rec.pageIndex];
     if (!pageEl) return null;
     const ps = rec.L.ps;

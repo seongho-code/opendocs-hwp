@@ -219,6 +219,19 @@ def fill_bytes(brush: ET.Element | None, bin_ids: dict[str, int] | None = None) 
     return struct.pack("<I", kind) + body + struct.pack("<I", len(extra)) + extra + alphas
 
 
+# 세로쓰기: the values of the 텍스트 방향 bits (LIST_HEADER bits 0-2, secd bits 16-18) are the positions here. [스펙: 0 가로,
+# 1 세로] The split of 세로 into 영문 눕힘 (1) and 영문 세움 (2) is hwplib's reading; HWPX writes VERTICAL and VERTICALALL.
+TEXT_DIRECTIONS = ("HORIZONTAL", "VERTICAL", "VERTICALALL")
+
+
+def text_direction(name: str | None) -> int:
+    return TEXT_DIRECTIONS.index(name) if name in TEXT_DIRECTIONS else 0
+
+
+def text_direction_name(value: int) -> str:
+    return TEXT_DIRECTIONS[value] if value < len(TEXT_DIRECTIONS) else "VERTICAL"
+
+
 class _Ids:
     """OWPML id attribute → binary index (0- or 1-based)."""
 
@@ -1584,7 +1597,7 @@ class SectionWriter:
     def list_property(sub: ET.Element | None) -> int:
         if sub is None:
             return 0
-        prop = 0 if sub.get("textDirection", "HORIZONTAL") == "HORIZONTAL" else 1
+        prop = text_direction(sub.get("textDirection"))
         prop |= {"BREAK": 0, "SQUEEZE": 1, "KEEP": 2}.get(sub.get("lineWrap", "BREAK"), 0) << 3
         prop |= {"TOP": 0, "CENTER": 1, "BOTTOM": 2}.get(sub.get("vertAlign", "TOP"), 0) << 5
         return prop
@@ -1608,8 +1621,7 @@ class SectionWriter:
             attr |= (1 if vis.get("border") == "SHOW_FIRST" else 0) << 8
             attr |= (1 if vis.get("fill") == "SHOW_FIRST" else 0) << 9
             attr |= (1 if vis.get("hideFirstEmptyLine") == "1" else 0) << 19
-        if sp.get("textDirection", "HORIZONTAL") != "HORIZONTAL":
-            attr |= 1 << 16
+        attr |= text_direction(sp.get("textDirection")) << 16
         grid = sp.find(HP + "grid")
         if grid is not None and grid.get("wonggojiFormat") == "1":
             attr |= 1 << 22  # 원고지 정서법 [스펙: 표 130 bit 22]

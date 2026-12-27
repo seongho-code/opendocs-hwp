@@ -93,7 +93,7 @@ def placeholder_lists(lists: list[dict]) -> list[dict]:
         if not paragraphs:
             raise EditError("a paragraph list needs at least one paragraph")
         p = paragraphs[0]
-        out.append({"vAlign": lst.get("vAlign", "TOP"), "paragraphs": [
+        out.append({"vAlign": lst.get("vAlign", "TOP"), "textDir": lst.get("textDir", ""), "paragraphs": [
             {"ps": p.get("ps", 0), "st": p.get("st", 0), "ecs": p.get("ecs", 0), "pageBreak": False,
              "columnBreak": False, "items": []}]})
     return out

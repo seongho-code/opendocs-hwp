@@ -43,10 +43,10 @@ import struct
 import xml.etree.ElementTree as ET
 
 from ..hwp5 import records as R
-from ..hwp5.writer import _cid, _ctrl_chars
+from ..hwp5.writer import _cid, _ctrl_chars, text_direction, text_direction_name
 from ..hwpx import namespaces as ns
 from .columns import check_cols
-from .common import AUTO_NUMBER_TYPES, EditError, _int_in
+from .common import AUTO_NUMBER_TYPES, EditError, _int_in, text_dir
 
 HP = "{%s}" % ns.HP
 OPF = "{%s}" % ns.OPF
@@ -221,6 +221,8 @@ def check_model(model: dict, base: dict | None = None, bare: set[str] = frozense
             check_page(sec["page"])
         if "grid" in sec:
             check_grid(sec["grid"])
+        if "textDir" in sec:
+            text_dir(sec)
         paragraphs = sec.get("paragraphs") or []
         if "key" not in sec and sec.get("tmp"):
             lead = [it for it in paragraphs[0]["items"] if "t" not in it] if paragraphs else []
@@ -333,6 +335,24 @@ def hwpx_write_grid(root: ET.Element, grid: dict) -> bool:
     el.set("lineGrid", str(new["line"]))
     el.set("charGrid", str(new["char"]))
     el.set("wonggojiFormat", "1" if new["wonggoji"] else "0")
+    return True
+
+
+def hwpx_text_dir(sec_pr: ET.Element | None) -> str:
+    """The section's 글자 방향 in the model: "" (horizontal), "VERTICAL" or "VERTICALALL"."""
+    value = sec_pr.get("textDirection") if sec_pr is not None else None
+    return value if value in ("VERTICAL", "VERTICALALL") else ""
+
+
+def hwpx_write_text_dir(root: ET.Element, sec: dict) -> bool:
+    """Write the section's 글자 방향 into ``hp:secPr`` when it differs; True when something changed."""
+    value = text_dir(sec)
+    sec_pr = hwpx_sec_pr(root)
+    if (hwpx_text_dir(sec_pr) or "HORIZONTAL") == value:
+        return False
+    if sec_pr is None:
+        raise EditError("the section has no section definition")
+    sec_pr.set("textDirection", value)
     return True
 
 
@@ -451,6 +471,29 @@ def hwp5_grid(data: bytes) -> dict:
     (attr,) = struct.unpack_from("<I", data, 4)
     line, char = struct.unpack_from("<HH", data, 10)
     return {"line": line, "char": char, "wonggoji": bool(attr >> 22 & 1)}
+
+
+def hwp5_text_dir(data: bytes) -> str:
+    """The 글자 방향 of a ``secd`` control header (with its control id): bits 16-18 of its properties."""
+    if len(data) < 8:
+        return ""
+    value = struct.unpack_from("<I", data, 4)[0] >> 16 & 7
+    return text_direction_name(value) if value else ""
+
+
+def hwp5_write_text_dir(roots, sec: dict) -> bool:
+    value = text_direction(text_dir(sec))
+    secd = hwp5_secd(roots)
+    have = text_direction(hwp5_text_dir(secd.rec.data)) if secd is not None else 0
+    if have == value:
+        return False
+    if secd is None or len(secd.rec.data) < 8:
+        raise EditError("the section has no section definition")
+    d = bytearray(secd.rec.data)
+    (attr,) = struct.unpack_from("<I", d, 4)
+    struct.pack_into("<I", d, 4, attr & ~(7 << 16) | value << 16)
+    secd.rec.data = bytes(d)
+    return True
 
 
 def hwp5_secd(roots) -> object | None:

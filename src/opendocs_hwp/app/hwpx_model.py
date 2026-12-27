@@ -23,8 +23,7 @@ from . import lineends as LE
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
-    table_struct,
-)
+    table_struct, text_dir)
 from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
 from . import grouping as GRP
 from . import shapes3 as S3
@@ -564,13 +563,15 @@ class HwpxAdapter:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
-               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "paragraphs": paragraphs}
+               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "textDir": "",
+               "paragraphs": paragraphs}
         sec_pr = root.find(f"{HP}p/{HP}run/{HP}secPr")
         if sec_pr is None:
             sec_pr = root.find(f".//{HP}secPr")
         if sec_pr is not None:
             sec["tabStop"] = _int(sec_pr.get("tabStop"), 8000) or 8000
             sec["grid"] = secs.hwpx_grid(sec_pr)
+            sec["textDir"] = secs.hwpx_text_dir(sec_pr)
             sec["outline"] = _int(sec_pr.get("outlineShapeIDRef"), 1)
             lines = LN.read(sec_pr)
             if lines != LN.OFF:
@@ -933,7 +934,7 @@ class HwpxAdapter:
             link, nxt = _int(sub.get("linkListIDRef")), _int(sub.get("linkListNextIDRef"))
             if link or nxt:  # a linked text box (글상자 연결): shown and kept, never changed [추정: see docs/editor-notes.md]
                 shape["text"]["link"] = {"id": link, "next": nxt}
-            lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"),
+            lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"), **self._text_dir(sub),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
         return shape
 
@@ -964,6 +965,12 @@ class HwpxAdapter:
             "outMargin": [_int(g(out, k)) for k in ("left", "right", "top", "bottom")],
         }
 
+    @staticmethod
+    def _text_dir(sub: ET.Element) -> dict:
+        """{"textDir": ...} of a vertical list (세로쓰기), {} of a horizontal one."""
+        value = sub.get("textDirection", "HORIZONTAL")
+        return {"textDir": value} if value in ("VERTICAL", "VERTICALALL") else {}
+
     def _lists(self, holder: ET.Element) -> list[dict]:
         out = []
         for sub in holder.findall(HP + "subList"):
@@ -991,6 +998,7 @@ class HwpxAdapter:
                     "margin": [g(margin, k) for k in ("left", "right", "top", "bottom")]
                     if tc.get("hasMargin") == "1" else None,
                     "borderFill": _int(tc.get("borderFillIDRef"), 1), "vAlign": sub.get("vertAlign", "TOP"),
+                    **self._text_dir(sub),
                     "header": tc.get("header") == "1", "protect": tc.get("protect") == "1",
                     "oneLine": sub.get("lineWrap") == "SQUEEZE", "name": tc.get("name", ""),
                     "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
@@ -1088,6 +1096,13 @@ class HwpxAdapter:
                     self.file.package.mark_dirty(section.name)
                 if "grid" in sec and secs.hwpx_write_grid(section.root, sec["grid"]):
                     # 줄/글자 격자 changed: 한글 lays every paragraph of the section out again
+                    for p in section.root.findall(HP + "p"):
+                        for cache in p.findall(HP + "linesegarray"):
+                            p.remove(cache)
+                    self.file.package.mark_dirty(section.name)
+                    self.file._sections_changed = True
+                if "textDir" in sec and secs.hwpx_write_text_dir(section.root, sec):
+                    # 글자 방향 changed: every paragraph of the section is laid out again
                     for p in section.root.findall(HP + "p"):
                         for cache in p.findall(HP + "linesegarray"):
                             p.remove(cache)
@@ -1710,6 +1725,10 @@ class HwpxAdapter:
         tc.set("hasMargin", "1" if margin else "0")
         tc.set("borderFillIDRef", self._check_border(cell["borderFill"]))
         sub.set("vertAlign", cell.get("vAlign", "TOP"))
+        direction = text_dir(cell)
+        turned = sub.get("textDirection", "HORIZONTAL") != direction
+        if turned:
+            sub.set("textDirection", direction)
         tc.set("protect", "1" if cell.get("protect") else "0")
         if "name" in cell or tc.get("name") is None:
             tc.set("name", cell.get("name") or "")
@@ -1730,7 +1749,9 @@ class HwpxAdapter:
         child("cellAddr", {"colAddr": cell["col"], "rowAddr": cell["row"]})
         child("cellSpan", {"colSpan": cell["colSpan"], "rowSpan": cell["rowSpan"]})
         old = tc.find(HP + "cellSz")
-        resized = old is not None and _int(old.get("width")) != cell["width"]
+        resized = turned or old is not None and (_int(old.get("width")) != cell["width"]
+                                                 # the height is the length of the lines of a vertical cell
+                                                 or direction != "HORIZONTAL" and _int(old.get("height")) != cell["height"])
         child("cellSz", {"width": cell["width"], "height": cell["height"]})
         old_margin = tc.find(HP + "cellMargin")
         values = margin or ([_int(old_margin.get(k)) for k in ("left", "right", "top", "bottom")]
@@ -2081,6 +2102,15 @@ class HwpxAdapter:
             return False
         if "size" in ch:
             self._resize_picture(it, ch["size"])
+        if "textDir" in ch:
+            subs = [d.find(HP + "subList") for el in els for d in el.iter(HP + "drawText")]
+            for k, direction in ch["textDir"].items():
+                if k >= len(subs) or subs[k] is None:
+                    raise EditError(f"{it['c']} has no such text box")
+                subs[k].set("textDirection", direction)
+                for p in subs[k].findall(HP + "p"):  # cached lines were for the other direction
+                    for cache in p.findall(HP + "linesegarray"):
+                        p.remove(cache)
         for el in els:
             OBJ.hwpx_apply(el, ch)
             if "rot" in ch:

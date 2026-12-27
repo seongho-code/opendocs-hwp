@@ -5,6 +5,7 @@ import { h, select, number, row, open } from './dlgkit.js';
 import { LINE_TYPES, WIDTHS } from './borders.js';
 import * as T from './tables.js';
 import * as U from './units.js';
+import { TEXT_DIRS, textDirOf } from './textdir.js';
 
 const mm = U.fromUnitsFine; // lengths in the dialog are in the unit of 환경 설정 (js/units.js)
 const units = U.toUnits;
@@ -88,6 +89,7 @@ export function openTableProps(editor) {
     row(U.tr('여백 (mm)'), h('span', { class: 'checks' }, ...['왼', '오', '위', '아래'].map((name, k) =>
       h('label', { class: 'inline' }, name, num(`tp-cm${k}`, init.cm[k], { min: 0, class: 'num small' }))))),
     row('세로 정렬', select('tp-cvalign', CELL_V, anchor.vAlign || 'TOP')),
+    row('글자 방향', select('tp-cdir', TEXT_DIRS, textDirOf(anchor))),
     row('옵션', h('span', { class: 'checks' },
       h('label', { class: 'inline' }, h('input', { id: 'tp-oneline', type: 'checkbox', checked: !!anchor.oneLine }), ' 한 줄로 입력'),
       h('label', { class: 'inline' }, h('input', { id: 'tp-protect', type: 'checkbox', checked: !!anchor.protect }), ' 셀 보호'),
@@ -155,6 +157,7 @@ export function openTableProps(editor) {
       // -- cells --
       const cp = {};
       if (q('tp-cvalign').value !== (anchor.vAlign || 'TOP')) cp.vAlign = q('tp-cvalign').value;
+      if (q('tp-cdir').value !== textDirOf(anchor)) cp.textDir = q('tp-cdir').value;
       const own = q('tp-cm-own').checked;
       if (own !== !!anchor.margin || (own && [0, 1, 2, 3].some(k => diff(`tp-cm${k}`, init.cm[k])))) {
         cp.margin = own ? [0, 1, 2, 3].map(k => (diff(`tp-cm${k}`, init.cm[k]) ? Math.max(val(`tp-cm${k}`), 0) : (anchor.margin || inner)[k])) : null;

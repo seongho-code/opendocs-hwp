@@ -28,7 +28,8 @@ export const MENUS = [
   { label: '서식', items: [
     'format.char', 'format.para', 'format.tabs',
     { label: '스타일', items: ['format.style', 'format.style.import', 'format.style.export'] }, '-',
-    'format.copyshape', 'format.changecase', 'format.dropcap', '-',
+    'format.copyshape', 'format.changecase', 'format.dropcap',
+    { label: '글자 방향', items: ['format.textdir.horizontal', 'format.textdir.vertical', 'format.textdir.verticalall'] }, '-',
     'format.bold', 'format.italic', 'format.underline', 'format.strike', 'format.sup', 'format.sub', '-',
     'format.bigger', 'format.smaller', '-',
     { label: '정렬', items: ['format.justify', 'format.left', 'format.center', 'format.right', 'format.distribute'] },

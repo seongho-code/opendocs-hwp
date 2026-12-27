@@ -4,10 +4,12 @@
 import * as M from './model.js';
 import { isMark, finalItems, deletedBefore } from './trackmodel.js';
 import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
+import { alongOf, lineRect, localPoint, thickOf } from './vertical.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installTables2 } from './table-ops.js';
 import { installTableProps } from './tableprops.js';
+import { installTextDir } from './textdir.js';
 import { installTableStyle } from './table-style.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
@@ -62,6 +64,15 @@ function flatText(p) {
   return s;
 }
 const wordChar = ch => /[\p{L}\p{N}_]/u.test(ch);
+
+const VERTICAL_ARROWS = { ArrowDown: 'ArrowRight', ArrowUp: 'ArrowLeft', ArrowLeft: 'ArrowDown', ArrowRight: 'ArrowUp' };
+
+// How far the page point (x, y) is from a line record: across the lines counts four times as much as along them.
+function distance(e, x, y) {
+  const [px, py, r] = localPoint(e, x, y);
+  const across = py < r.y ? r.y - py : py > r.y + e.line.height ? py - r.y - e.line.height : 0;
+  return across * 4 + (px < r.cx0 ? r.cx0 - px : px > r.cx1 ? px - r.cx1 : 0);
+}
 
 export class Editor {
   constructor(scroller, { binUrl, onChange, onSaveRequest, onDialog }) {
@@ -317,6 +328,8 @@ export class Editor {
     if (!r) return null;
     const s = this.scale();
     const o = this.pageOffset(r.pageIndex);
+    // vertical text: the caret is a flat bar across the column
+    if (r.vert) return { left: o.left + r.x * s, top: o.top + r.y * s - 0.75, height: 1.5, width: Math.max(r.w * s, 8), r };
     return { left: o.left + r.x * s, top: o.top + r.y * s, height: Math.max(r.h * s, 8), r };
   }
 
@@ -327,10 +340,12 @@ export class Editor {
       this.caretEl.style.left = `${box.left}px`;
       this.caretEl.style.top = `${box.top}px`;
       this.caretEl.style.height = `${box.height}px`;
+      this.caretEl.style.width = box.width ? `${box.width}px` : '';
+      const size = box.width || box.height; // (of the character at the caret, on the screen)
       this.input.style.left = `${box.left}px`;
       this.input.style.top = `${box.top}px`;
-      this.input.style.height = `${box.height}px`;
-      this.input.style.fontSize = `${Math.max(box.height * 0.8, 8)}px`;
+      this.input.style.height = `${size}px`;
+      this.input.style.fontSize = `${Math.max(size * 0.8, 8)}px`;
     }
     this.caretEl.style.display = box && collapsed && !this.cellSel ? '' : 'none';
     this.caretEl.classList.remove('blink');
@@ -361,7 +376,9 @@ export class Editor {
     if (!a || !b || a.pageIndex !== b.pageIndex) return;
     const overlay = this.pageEls[a.pageIndex].lastElementChild;
     const y = a.y + a.h;
-    overlay.insertAdjacentHTML('beforeend', `<line class="composing" x1="${a.x}" y1="${y}" x2="${b.x}" y2="${y}"/>`);
+    // vertical text: the line runs down the left side of the column
+    const at = a.vert ? `x1="${a.x}" y1="${a.y}" x2="${a.x}" y2="${b.x === a.x ? b.y : a.y}"` : `x1="${a.x}" y1="${y}" x2="${b.x}" y2="${y}"`;
+    overlay.insertAdjacentHTML('beforeend', `<line class="composing" ${at}/>`);
     overlay.dataset.html = '';
   }
 
@@ -388,7 +405,7 @@ export class Editor {
         const x1 = xAt(line, a);
         let x2 = xAt(line, b);
         if (line.last && pi < e.para) x2 += this.env.cs(p.ecs).size * 0.5;
-        out.push({ pageIndex: rec.pageIndex, x: rec.x + x1, y: rec.y, w: x2 - x1, h: line.ascent + line.descent });
+        out.push({ pageIndex: rec.pageIndex, ...lineRect(rec, x1, x2) });
       }
     }
     if (ctrls.size) {
@@ -439,7 +456,8 @@ export class Editor {
     const ra = caretRect(this.layout, a);
     const rp = caretRect(this.layout, pos);
     const ord = r => (r.rec.zone === 'body' ? r.rec.cser : r.pageIndex);
-    const below = rp && ra && (ord(rp) > ord(ra) || (ord(rp) === ord(ra) && rp.y > ra.y));
+    const top = r => r.rec.vert?.y ?? r.y; // (across the lines of 세로쓰기)
+    const below = rp && ra && (ord(rp) > ord(ra) || (ord(rp) === ord(ra) && top(rp) > top(ra)));
     return below ? this.lastPos(a.list) : this.firstPos(a.list);
   }
 
@@ -468,9 +486,16 @@ export class Editor {
     const lines = flat.filter(e => e.k === 'line' && e.zone !== 'masterView' && (!zone || e.zone === zone));
     let pick = null;
     for (const e of lines) {
-      if (x >= e.cx0 - 1 && x <= e.cx1 + 1 && y >= e.y && y < e.y + Math.max(e.line.height, e.line.ascent + e.line.descent)) {
+      const [px, py, r] = localPoint(e, x, y);
+      if (px >= r.cx0 - 1 && px <= r.cx1 + 1 && py >= r.y && py < r.y + thickOf(e.line)) {
         if (!pick || e.depth > pick.depth) pick = e;
       }
+    }
+    if (pick) {
+      // the empty part of a 세로쓰기 cell belongs to the cell, not to the line that holds its table
+      let cell = null;
+      for (const c of flat) if (c.k === 'cell' && c.depth > pick.depth && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h && (!cell || c.depth > cell.depth)) cell = c;
+      if (cell && lines.some(e => e.vert && e.list === cell.list)) pick = null;
     }
     if (!pick) {
       // inside a text box (a shape with text): its nearest line, not the text underneath
@@ -480,7 +505,7 @@ export class Editor {
         let bestD = Infinity;
         for (const e of lines) {
           if (!e.list.startsWith(`${box.item.c}:`)) continue;
-          const d = (y < e.y ? e.y - y : y > e.y + e.line.height ? y - e.y - e.line.height : 0) * 4 + (x < e.cx0 ? e.cx0 - x : x > e.cx1 ? x - e.cx1 : 0);
+          const d = distance(e, x, y);
           if (d < bestD) { bestD = d; pick = e; }
         }
       }
@@ -496,19 +521,18 @@ export class Editor {
       const cands = pool.length ? pool : lines.filter(e => e.depth === 0);
       let bestD = Infinity;
       for (const e of cands) {
-        const dy = y < e.y ? e.y - y : y > e.y + e.line.height ? y - e.y - e.line.height : 0;
-        const dx = x < e.cx0 ? e.cx0 - x : x > e.cx1 ? x - e.cx1 : 0;
-        const d = dy * 4 + dx;
+        const d = distance(e, x, y);
         if (d < bestD) { bestD = d; pick = e; }
       }
     }
     if (!pick) return null;
-    return this.posInLine(pick, x);
+    return this.posInLine(pick, x, y);
   }
 
-  posInLine(rec, x) {
+  // The position of a line record nearest to the page point (x, y) (only the coordinate along the line counts).
+  posInLine(rec, x, y = rec.y) {
     const p = M.paragraphsOf(this.doc, rec.list)[rec.pi];
-    let off = offAt(rec.line, x - rec.x);
+    let off = offAt(rec.line, alongOf(rec, x, y));
     off = M.canonical(p, off);
     const pos = { list: rec.list, para: rec.pi, off };
     if (off === rec.line.end && !rec.line.last) pos.stick = 'end';
@@ -560,7 +584,9 @@ export class Editor {
     const f = this.sel.focus;
     const cur = lineFor(this.layout, f);
     if (!cur) return;
-    if (this.goalX === null) this.goalX = cur.x + xAt(cur.line, f.off);
+    // (how far along the line the caret wants to be; in vertical text, down the column)
+    const along = r => r.vert || r; // a line's place measured along and across the lines
+    if (this.goalX === null) this.goalX = along(cur).x + xAt(cur.line, f.off);
     const gx = this.goalX;
     const { byPara, all, cells } = indexLines(this.layout);
     const inBody = /^s\d+$/.test(f.list);
@@ -571,8 +597,25 @@ export class Editor {
       if (dir > 0) target = recs[k + 1] || (byPara.get(`${f.list}#${f.para + 1}`) || [])[0] || null;
       else target = recs[k - 1] || (() => { const r = byPara.get(`${f.list}#${f.para - 1}`) || []; return r[r.length - 1]; })() || null;
     }
+    if (cur.vert && !inBody) { // a cell or text box of 세로쓰기: past its last column comes what lies left (before: right) of the cell
+      let pos = target && this.posInLine(target, 0, target.vert.Y + gx);
+      const cell = !target && cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
+      if (cell) { // the cell that lies there, if one does
+        const x = dir > 0 ? cell.x - 150 : cell.x + cell.w + 150;
+        const y = caretRect(this.layout, f).y;
+        const next = flatten(this.layout.pages[cur.pageIndex], this.env).find(c => c.k === 'cell' && c.list !== f.list && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h);
+        const theirs = next ? (indexLines(this.layout).all.filter(r => r.list === next.list && r.pageIndex === cur.pageIndex)) : [];
+        if (theirs.length) {
+          pos = this.posInLine(theirs.reduce((m, r) => (distance(r, x, y) < distance(m, x, y) ? r : m)), x, y);
+          this.goalX = null;
+        }
+      }
+      this.move(pos || (dir > 0 ? this.lastPos(f.list) : this.firstPos(f.list)), extend);
+      return;
+    }
     if (!target) {
-      let threshold = dir > 0 ? cur.y + 1 : cur.y - 1;
+      const at = along(cur);
+      let threshold = dir > 0 ? at.y + 1 : at.y - 1;
       const cell = cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
       if (cell) threshold = dir > 0 ? cell.y + cell.h - 1 : cell.y + 1;
       const ord = r => (r.zone === 'body' ? r.cser : r.pageIndex);
@@ -580,13 +623,14 @@ export class Editor {
       let bestKey = null;
       const cands = [];
       for (const r of all) {
-        if (r.zone !== cur.zone) continue;
+        if (r.zone !== cur.zone || (cur.vert && !r.vert)) continue; // (세로쓰기: tables in the text are passed)
+        const v = cur.vert ? r.vert : r;
         // reading order: columns follow each other, then the next page
         const ro = ord(r);
-        const after = ro > co || (ro === co && r.y > threshold);
-        const before = ro < co || (ro === co && r.y + r.line.height < threshold + (cell ? 0 : 1) && r.y < cur.y);
+        const after = ro > co || (ro === co && v.y > threshold);
+        const before = ro < co || (ro === co && v.y + (r.vert && !cur.vert ? r.bh : r.line.height) < threshold + (cell ? 0 : 1) && v.y < at.y);
         if (dir > 0 ? !after : !before) continue;
-        const key = ro * 1e7 + r.y;
+        const key = ro * 1e7 + v.y;
         if (bestKey === null || (dir > 0 ? key < bestKey - 1 : key > bestKey + 1)) {
           bestKey = key;
           cands.length = 0;
@@ -597,7 +641,8 @@ export class Editor {
       }
       let bestD = Infinity;
       for (const r of cands) {
-        const d = gx < r.cx0 ? r.cx0 - gx : gx > r.cx1 ? gx - r.cx1 : 0;
+        const v = cur.vert ? r.vert : r;
+        const d = gx < v.cx0 ? v.cx0 - gx : gx > v.cx1 ? gx - v.cx1 : 0;
         if (d < bestD) { bestD = d; target = r; }
       }
     }
@@ -606,7 +651,8 @@ export class Editor {
       this.move(edge, extend);
       return;
     }
-    this.move(this.posInLine(target, gx), extend);
+    // (a vertical column reached from horizontal text is entered at its top)
+    this.move(target.vert ? this.posInLine(target, 0, target.vert.Y + (cur.vert ? gx : 0)) : this.posInLine(target, gx), extend);
   }
 
   lineEdge(dir, extend) {
@@ -1215,7 +1261,9 @@ export class Editor {
       }
     }
     const ext = e.shiftKey;
-    switch (k) {
+    // 세로쓰기: the arrows follow what is seen (down: the next character, left: the next line)
+    const turned = k.startsWith('Arrow') && lineFor(this.layout, this.sel.focus)?.vert;
+    switch (turned ? VERTICAL_ARROWS[k] : k) {
       case 'ArrowLeft':
         e.preventDefault();
         if (isMac && e.metaKey) this.lineEdge(-1, ext);
@@ -1396,6 +1444,7 @@ installEditConv(Editor);
 installDropCap(Editor);
 installAutoCorrect(Editor);
 installTableProps(Editor);
+installTextDir(Editor);
 installTableStyle(Editor); // uses charts (installCharts) and the table methods
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);
