@@ -219,7 +219,8 @@ HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다.
 - OLE 본문은 4바이트 크기 + 복합 파일(CFB)이며, HWPX의 `BinData/oleN.ole`과 바이트가 같습니다 [관찰].
 - 복합 파일 안: `\x01CompObj`(클래스 이름·ProgID), `\x02OlePres000`(머리 `ffffffff, 클립 형식(3 METAFILEPICT·8 DIB·14 EMF), 장치 크기(4), 면, lindex, advf, 예약, 너비, 높이, 크기` 뒤에 데이터; 시험 파일은 WMF), PBrush는 `\x01Ole10Native`(4바이트 크기 + BMP 파일) [관찰].
 - 차트 저장소는 `Contents`(옛 한글 Neo "VtChart" 바이너리) 또는 `OOXMLChartContents`(OOXML `c:chartSpace`) 스트림을 가집니다 [스펙 4.3.9.6]. 한컴 차트 문서(revision 1.2)는 개체 속성만 싣고 바이너리 배치는 싣지 않아, `Contents`는 basic_차트.hwp 한 개로만 읽습니다 [추정]: 토큰 5=문자열(u16 길이 + ANSI), 7=int32, 6=클래스 소개이고, 앞쪽 문자열은 열 이름, 마지막 문자열이 첫 행 이름입니다(5행 x 4계열이 맞음). 종류는 읽지 못해 세로 막대로 그립니다. 값을 제자리에서 고쳐 쓰지 않고, 편집기는 고칠 때 `OOXMLChartContents`로 바꿉니다(editor-notes.md). [관찰: basic_차트.hwp 1개] `VtObject\0` + u16 버전 뒤의 행렬에 행 6, 열 5가 u16로 있어 데이터(5행 x 4계열 + 이름)와 맞습니다.
-- 쓰기: HWPX의 `hp:ole`은 그대로 STORAGE로, `hp:chart`는 `OOXMLChartContents`만 가진 새 저장소로 씁니다(CLSID와 CompObj 없음 [추정: 한글이 받아 줄지 뷰어 확인 필요]). `hp:switch`는 차트 가지를 쓰고 `hp:default`의 OLE에 같은 저장소가 있으면 그 나머지 스트림을 이어받되 옛 `Contents`는 버립니다.
+- 쓰기: HWPX의 `hp:ole`은 그대로 STORAGE로, `hp:chart`는 `OOXMLChartContents`만 가진 새 저장소로 씁니다(CLSID와 CompObj 없음). `hp:switch`는 차트 가지를 쓰고 `hp:default`의 OLE에 같은 저장소가 있으면 그 나머지 스트림을 이어받되 옛 `Contents`는 버립니다.
+- [관찰: 한글 뷰어] HWP 5.0의 차트는 `OOXMLChartContents`로 그리지 않고 저장소의 `\x02OlePres000` 그림(WMF 또는 EMF)을 그립니다. 그림이 없으면 X 표시 상자입니다. CLSID·CompObj·`\x01Ole`은 없어도 되고, 옛 VtChart CLSID(`5A721580-…`)가 있으면 그림도 그리지 않습니다. 그래서 차트를 쓰는 모든 길(`ole.chart_storage`: 편집기, HWPX → HWP, 병합)은 XML에서 WMF 그림(`chart_picture.py`)을 새로 만들고 옛 그림을 지우며, VtChart CLSID를 비웁니다. 차트 XML이 안 바뀐 저장소는 바이트 그대로입니다.
 
 ## 쓰기 3차: 호·곡선·묶음·연결선·그림자·글맵시
 
