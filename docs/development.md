@@ -135,6 +135,7 @@ src/opendocs_hwp/
                         환경 설정, 단축키 바꾸기, 길이 단위
       js/hanja.js, hanjalib.js
                         한자 바꾸기 대화상자와 규칙 (자료는 GET /api/hanja)
+      js/spell.js       맞춤법 밑줄·대화상자·사용자 사전 (검사는 POST /api/spell)
       js/find.js, findlib.js, blocklib.js, blocktools.js, shapelib.js, drawlib.js, labels.js, pageops.js, fileformats.js
                         찾기·바꾸기, 문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기, 파일 형식 고르기
       js/paths.js, window.js
@@ -142,6 +143,7 @@ src/opendocs_hwp/
       js/macro.js, doctabs.js, split.js, cmd-window.js
                         매크로 기록·실행, 문서 탭, 창 나누기, 창 메뉴
   hanja/                한글 ↔ 한자: 음·훈·낱말 자료(hanja.xz, tools/make_hanja_data.py가 만듦)와 Python 함수
+  spell/                맞춤법: 검사(__init__.py), 고치는 규칙(rules.py), 낱말 자료(words.xz, tools/make_spell_data.py가 만듦)
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, 메뉴·인쇄·파일 열기), build.sh, make_icon.swift
                         (페이지 쪽은 app/static/js/host.js)

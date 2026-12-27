@@ -45,6 +45,8 @@ export function menuItems(editor, { toast = () => {} } = {}) {
   const out = [];
   const add = (id, label, run, { enabled = true, key = '' } = {}) => out.push({ id, label, run, enabled, key });
   const sep = () => { if (out.length && !out[out.length - 1].sep) out.push({ sep: true }); };
+  for (const m of editor.spell?.menuItems() || []) out.push({ key: '', ...m }); // the marked word (js/spell.js)
+  sep();
   // an item that is a registry command: label, shortcut, enabled state and action come from commands.js
   const addCmd = (id, cmdId, { label, key } = {}) => {
     const c = registry.get(cmdId);
@@ -286,8 +288,15 @@ export function setupContextMenu({ editor, toast }) {
     const pos = editor.hit(e.clientX, e.clientY);
     if (pos && !insideSelection(pos) && !editor.cellSel) editor.setSel(pos, pos);
     editor.focus();
-    open(e.clientX, e.clientY);
+    openAt(e.clientX, e.clientY);
   });
+
+  // (the suggestions for a marked word are fetched first)
+  const openAt = (x, y) => {
+    const wait = editor.spell?.prepare();
+    if (wait) wait.then(() => open(x, y));
+    else open(x, y);
+  };
 
   // keyboard: the context-menu key and Shift+F10 open it at the caret
   editor.input.addEventListener('keydown', e => {
@@ -296,7 +305,7 @@ export function setupContextMenu({ editor, toast }) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const r = editor.caretEl.getBoundingClientRect();
-      open(r.left, r.bottom + 2);
+      openAt(r.left, r.bottom + 2);
     }
   }, true);
 

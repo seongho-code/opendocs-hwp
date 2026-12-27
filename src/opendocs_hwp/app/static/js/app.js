@@ -56,6 +56,7 @@ import { setupMemoUi } from './memo.js';
 import { setupBoilerplateUi } from './boilerplate.js';
 import { setupConvUi } from './editconv.js';
 import { setupHanja } from './hanja.js';
+import { setupSpell } from './spell.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
@@ -895,6 +896,7 @@ window.addEventListener('keydown', e => {
   }
   if (e.key === 'F3' && !mod && !e.altKey) { e.preventDefault(); finder.stepKey(e.shiftKey ? -1 : 1); return; } // 다음/이전 찾기
   // F9 and the 한자 key: 한자로 바꾸기 (as in 한글); Ctrl+F9 (⌘F9): 필드 새로 고침
+  if (e.key === 'F8' && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('tools.spell'); return; }
   const hanjaKey = e.key === 'HanjaMode' || (e.code === 'Lang2' && /Win/.test(navigator.platform));
   if ((e.key === 'F9' || hanjaKey) && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('edit.hanja'); return; }
   if (e.key === 'F9' && mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('field.refresh'); return; }
@@ -996,6 +998,7 @@ setupHanja({ editor, toast, // 한자 바꾸기 (js/hanja.js); its data is read 
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.text();
   } });
+setupSpell({ editor, call, toast }); // 맞춤법 (js/spell.js); the word data is read by the server when first used
 setupMergeUi({
   editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
   pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
