@@ -331,7 +331,7 @@ class _Builder:
                 except ValueError:
                     continue
                 if not it.inline and it.anchor:
-                    pic = _AnchoredPicture(pic.binary_item_id, pic.width, pic.height, pic.image_width, pic.image_height, False, it.anchor)
+                    pic = _AnchoredPicture(pic.binary_item_id, pic.width, pic.height, pic.image_width, pic.image_height, False, anchor=it.anchor)
                 run_for(ir.CharFmt()).content.append(pic)
             elif isinstance(it, ir.Note):
                 note = NoteNode(it.kind)
