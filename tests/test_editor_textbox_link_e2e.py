@@ -479,3 +479,17 @@ def test_random_operations_on_chains(server, chrome, tmp_path):  # noqa: F811
     assert page.errors() == []
     page.save()
     assert page.errors() == []
+
+
+def test_linking_while_recording_changes(server, chrome, tmp_path):  # noqa: F811
+    path, page = opened(chrome, server, tmp_path, box("a", 500, [TEXT]), box("b", 12000, [""]))
+    c = page.c
+    a, b = ctrls(c)
+    c.js("editor.recording = true; 1")  # (the command asks for the author's name first)
+    assert link(c, a, b)
+    assert shown(c)["chains"] == [[a, b]]
+    c.js(f"editor.setSel(editor.lastPos('{a}:0')); editor.insertText(' 덧붙임'); 1")
+    assert head_text(c, a)[0].endswith("덧붙임") and shown(c)["boxes"][1]["lines"]
+    page.save()
+    assert page.errors() == []
+    assert saved_links(path) == [{"id": 1, "next": 2}, {"id": 2, "next": 0}]
