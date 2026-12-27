@@ -21,6 +21,9 @@ const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;
 export const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
 const r1 = v => Math.round(v * 10) / 10;
 const PT = 100;
+// What 한글 draws when the chart part says nothing about it [관찰: 한글 뷰어]: a thin grey frame round the chart, and axis
+// lines, tick marks and major gridlines in the same grey. (opendocs_hwp/chart_picture.py has the same values.)
+export const AXIS_GREY = '#868686';
 const DASH = { solid: '', dot: '1 3', dash: '4 3', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3', lgDashDotDot: '8 3 1 3 1 3', sysDash: '3 1', sysDot: '1 1', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1' };
 
 // A number as text for axes and labels: at most 6 significant digits, no trailing zeros.
@@ -128,7 +131,7 @@ const AX = { min: null, max: null, major: null, minor: null, numFmt: null, rever
 
 // The scale of a value axis for data in [lo, hi]. `ax` is the model of the axis (min, max, major, log, reverse...),
 // `zero` says the axis starts at zero when the data allow it (bars, areas). pos(v) is 0 at the start of the axis, 1 at its end.
-export function valueScale(lo, hi, ax = {}, { zero = true, want = 5 } = {}) {
+export function valueScale(lo, hi, ax = {}, { zero = true, want = 5, pad = false } = {}) {
   ax = { ...AX, ...ax };
   let min;
   let max;
@@ -151,6 +154,11 @@ export function valueScale(lo, hi, ax = {}, { zero = true, want = 5 } = {}) {
   if (zero && lo > 0) lo = 0;
   if (zero && hi < 0) hi = 0;
   if (!zero && lo > 0 && lo < hi * 5 / 6) lo = 0; // Excel's rule: keep zero unless the data are far from it
+  if (pad) { // a 2-D value axis keeps some room beyond the data: 5 % of the range, then up to the next unit [관찰]
+    const room = (Math.max(hi, 0) - Math.min(lo, 0)) * 0.05;
+    if (hi > 0) hi += room;
+    if (lo < 0) lo -= room;
+  }
   if (ax.min !== null && ax.max !== null) { min = ax.min; max = ax.max; step = ax.major || niceScale(min, max, want).step; }
   else {
     const n = niceScale(ax.min !== null ? ax.min : lo, ax.max !== null ? ax.max : hi, want);
@@ -257,9 +265,10 @@ export function chartSvg(model, w, h, family = 'sans-serif') {
   // chart area
   const ca = chart.chartArea;
   const caFill = ca.fill === 'none' ? 'none' : ca.fill || '#fff';
-  const caW = ca.lineWidth === null ? (ca.line && ca.line !== 'none' ? 0.75 : 0) : ca.lineWidth;
+  const caLine = ca.line || AXIS_GREY;
+  const caW = ca.lineWidth === null ? 0.75 : ca.lineWidth;
   s += `<rect data-part="chart-area" x="0" y="0" width="${r1(w)}" height="${r1(h)}" fill="${caFill}"` +
-    (ca.line && ca.line !== 'none' && caW > 0 ? ` stroke="${ca.line}" stroke-width="${r1(caW * PT)}"${dashAttr(ca.dash, caW * PT)}` : '') + '/>';
+    (caLine !== 'none' && caW > 0 ? ` stroke="${caLine}" stroke-width="${r1(caW * PT)}"${dashAttr(ca.dash, caW * PT)}` : '') + '/>';
   let x0 = pad;
   let y0 = pad;
   let x1 = w - pad;
@@ -277,7 +286,9 @@ export function chartSvg(model, w, h, family = 'sans-serif') {
   const entries = [];
   if (kind === 'surface') surfaceBands(chart).forEach(b => entries.push({ t: bandName(b), color: b.color, kind: 'area' }));
   else if (pie) chart.categories.forEach((c, i) => entries.push({ t: c, color: pointColor(chart, chart.series[0] || {}, i), kind: 'area' }));
-  else chart.series.forEach((sr, k) => entries.push({ t: sr.name, color: seriesColor(chart, k), kind: sr.kind, marker: sr.marker, line: kind === 'scatter' || kind === 'radar' && chart.style !== 'filled' || kind === 'stock' ? 'line' : null }));
+  else chart.series.forEach((sr, k) => entries.push({ t: sr.name, color: seriesColor(chart, k), kind: chart.is3d && sr.kind === 'line' ? 'area' : sr.kind, marker: sr.marker, line: kind === 'scatter' || kind === 'radar' && chart.style !== 'filled' || kind === 'stock' ? 'line' : null }));
+  // (stacked areas are listed from the top one down, as they lie) [관찰]
+  if (kind === 'area' && (chart.grouping === 'stacked' || chart.grouping === 'percent')) entries.reverse();
   const ls = (chart.legendSize || 10) * PT;
   let plotBox = null;
   if (chart.legend && entries.length) {
@@ -375,7 +386,7 @@ function pieSvg(ctx, x0, y0, x1, y1) {
   s += '</g>';
   if (chart.labels) {
     const o = chart.labelOpts;
-    const want = o.pos || (chart.type === 'doughnut' ? 'ctr' : 'ctr');
+    const want = o.pos || '';
     a = start;
     s += '<g data-part="labels">';
     values.forEach((v, i) => {
@@ -387,10 +398,9 @@ function pieSvg(ctx, x0, y0, x1, y1) {
       if (!t) return;
       const ex = (sr.explosion || 0) / 100 * r;
       let pos = want;
-      if (pos === 'bestFit') pos = da > 0.5 ? 'ctr' : 'outEnd';
-      const rr = hole ? (r + hole) / 2 : pos === 'outEnd' ? r * 1.12 : pos === 'inEnd' ? r * 0.85 : r * 0.62;
-      const outside = pos === 'outEnd' && !hole;
-      s += text(t, cx + (rr + ex) * Math.cos(mid), cy + (rr + ex) * Math.sin(mid) + 300, 900, 'middle', outside ? '#222' : '#fff');
+      if (pos === 'bestFit') pos = da > 0.5 ? '' : 'outEnd';
+      const rr = hole ? (r + hole) / 2 : pos === 'outEnd' ? r * 1.12 : pos === 'ctr' ? r * 0.62 : r * 0.82; // unset: near the edge
+      s += text(t, cx + (rr + ex) * Math.cos(mid), cy + (rr + ex) * Math.sin(mid) + 300, 900, 'middle', '#000');
     });
     s += '</g>';
   }
@@ -415,9 +425,9 @@ function radarSvg(ctx, x0, y0, x1, y1) {
     if (ax.gridMajor !== false) for (const v of sc.ticks) {
       const f = sc.pos(v);
       if (f <= 0) continue;
-      s += `<polygon points="${Array.from({ length: n }, (_, i) => P(i, f).map(r1).join(',')).join(' ')}" fill="none" stroke="#d9d9d9" stroke-width="10"/>`;
+      s += `<polygon points="${Array.from({ length: n }, (_, i) => P(i, f).map(r1).join(',')).join(' ')}" fill="none" stroke="${AXIS_GREY}" stroke-width="60"/>`;
     }
-    for (let i = 0; i < n; i++) s += `<line x1="${r1(cx)}" y1="${r1(cy)}" x2="${r1(P(i, 1)[0])}" y2="${r1(P(i, 1)[1])}" stroke="#d9d9d9" stroke-width="10"/>`;
+    for (let i = 0; i < n; i++) s += `<line x1="${r1(cx)}" y1="${r1(cy)}" x2="${r1(P(i, 1)[0])}" y2="${r1(P(i, 1)[1])}" stroke="${AXIS_GREY}" stroke-width="60"/>`;
     if (ax.labelPos !== 'none') for (const v of sc.ticks) s += text(formatNumber(v, ax.numFmt), cx - 100, cy - r * sc.pos(v) + 300, (ax.size || 9) * PT, 'end', '#333');
   }
   chart.categories.forEach((c, i) => {
@@ -489,7 +499,7 @@ function cartesianSvg(ctx) {
   });
   for (const g of [1, 2]) if (!Number.isFinite(ranges[g][0])) ranges[g] = [0, 1];
   const barLike = chart.series.some(sr => sr.kind === 'col' || sr.kind === 'bar' || sr.kind === 'area');
-  const scale = (g, ax) => valueScale(ranges[g][0], ranges[g][1], ax, { zero: barLike || stackMode, want: 5 });
+  const scale = (g, ax) => valueScale(ranges[g][0], ranges[g][1], ax, { zero: barLike || stackMode, want: 5, pad: !percent && !ax.log });
   const sc1 = scale(1, valAx);
   const sc2 = hasSecond ? scale(2, val2Ax) : null;
   const valCode = (ax, sc) => (ax.numFmt && ax.numFmt !== 'General' ? ax.numFmt : percent && sc === sc1 ? '0%' : null);
@@ -547,16 +557,16 @@ function cartesianSvg(ctx) {
   s += '<g data-part="grid">';
   const grid = (sc, ax, horizVal) => {
     if (ax.hidden && !ax.gridMajor && !ax.gridMinor) return;
-    const draw = (vals, color) => { for (const v of vals) { const p = horizVal ? px0 + sc.pos(v) * pw : py1 - sc.pos(v) * ph; s += horizVal ? gridLine(p, py0, p, py1, color, 10) : gridLine(px0, p, px1, p, color, 10); } };
+    const draw = (vals, color) => { for (const v of vals) { const p = horizVal ? px0 + sc.pos(v) * pw : py1 - sc.pos(v) * ph; s += horizVal ? gridLine(p, py0, p, py1, color, 10) : gridLine(px0, p, px1, p, color, 60); } };
     if (ax.gridMinor) draw(sc.minor, '#ececec');
-    if (ax.gridMajor) draw(sc.ticks, '#d9d9d9');
+    if (ax.gridMajor) draw(sc.ticks, AXIS_GREY);
   };
   grid(sc1, valAx, horizontal);
   if (xy) grid(xsc, { ...catAx, gridMajor: catAx.gridMajor, gridMinor: catAx.gridMinor }, true);
   else if (catAx.gridMajor) for (let i = 0; i <= n; i++) {
     const t = i / Math.max(n, 1);
     const f = catAx.reverse ? 1 - t : t;
-    s += horizontal ? gridLine(px0, py1 - f * ph, px1, py1 - f * ph, '#d9d9d9', 10) : gridLine(px0 + f * pw, py0, px0 + f * pw, py1, '#d9d9d9', 10);
+    s += horizontal ? gridLine(px0, py1 - f * ph, px1, py1 - f * ph, AXIS_GREY, 60) : gridLine(px0 + f * pw, py0, px0 + f * pw, py1, AXIS_GREY, 60);
   }
   s += '</g>';
   // ---- series
@@ -714,13 +724,13 @@ function cartesianSvg(ctx) {
   s += `</g><g data-part="labels">${labels}</g>`;
   // ---- axes: lines, ticks, labels, titles
   s += '<g data-part="axes">';
-  const axisLineColor = '#555';
+  const axisLineColor = AXIS_GREY;
   const tickLen = 120;
   const tick = (kindT, x, y, horiz, inward) => {
     if (kindT === 'none') return '';
     const out = kindT === 'out' || kindT === 'cross' ? tickLen : 0;
     const inn = kindT === 'in' || kindT === 'cross' ? tickLen : 0;
-    return horiz ? gridLine(x, y - inn * inward, x, y + out * inward, axisLineColor, 10) : gridLine(x - out * inward, y, x + inn * inward, y, axisLineColor, 10);
+    return horiz ? gridLine(x, y - inn * inward, x, y + out * inward, axisLineColor, 60) : gridLine(x - out * inward, y, x + inn * inward, y, axisLineColor, 60);
   };
   const lbl = (ax) => lsz(ax);
   // value axis
@@ -730,7 +740,7 @@ function cartesianSvg(ctx) {
     const code = valCode(ax, sc);
     if (horizontal) {
       const yy = g === 2 ? py0 : py1;
-      if (ax.line) o += gridLine(px0, yy, px1, yy, axisLineColor, 14);
+      if (ax.line) o += gridLine(px0, yy, px1, yy, axisLineColor, 75);
       for (const v of sc.ticks) {
         const p = px0 + sc.pos(v) * pw;
         o += tick(ax.majorTick, p, yy, true, g === 2 ? -1 : 1);
@@ -739,7 +749,7 @@ function cartesianSvg(ctx) {
       for (const v of sc.minor) o += tick(ax.minorTick, px0 + sc.pos(v) * pw, yy, true, g === 2 ? -1 : 1);
     } else {
       const xx = g === 2 ? px1 : px0;
-      if (ax.line) o += gridLine(xx, py0, xx, py1, axisLineColor, 14);
+      if (ax.line) o += gridLine(xx, py0, xx, py1, axisLineColor, 75);
       for (const v of sc.ticks) {
         const p = py1 - sc.pos(v) * ph;
         o += tick(ax.majorTick, xx, p, false, g === 2 ? -1 : 1);
@@ -756,7 +766,7 @@ function cartesianSvg(ctx) {
     if (!catAx.hidden) {
       const code = catAx.numFmt && catAx.numFmt !== 'General' ? catAx.numFmt : null;
       const yy = catAx.labelPos === 'high' ? py0 : py1;
-      if (catAx.line) s += gridLine(px0, py1, px1, py1, axisLineColor, 14);
+      if (catAx.line) s += gridLine(px0, py1, px1, py1, axisLineColor, 75);
       for (const v of xsc.ticks) {
         const p = px0 + xsc.pos(v) * pw;
         s += tick(catAx.majorTick, p, py1, true, 1);
@@ -768,7 +778,7 @@ function cartesianSvg(ctx) {
     const lowSide = catAx.labelPos === 'low';
     const highSide = catAx.labelPos === 'high';
     if (horizontal) {
-      if (catAx.line) s += gridLine(z1, py0, z1, py1, axisLineColor, 14);
+      if (catAx.line) s += gridLine(z1, py0, z1, py1, axisLineColor, 75);
       const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(ph / (lbl(catAx) * 1.4)))));
       for (let i = 0; i <= n; i++) {
         const t = i / Math.max(n, 1);
@@ -781,7 +791,7 @@ function cartesianSvg(ctx) {
         s += text(c, xx, catPx(i) + lbl(catAx) * 0.33, lbl(catAx), highSide ? 'start' : 'end', '#333', 'data-part="tick-label"');
       });
     } else {
-      if (catAx.line) s += gridLine(px0, z1, px1, z1, axisLineColor, 14);
+      if (catAx.line) s += gridLine(px0, z1, px1, z1, axisLineColor, 75);
       for (let i = 0; i <= n; i++) {
         const t = allArea && n > 1 ? i / (n - 1) : i / Math.max(n, 1);
         if (i > n - (allArea && n > 1 ? 0 : 0)) continue;

@@ -6,7 +6,7 @@
 // The scene is a box: x to the right, y up, z away from the viewer. A point is turned (rotY, then rotX) and seen in
 // perspective, or, with right angle axes (rAngAx), the front stays flat and the depth goes up and to the side.
 
-import { valueScale, formatNumber, fmt, tw, seriesColor, pointColor, labelText, esc, PALETTE } from './chartsvg.js';
+import { valueScale, formatNumber, fmt, tw, seriesColor, pointColor, labelText, esc, PALETTE, AXIS_GREY } from './chartsvg.js';
 
 const r1 = v => Math.round(v * 10) / 10;
 const rad = d => (d * Math.PI) / 180;
@@ -103,21 +103,26 @@ function fitted(view, W, H, D, x, y, w, h) {
 const faces = (P, pts, normal) => dot(normal, sub(P.eye, pts[0])) > 0;
 const pathOf = (P, pts) => `M${pts.map(p => P(p).map(r1).join(' ')).join('L')}Z`;
 const poly = (P, pts, fill, stroke = null, width = 10, extra = '') => `<path d="${pathOf(P, pts)}" fill="${fill}"${stroke ? ` stroke="${stroke}" stroke-width="${r1(width)}" stroke-linejoin="round"` : ''}${extra}/>`;
-const line = (P, a, b, color, width = 10) => {
+const line = (P, a, b, color, width = 60) => {
   const p = P(a);
   const q = P(b);
   return `<line x1="${r1(p[0])}" y1="${r1(p[1])}" x2="${r1(q[0])}" y2="${r1(q[1])}" stroke="${color}" stroke-width="${width}"/>`;
 };
 
+// How bright the faces of a solid are [관찰: 한글 뷰어]: the front plain, the top darker, the sides darker still.
+const FRONT = 1;
+const TOP = 0.7;
+const SIDE = 0.49;
+
 // The six faces of the box [x0,x1] x [y0,y1] x [z0,z1] with their outward normals; `light` is the shade of each.
 function boxFaces(x0, x1, y0, y1, z0, z1) {
   return [
-    { pts: [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], n: [0, 0, -1], light: 1, name: 'front' },
+    { pts: [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], n: [0, 0, -1], light: FRONT, name: 'front' },
     { pts: [[x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1]], n: [0, 0, 1], light: 0.9, name: 'back' },
-    { pts: [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], n: [0, 1, 0], light: 1.18, name: 'top' },
-    { pts: [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]], n: [0, -1, 0], light: 0.6, name: 'bottom' },
-    { pts: [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], n: [1, 0, 0], light: 0.72, name: 'right' },
-    { pts: [[x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]], n: [-1, 0, 0], light: 0.72, name: 'left' },
+    { pts: [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], n: [0, 1, 0], light: TOP, name: 'top' },
+    { pts: [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]], n: [0, -1, 0], light: SIDE, name: 'bottom' },
+    { pts: [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], n: [1, 0, 0], light: SIDE, name: 'right' },
+    { pts: [[x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]], n: [-1, 0, 0], light: SIDE, name: 'left' },
   ];
 }
 
@@ -139,7 +144,7 @@ function solid(P, { axis, cat, val, z, shape, scaleFrom = 1, scaleTo = 1, fill, 
     const lo = Math.min(val[0], val[1]);
     const hi = Math.max(val[0], val[1]);
     const xyz = axis === 1 ? [cat[0], cat[1], lo, hi, z[0], z[1]] : [lo, hi, cat[0], cat[1], z[0], z[1]];
-    for (const f of boxFaces(...xyz)) if (faces(P, f.pts, f.n)) s += poly(P, f.pts, paint(f.light), stroke || (fill === 'none' ? '#888' : null), width);
+    for (const f of boxFaces(...xyz)) if (faces(P, f.pts, f.n)) s += poly(P, f.pts, paint(f.light), stroke || (fill === 'none' ? '#888' : fill), stroke ? width : 40);
     return s;
   }
   const round = shape === 'cylinder' || shape.startsWith('cone');
@@ -159,8 +164,8 @@ function solid(P, { axis, cat, val, z, shape, scaleFrom = 1, scaleTo = 1, fill, 
     nv[axis] = sign;
     return faces(P, pts, nv) ? poly(P, pts, paint(light), stroke, width) : '';
   };
-  const endLight = axis === 1 ? 1.18 : 0.72;
-  if (scaleFrom > 0) s += cap(a, -up, axis === 1 ? 0.6 : 0.72);
+  const endLight = axis === 1 ? TOP : SIDE;
+  if (scaleFrom > 0) s += cap(a, -up, SIDE);
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
     const mid = (ang(i) + ang(i) + (Math.PI * 2) / n) / 2;
@@ -174,7 +179,7 @@ function solid(P, { axis, cat, val, z, shape, scaleFrom = 1, scaleTo = 1, fill, 
     const len = Math.hypot(...radial) || 1;
     const facing = -radial[2] / len; // 1 toward the front
     const sideways = radial[catAxis] / len;
-    const f = paint(clamp(0.72 + 0.3 * facing - (axis === 1 ? 0.08 : -0.12) * sideways, 0.55, 1.15));
+    const f = paint(clamp(0.6 + 0.4 * facing - (axis === 1 ? 0.2 : -0.1) * sideways, SIDE, FRONT));
     s += poly(P, quad, f, stroke || (round ? f : null), stroke ? width : 8);
   }
   if (scaleTo > 0) s += cap(b, up, endLight);
@@ -295,12 +300,12 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
   const farX = W - nearX;
   const floorY = P.eye[1] > 0 ? 0 : H;
   const pa = chart.plotArea;
-  const wall = pa.fill && pa.fill !== 'none' ? pa.fill : null;
-  const edge = pa.line && pa.line !== 'none' ? pa.line : '#c8c8c8';
+  const wall = pa.fill && pa.fill !== 'none' ? pa.fill : null; // (한글 fills neither walls nor floor on its own) [관찰]
+  const edge = pa.line && pa.line !== 'none' ? pa.line : null;
   let s = '<g data-part="walls">';
   s += poly(P, [[0, 0, farZ], [W, 0, farZ], [W, H, farZ], [0, H, farZ]], wall || 'none', edge);
   s += poly(P, [[farX, 0, 0], [farX, 0, D], [farX, H, D], [farX, H, 0]], wall ? shade(wall, 0.94) : 'none', edge);
-  s += poly(P, [[0, floorY, 0], [W, floorY, 0], [W, floorY, D], [0, floorY, D]], wall ? shade(wall, 0.88) : '#ececec', edge);
+  s += poly(P, [[0, floorY, 0], [W, floorY, 0], [W, floorY, D], [0, floorY, D]], wall ? shade(wall, 0.88) : 'none', edge || AXIS_GREY, 60);
   s += '</g><g data-part="grid">';
   const gridAt = (v, color) => {
     const p = vpos(v);
@@ -308,11 +313,11 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
     return line(P, [0, p, farZ], [W, p, farZ], color) + line(P, [farX, p, 0], [farX, p, D], color);
   };
   if (valAx.gridMinor) for (const v of sc.minor) s += gridAt(v, '#ececec');
-  if (valAx.gridMajor) for (const v of sc.ticks) s += gridAt(v, '#c8c8c8');
+  if (valAx.gridMajor) for (const v of sc.ticks) s += gridAt(v, AXIS_GREY);
   if (catAx.gridMajor) for (let i = 0; i <= n; i++) {
     const c = cpos(i / n);
-    s += horizontal ? line(P, [0, c, farZ], [W, c, farZ], '#c8c8c8') + line(P, [farX, c, 0], [farX, c, D], '#c8c8c8')
-      : line(P, [c, 0, farZ], [c, H, farZ], '#c8c8c8') + line(P, [c, floorY, 0], [c, floorY, D], '#c8c8c8');
+    s += horizontal ? line(P, [0, c, farZ], [W, c, farZ], AXIS_GREY) + line(P, [farX, c, 0], [farX, c, D], AXIS_GREY)
+      : line(P, [c, 0, farZ], [c, H, farZ], AXIS_GREY) + line(P, [c, floorY, 0], [c, floorY, D], AXIS_GREY);
   }
   s += '</g>';
   // -- the data
@@ -370,7 +375,7 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
       const z1 = z0 + depth;
       const color = seriesColor(chart, k);
       const paint = f => (sr.color === 'none' ? 'none' : shade(color, f));
-      const stroke = sr.line && sr.line !== 'none' ? sr.line : shade(color, 0.6);
+      const stroke = sr.line && sr.line !== 'none' ? sr.line : color;
       // a sheet from point a to point b (in [x, y]), seen from above or below
       const ribbon = (a, b) => {
         const pts = [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]];
@@ -378,7 +383,7 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
         if (nv[1] < 0) nv = nv.map(v => -v);
         const above = dot(nv, sub(P.eye, pts[0])) > 0;
         const tilt = Math.abs(nv[1]) / (Math.hypot(...nv) || 1);
-        return { above, svg: poly(P, pts, paint((above ? 0.95 : 0.65) + 0.2 * tilt), stroke, 10) };
+        return { above, svg: poly(P, pts, paint(above ? TOP : SIDE + 0.1 * tilt), stroke, 40) };
       };
       const nearer = (a, b) => Math.abs((b[0][0] + b[1][0]) / 2 - P.eye[0]) - Math.abs((a[0][0] + a[1][0]) / 2 - P.eye[0]);
       if (kind === 'line') {
@@ -416,10 +421,10 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
           const e = i === 0 ? tops[0][0] <= tops[tops.length - 1][0] : tops[0][0] > tops[tops.length - 1][0];
           const nv = [i === 0 ? (e ? -1 : 1) : (e ? -sign : sign), 0, 0];
           const pts = [[bases[i][0], bases[i][1], z0], [bases[i][0], bases[i][1], z1], [tops[i][0], tops[i][1], z1], [tops[i][0], tops[i][1], z0]];
-          if (faces(P, pts, nv)) s += poly(P, pts, paint(0.72), stroke, 10);
+          if (faces(P, pts, nv)) s += poly(P, pts, paint(SIDE), stroke, 40);
         }
         const front = nearZ === 0 ? z0 : z1;
-        s += poly(P, [...tops, ...bases.slice().reverse()].map(([x, y]) => [x, y, front]), paint(1), stroke, 10);
+        s += poly(P, [...tops, ...bases.slice().reverse()].map(([x, y]) => [x, y, front]), paint(FRONT), stroke, 40);
         data.segments[k].forEach((seg, i) => { if (seg) labels += label(sr, i, seg[2], [xOf(i), vpos(seg[1]), front], stacked ? 450 : -150); });
       }
     }
@@ -427,15 +432,15 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
   s += `</g><g data-part="labels">${labels}</g>`;
   // -- axes and their labels
   s += '<g data-part="axes">';
-  const axisColor = '#555';
+  const axisColor = AXIS_GREY;
   const tickText = (t, p, dx, dy, size, anchor) => { const q = P(p); return text(t, q[0] + dx, q[1] + dy, size, anchor, '#333', 'data-part="tick-label"'); };
   const sideOfFar = farX === 0 ? -1 : 1; // the labels of the upright axis go outward from the side wall
   if (!valAx.hidden) {
     if (horizontal) {
-      if (valAx.line) s += line(P, [0, floorY, nearZ], [W, floorY, nearZ], axisColor, 14);
+      if (valAx.line) s += line(P, [0, floorY, nearZ], [W, floorY, nearZ], axisColor, 75);
       if (valAx.labelPos !== 'none') for (const v of sc.ticks) s += tickText(formatNumber(v, code), [vpos(v), 0, nearZ], 0, fs(valAx) * 1.25, fs(valAx), 'middle');
     } else {
-      if (valAx.line) s += line(P, [farX, 0, nearZ], [farX, H, nearZ], axisColor, 14);
+      if (valAx.line) s += line(P, [farX, 0, nearZ], [farX, H, nearZ], axisColor, 75);
       if (valAx.labelPos !== 'none') for (const v of sc.ticks) s += tickText(formatNumber(v, code), [farX, vpos(v), nearZ], sideOfFar * 150, fs(valAx) * 0.33, fs(valAx), sideOfFar < 0 ? 'end' : 'start');
     }
   }
@@ -444,11 +449,11 @@ function cartesian3d(ctx, x0, y0, x1, y1) {
     const pos = i => (kind === 'area' ? (n > 1 ? cpos(i / (n - 1)) : cpos(0.5)) : cpos((i + 0.5) / n));
     if (horizontal) {
       const base = farX;
-      if (catAx.line) s += line(P, [zero, floorY, nearZ], [zero, H, nearZ], axisColor, 14);
+      if (catAx.line) s += line(P, [zero, floorY, nearZ], [zero, H, nearZ], axisColor, 75);
       const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(ah / (fs(catAx) * 1.4)))));
       if (catAx.labelPos !== 'none') names.forEach((c, i) => { if (!(i % every)) s += tickText(c, [base, pos(i), nearZ], sideOfFar * 150, fs(catAx) * 0.33, fs(catAx), sideOfFar < 0 ? 'end' : 'start'); });
     } else {
-      if (catAx.line) s += line(P, [0, floorY, nearZ], [W, floorY, nearZ], axisColor, 14);
+      if (catAx.line) s += line(P, [0, floorY, nearZ], [W, floorY, nearZ], axisColor, 75);
       const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(aw / (widest(names, fs(catAx)) + 300)))));
       if (catAx.labelPos !== 'none') names.forEach((c, i) => { if (!(i % every)) s += tickText(c, [pos(i), 0, nearZ], 0, fs(catAx) * 1.25, fs(catAx), 'middle'); });
     }
@@ -506,8 +511,8 @@ function pie3d(ctx, x0, y0, x1, y1) {
     }
     return out;
   };
-  const wall = s => front(s).map(([lo, hi]) => `<path data-side="rim" d="M${pt(s, lo)}${arc(s, lo, hi, 0, 1)}L${pt(s, hi, T)}${arc(s, hi, lo, T, 0)}Z" fill="${shade(color(s), 0.7)}"${border}/>`).join('');
-  const cut = (s, ang) => `<path data-side="cut" d="M${pt(s, ang, 0, 0)}L${pt(s, ang)}L${pt(s, ang, T)}L${pt(s, ang, T, 0)}Z" fill="${shade(color(s), 0.62)}"${border}/>`;
+  const wall = s => front(s).map(([lo, hi]) => `<path data-side="rim" d="M${pt(s, lo)}${arc(s, lo, hi, 0, 1)}L${pt(s, hi, T)}${arc(s, hi, lo, T, 0)}Z" fill="${shade(color(s), 0.55)}"${border}/>`).join('');
+  const cut = (s, ang) => `<path data-side="cut" d="M${pt(s, ang, 0, 0)}L${pt(s, ang)}L${pt(s, ang, T)}L${pt(s, ang, T, 0)}Z" fill="${shade(color(s), SIDE)}"${border}/>`;
   const cuts = s => (s.b - s.a >= Math.PI * 2 - 1e-6 ? '' : (Math.cos(s.a) < 0 ? cut(s, s.a) : '') + (Math.cos(s.b) > 0 ? cut(s, s.b) : ''));
   const top = s => (s.b - s.a >= Math.PI * 2 - 1e-6
     ? `<path d="M${pt(s, 0)}A${r1(R)} ${r1(R * sq)} 0 1 1 ${pt(s, Math.PI)}A${r1(R)} ${r1(R * sq)} 0 1 1 ${pt(s, 0)}Z" fill="${color(s)}"${border}/>`
@@ -521,11 +526,11 @@ function pie3d(ctx, x0, y0, x1, y1) {
     for (const s of slices) {
       const t = labelText(chart, sr, s.i, s.v, total);
       if (!t) continue;
-      let pos = chart.labelOpts.pos || 'ctr';
-      if (pos === 'bestFit') pos = s.b - s.a > 0.5 ? 'ctr' : 'outEnd';
-      const k = pos === 'outEnd' ? 1.15 : pos === 'inEnd' ? 0.82 : 0.6;
+      let pos = chart.labelOpts.pos || '';
+      if (pos === 'bestFit') pos = s.b - s.a > 0.5 ? '' : 'outEnd';
+      const k = pos === 'outEnd' ? 1.15 : pos === 'ctr' ? 0.6 : 0.82; // unset: near the edge
       const below = pos === 'outEnd' && Math.sin(s.mid) > 0 ? T : 0;
-      out += text(t, cx + s.ox + R * k * Math.cos(s.mid), cy + s.oy + R * k * Math.sin(s.mid) * sq + below + 300, 900, 'middle', pos === 'outEnd' ? '#222' : '#fff');
+      out += text(t, cx + s.ox + R * k * Math.cos(s.mid), cy + s.oy + R * k * Math.sin(s.mid) * sq + below + 300, 900, 'middle', '#000');
     }
     out += '</g>';
   }
@@ -583,11 +588,9 @@ function surface3d(ctx, x0, y0, x1, y1) {
   const farX = P.eye[0] > W / 2 ? 0 : W;
   const floorY = P.eye[1] > 0 ? 0 : H;
   let s = '<g data-part="walls">';
-  s += poly(P, [[0, 0, farZ], [W, 0, farZ], [W, H, farZ], [0, H, farZ]], 'none', '#c8c8c8');
-  s += poly(P, [[farX, 0, 0], [farX, 0, D], [farX, H, D], [farX, H, 0]], 'none', '#c8c8c8');
-  s += poly(P, [[0, floorY, 0], [W, floorY, 0], [W, floorY, D], [0, floorY, D]], '#ececec', '#c8c8c8');
+  s += poly(P, [[0, floorY, 0], [W, floorY, 0], [W, floorY, D], [0, floorY, D]], 'none', AXIS_GREY, 60);
   s += '</g><g data-part="grid">';
-  if (valAx.gridMajor !== false) for (const v of sc.ticks) s += line(P, [0, sc.pos(v) * H, farZ], [W, sc.pos(v) * H, farZ], '#c8c8c8') + line(P, [farX, sc.pos(v) * H, 0], [farX, sc.pos(v) * H, D], '#c8c8c8');
+  if (valAx.gridMajor !== false) for (const v of sc.ticks) s += line(P, [0, sc.pos(v) * H, farZ], [W, sc.pos(v) * H, farZ], AXIS_GREY) + line(P, [farX, sc.pos(v) * H, 0], [farX, sc.pos(v) * H, D], AXIS_GREY);
   s += '</g><g data-part="series">';
   const nx = Math.max(n, 2);
   const nz = Math.max(m, 2);

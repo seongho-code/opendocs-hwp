@@ -240,7 +240,8 @@ class HwpxAdapter:
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
-        self.legacy_kept: dict[str, tuple] = {}  # a converted old chart: (its model, part name, the OLE bytes before)
+        # a chart edited in a bare hp:ole: (its model, part name, the OLE bytes before, the hp:ole element)
+        self.legacy_kept: dict[str, tuple] = {}
         self.ole_base: dict[str, str] = {}  # embedded object key → its src at export (app/oleobj.py)
         self.ole_tracked: dict = {}  # data of the embedded objects this session has had: ref → True
         self.ole_stash: dict = {}  # … those taken out of the file at a save (undo brings them back)
@@ -2437,9 +2438,10 @@ class HwpxAdapter:
         key = it["c"]
         old = self.chart_base[key]
         kept = self.legacy_kept.get(key)
-        if kept is not None and it.get("chart") == kept[0]:  # undone past the conversion of an old chart
-            if old.get("legacy"):
+        if kept is not None and it.get("chart") == kept[0]:  # undone past the edit that took the chart out of its OLE
+            if old == kept[0]:
                 return False
+            self._unwrap_chart(key, kept[3])
             self.file.package.write(kept[1], kept[2])
             return self._chart_done(key, kept[0])
         new = OLEA.check_chart(it.get("chart"), old)
@@ -2447,6 +2449,7 @@ class HwpxAdapter:
             return False
         chart_el, ole_el = self._chart_els(key)
         pkg = self.file.package
+        size = (int(it["width"]), int(it["height"]))
         try:
             if chart_el is not None:
                 name = chart_el.get("chartIDRef", "")
@@ -2454,30 +2457,96 @@ class HwpxAdapter:
                     raise EditError("the chart part is missing")
                 xml = CH.apply_chart(pkg.read(name), old, new)
                 pkg.write(name, xml)
-            elif ole_el is not None:  # an OLE storage that holds the chart stream
+            elif ole_el is not None:  # an OLE storage that holds the chart: it becomes a chart part, as 한글 reads it
                 m = next((m for m in pkg.manifest() if m.id == ole_el.get("binaryItemIDRef")), None)
-                info = OLE.describe(pkg.read(m.href)) if m is not None else None
-                if old.get("legacy") and info is not None and info.legacy_chart is not None:
-                    self.legacy_kept[key] = (old, m.href, pkg.read(m.href))
+                data = pkg.read(m.href) if m is not None else None
+                info = OLE.describe(data) if data else None
+                converting = bool(old.get("legacy")) and info is not None and info.legacy_chart is not None
+                if converting:
                     xml = CH.build_chart_xml(new)
                 elif info is None or info.chart_xml is None:
                     raise EditError("this OLE object is not a chart that can be edited")
                 else:
                     xml = CH.apply_chart(info.chart_xml, old, new)
-                pkg.write(m.href, OLE.chart_storage(xml, pkg.read(m.href)))
+                if ole_el is self.reg.get(key):
+                    self.legacy_kept[key] = (old, m.href, data, ole_el)
+                    self._wrap_chart(key, ole_el, xml)
+                pkg.write(m.href, OLE.chart_storage(xml, data, size))
                 return self._chart_done(key, new)
             else:
                 raise EditError("this object is not a chart")
         except ValueError as exc:
             raise EditError(str(exc)) from None
-        if chart_el is not None and ole_el is not None:  # keep the OLE branch of the hp:switch in step
+        if ole_el is not None:  # keep the OLE branch of the hp:switch in step
             m = next((m for m in pkg.manifest() if m.id == ole_el.get("binaryItemIDRef")), None)
             if m is not None and m.href in pkg:
                 data = pkg.read(m.href)
                 info = OLE.describe(data)
                 if info is not None and info.chart_xml is not None:
-                    pkg.write(m.href, OLE.chart_storage(xml, data))
+                    pkg.write(m.href, OLE.chart_storage(xml, data, size))
         return self._chart_done(key, new)
+
+    def _parent_of(self, el: ET.Element) -> tuple[str, ET.Element]:
+        """(part name, parent element) of an element of the document's XML parts."""
+        pkg = self.file.package
+        for name in pkg.names():
+            if name.startswith("Contents/") and name.endswith(".xml"):
+                for parent in pkg.xml(name).root.iter():
+                    if any(c is el for c in parent):
+                        return name, parent
+        raise EditError("the object is not in the document")
+
+    def _swap_element(self, old: ET.Element, new: ET.Element) -> None:
+        name, parent = self._parent_of(old)
+        at = next(i for i, c in enumerate(parent) if c is old)
+        new.tail, old.tail = old.tail, None
+        parent[at] = new
+        self.file.package.mark_dirty(name)
+
+    def _new_chart_part(self, xml: bytes) -> str:
+        pkg = self.file.package
+        n = 1
+        while f"Chart/chart{n}.xml" in pkg:
+            n += 1
+        pkg.write(f"Chart/chart{n}.xml", xml)
+        return f"Chart/chart{n}.xml"
+
+    def _wrap_chart(self, key: str, ole: ET.Element, xml: bytes) -> None:
+        """A bare ``hp:ole`` with a chart becomes ``hp:switch`` > ``hp:case`` > ``hp:chart`` (with the chart part) and
+        ``hp:default`` > the ``hp:ole``. 한글 draws nothing for the bare OLE object of an HWPX file [관찰: 한글 뷰어]."""
+        name = self._new_chart_part(xml)
+        switch = ET.Element(HP + "switch")
+        case = ET.SubElement(switch, HP + "case", {HP + "required-namespace": "http://www.hancom.co.kr/hwpml/2016/ooxmlchart"})
+        attrs = {k: ole.get(k, v) for k, v in (("id", "0"), ("zOrder", "0"), ("numberingType", "PICTURE"),
+                                               ("textWrap", "TOP_AND_BOTTOM"), ("textFlow", "BOTH_SIDES"), ("lock", "0"),
+                                               ("dropcapstyle", "None"))}
+        chart = ET.SubElement(case, HP + "chart", {**attrs, "chartIDRef": name})
+        for tag in ("sz", "pos", "outMargin", "caption", "shapeComment"):
+            child = ole.find(HP + tag)
+            if child is None:
+                continue
+            if tag == "caption":  # the chart gets the element the caption's paragraphs are known by
+                at = next(i for i, c in enumerate(ole) if c is child)
+                ole[at] = copy.deepcopy(child)
+                chart.append(child)
+            else:
+                chart.append(copy.deepcopy(child))
+        self._swap_element(ole, switch)
+        ET.SubElement(switch, HP + "default").append(ole)
+        self.reg.rebind(key, switch)
+
+    def _unwrap_chart(self, key: str, ole: ET.Element) -> None:
+        """Back to the bare ``hp:ole`` (undo)."""
+        switch = self.reg.get(key)
+        chart = switch.find(f"{HP}case/{HP}chart")
+        cap = chart.find(HP + "caption")
+        if cap is not None:
+            for old in ole.findall(HP + "caption"):
+                ole.remove(old)
+            self._insert_caption(ole, cap)
+        self.file.package.remove(chart.get("chartIDRef", ""))
+        self._swap_element(switch, ole)
+        self.reg.rebind(key, ole)
 
     def _chart_done(self, key: str, new: dict) -> bool:
         self.chart_base[key] = copy.deepcopy(new)
@@ -2487,13 +2556,8 @@ class HwpxAdapter:
         """A new chart: the part ``Chart/chartN.xml`` and ``hp:switch`` > ``hp:case`` > ``hp:chart`` as 한글 writes it
         (no OLE branch: 한글 2024 opens that form without a prompt; see docs/editor-notes.md)."""
         chart, width, height = OLEA.new_chart_item(it)
-        pkg = self.file.package
-        n = 1
-        while f"Chart/chart{n}.xml" in pkg:
-            n += 1
-        name = f"Chart/chart{n}.xml"
         try:
-            pkg.write(name, CH.build_chart_xml(chart))
+            name = self._new_chart_part(CH.build_chart_xml(chart))
         except ValueError as exc:
             raise EditError(str(exc)) from None
         ctx = self.file._context()

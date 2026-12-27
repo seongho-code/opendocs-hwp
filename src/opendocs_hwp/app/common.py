@@ -172,6 +172,11 @@ class Registry:
         """The key of ``obj`` if it has one (no key is made)."""
         return self._by_id.get(id(obj))
 
+    def rebind(self, key: str, obj: Any) -> None:
+        """``key`` now stands for ``obj`` (an element that was wrapped in another, or unwrapped again)."""
+        self._by_id.pop(id(self.objects[key]), None)
+        self._assign(obj, key)
+
     def get(self, key: str) -> Any:
         try:
             return self.objects[key]

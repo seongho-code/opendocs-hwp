@@ -111,6 +111,12 @@ def test_structure_per_kind(drawn):
     assert "walls" in drawn["3d-flat"]["parts"] and drawn["3d-flat"]["path"] >= 3 * 12  # three faces of each of 12 columns
 
 
+def test_the_look_of_a_chart_part_without_formatting(drawn):
+    """As 한글 draws it: a grey frame and grey gridlines, a 2-D axis with room beyond the data, none in 3-D."""
+    assert "6" in drawn["col"]["texts"]  # values up to 5: the axis goes to 6
+    assert "6" not in drawn["3d-flat"]["texts"] and "5" in drawn["3d-flat"]["texts"]
+
+
 def test_formatting_shows_in_the_drawing(drawn):
     assert {"#ffeecc", "#eeeeff"} <= set(drawn["fmt-area"]["fills"])
     assert "큰 제목" in drawn["fmt-title"]["texts"]

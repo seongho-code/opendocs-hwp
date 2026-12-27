@@ -46,6 +46,17 @@ class Drawing:
     def line(self, x1, y1, x2, y2, color: str = "#000000", width: int = 1) -> None:
         self.ops.append(("line", int(x1), int(y1), int(x2), int(y2), color, width))
 
+    def polygon(self, points, fill: str | None = None, stroke: str | None = None, width: int = 1) -> None:
+        pts = tuple((int(x), int(y)) for x, y in points)
+        if len(pts) > 2:
+            self.ops.append(("poly", pts[:4000], fill, stroke, int(width)))
+
+    def vtext(self, x, y, s: str, size: int = FONT_PX, color: str = "#000000", bold: bool = False) -> None:
+        """Text turned a quarter to the left (reading upwards), centred on ``y``."""
+        s = "".join(c if c >= " " and not 0xD800 <= ord(c) <= 0xDFFF else " " for c in s)
+        if s.strip():
+            self.ops.append(("vtext", int(x), int(y), s[:MAX_TEXT], int(size), color, bold))
+
     def text(self, x, y, s: str, size: int = FONT_PX, color: str = "#000000", bold: bool = False, align: str = "l") -> None:
         s = "".join(c if c >= " " and not 0xD800 <= ord(c) <= 0xDFFF else " " for c in s)
         if s.strip():
@@ -567,10 +578,10 @@ def to_wmf(d: Drawing) -> bytes:
         style, c = (1, "#000000") if color is None else (0, color)
         obj(("brush", color), lambda: rec(0x02FC, struct.pack("<HIH", style, _colorref(c), 0)))
 
-    def font(size: int, bold: bool) -> None:
+    def font(size: int, bold: bool, angle: int = 0) -> None:
         face = FACE.encode("cp949")[:31]
-        obj(("font", size, bold), lambda: rec(0x02FB, struct.pack(
-            "<hhhhhBBBBBBBB", -size, 0, 0, 0, 700 if bold else 400, 0, 0, 0, 129, 0, 0, 0, 0)
+        obj(("font", size, bold, angle), lambda: rec(0x02FB, struct.pack(
+            "<hhhhhBBBBBBBB", -size, 0, angle, angle, 700 if bold else 400, 0, 0, 0, 129, 0, 0, 0, 0)
             + face + b"\x00" * (32 - len(face))))
 
     rec(0x0103, struct.pack("<H", 8))  # SETMAPMODE MM_ANISOTROPIC
@@ -589,6 +600,22 @@ def to_wmf(d: Drawing) -> bytes:
             pen(c, width)
             rec(0x0214, struct.pack("<hh", y1, x1))
             rec(0x0213, struct.pack("<hh", y2, x2))
+        elif op[0] == "poly":
+            _, pts, fill, stroke, width = op
+            pen(stroke, width)
+            brush(fill)
+            rec(0x0324, struct.pack("<h", len(pts)) + b"".join(struct.pack("<hh", x, y) for x, y in pts))  # POLYGON
+        elif op[0] == "vtext":
+            _, x, y, s, size, c, bold = op
+            font(size, bold, 900)
+            if align != "c":
+                align = "c"
+                rec(0x012E, struct.pack("<H", ALIGN_WMF["c"]))
+            if c != color:
+                color = c
+                rec(0x0209, struct.pack("<I", _colorref(c)))
+            raw = s.encode("cp949", "replace")
+            rec(0x0A32, struct.pack("<hhhH", y, x, len(raw), 0) + raw)
         else:
             _, x, y, s, size, c, bold, al = op
             font(size, bold)
@@ -632,9 +659,9 @@ def to_emf(d: Drawing) -> bytes:
         style, c = (1, "#000000") if color is None else (0, color)
         obj(("brush", color), lambda h: rec(39, struct.pack("<IIII", h, style, _colorref(c), 0)))
 
-    def font(size: int, bold: bool) -> None:
+    def font(size: int, bold: bool, angle: int = 0) -> None:
         face = FACE.encode("utf-16-le")[:62]
-        obj(("font", size, bold), lambda h: rec(82, struct.pack("<IiiiiiBBBBBBBB", h, -size, 0, 0, 0, 700 if bold else 400,
+        obj(("font", size, bold, angle), lambda h: rec(82, struct.pack("<IiiiiiBBBBBBBB", h, -size, 0, angle, angle, 700 if bold else 400,
                                                               0, 0, 0, 129, 0, 0, 0, 0) + face + b"\x00" * (64 - len(face))))
 
     rec(18, struct.pack("<I", 1))  # SETBKMODE TRANSPARENT
@@ -650,9 +677,21 @@ def to_emf(d: Drawing) -> bytes:
             pen(c, width)
             rec(27, struct.pack("<ii", x1, y1))
             rec(54, struct.pack("<ii", x2, y2))
+        elif op[0] == "poly":
+            _, pts, fill, stroke, width = op
+            pen(stroke, width)
+            brush(fill)
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            rec(86, struct.pack("<iiiiI", min(xs), min(ys), max(xs), max(ys), len(pts))
+                + b"".join(struct.pack("<hh", x, y) for x, y in pts))  # POLYGON16
         else:
-            _, x, y, s, size, c, bold, al = op
-            font(size, bold)
+            if op[0] == "vtext":
+                _, x, y, s, size, c, bold = op
+                al, angle = "c", 900
+            else:
+                _, x, y, s, size, c, bold, al = op
+                angle = 0
+            font(size, bold, angle)
             if al != align:
                 align = al
                 rec(22, struct.pack("<I", ALIGN_WMF[al]))
@@ -705,6 +744,18 @@ def to_dib(d: Drawing) -> bytes:
             n = max(abs(x2 - x1), abs(y2 - y1), 1)
             for i in range(n + 1):
                 box(x1 + (x2 - x1) * i // n, y1 + (y2 - y1) * i // n, width, width, c)
+        elif op[0] == "poly":
+            _, pts, fill, stroke, _width = op
+            if fill:
+                for row in range(max(min(q[1] for q in pts), 0), min(max(q[1] for q in pts), h)):
+                    cuts = sorted(a[0] + (row + 0.5 - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+                                  for a, b in zip(pts, pts[1:] + pts[:1]) if (a[1] <= row + 0.5) != (b[1] <= row + 0.5))
+                    for left, right in zip(cuts[::2], cuts[1::2]):
+                        box(int(left), row, int(right - left) + 1, 1, fill)
+        elif op[0] == "vtext":
+            _, x, y, s, size, _c, bold = op
+            tw = text_width(s, size, bold)
+            box(x + size // 4, y - tw // 2, size // 2, tw, "#999999")
         else:
             _, x, y, s, size, _c, bold, al = op
             tw = text_width(s, size, bold)

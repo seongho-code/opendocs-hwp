@@ -228,12 +228,12 @@ def ole_stream() -> bytes:
     return struct.pack("<IIIII", 0x02000001, 0, 0, 0, 0)
 
 
-def presentation_stream(drawing: PIC.Drawing, form: str = "wmf") -> bytes:
+def presentation_stream(drawing: PIC.Drawing, form: str = "wmf", size: tuple[int, int] | None = None) -> bytes:
     """``\\x02OlePres000``: clipboard format, aspect "content", size in 0.01 mm, the picture."""
     fmt, make = {"wmf": (OLE.CF_METAFILEPICT, PIC.to_wmf), "emf": (OLE.CF_ENHMETAFILE, PIC.to_emf),
                  "dib": (OLE.CF_DIB, PIC.to_dib)}[form]
     body = make(drawing)
-    w, h = drawing.width * 2540 // 96, drawing.height * 2540 // 96
+    w, h = size or (drawing.width * 2540 // 96, drawing.height * 2540 // 96)
     return struct.pack("<iIIIiIIIII", -1, fmt, 4, 1, -1, 2, 0, w, h, len(body)) + body
 
 

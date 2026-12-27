@@ -1287,7 +1287,9 @@ class SectionWriter:
         base = None
         if fallback is not None and fallback.get("binaryItemIDRef") in self.ole_hrefs:
             base = self.package.read(self.ole_hrefs[fallback.get("binaryItemIDRef")])
-        data = OLE.chart_storage(xml, base)
+        sz = el.find(HP + "sz")
+        size = (int(sz.get("width", "0")), int(sz.get("height", "0"))) if sz is not None else None
+        data = OLE.chart_storage(xml, base, size if size and all(size) else None)
         if base is not None and data == base:
             bin_id = self.bin_index[fallback.get("binaryItemIDRef")]
         else:

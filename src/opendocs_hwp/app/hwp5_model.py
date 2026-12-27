@@ -1405,7 +1405,7 @@ class Hwp5Adapter:
         except ValueError as exc:
             raise EditError(str(exc)) from None
         name, data = found
-        data = OLE.chart_storage(xml, data)
+        data = OLE.chart_storage(xml, data, (int(it["width"]), int(it["height"])))
         bins = getattr(self, "info", None) or DocInfo(self.file.docinfo)
         item = next((b for b in bins.bin_items if b.get("id") == bin_id), {"compress": 0})
         compressed = item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed)
@@ -1446,7 +1446,7 @@ class Hwp5Adapter:
             xml = CH.build_chart_xml(chart)
         except ValueError as exc:
             raise EditError(str(exc)) from None
-        index = self._add_storage(OLE.chart_storage(xml))
+        index = self._add_storage(OLE.chart_storage(xml, None, (width, height)))
         HPN = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
         el = ET.Element(HPN + "chart", {"id": str(1_000_000_001 + secrets.randbelow(1_000_000_000)),
                                         "zOrder": str(1000 + len(self.created)), "numberingType": "PICTURE",

@@ -238,23 +238,50 @@ def preview(data: bytes) -> tuple[bytes, str] | None:
         return None
 
 
-def chart_storage(xml: bytes, base: bytes | None = None) -> bytes:
+#: CLSID of the old chart class (VtChart): with it 한글 does not draw the picture of a storage [관찰: 한글 뷰어]
+_VTCHART_CLSID = bytes.fromhex("8015725a") + bytes(12)
+CHART_SIZE = (32250, 18750)  # HWPUNIT of a new chart
+
+
+def chart_storage(xml: bytes, base: bytes | None = None, size: tuple[int, int] | None = None) -> bytes:
     """The OLE item (size header and compound file) of a chart whose part is ``xml``.
 
     With ``base`` (the storage 한글 saved) its other streams stay and only ``OOXMLChartContents`` is replaced; the old
     ``Contents`` stream is dropped then, because it would no longer match [추정: 한글 prefers the OOXML stream]. The
-    result is ``base`` itself when the chart did not change. Without ``base`` the compound file has the one stream."""
+    result is ``base`` itself when the chart did not change. Without ``base`` the compound file starts empty.
+
+    A changed or new chart gets a picture of itself (``\\x02OlePres000``), which is what 한글 shows in an HWP 5.0 file
+    [관찰]; an older picture is dropped. ``size`` is the size the chart is shown at (HWPUNIT)."""
     cf = open_compound(base) if base is not None else None
     if cf is not None:
         if CHART_STREAM in cf and cf.read(CHART_STREAM) == xml:
             return base
-        cf.write(CHART_STREAM, xml)
-        if LEGACY_CHART_STREAM in cf:
-            cf.delete(LEGACY_CHART_STREAM)
-        return with_size(cf.to_bytes())
-    cf = CompoundFile()
+    else:
+        cf = CompoundFile()
     cf.write(CHART_STREAM, xml)
+    legacy = LEGACY_CHART_STREAM in cf
+    if legacy:
+        cf.delete(LEGACY_CHART_STREAM)
+    for name in [n for n in cf.root.children if n.startswith("\x02OlePres")]:
+        cf.delete(name)
+    if legacy or cf.root.clsid[:4] == _VTCHART_CLSID[:4]:
+        cf.root.clsid = bytes(16)
+    picture = _chart_presentation(xml, size or CHART_SIZE)
+    if picture is not None:
+        cf.write("\x02OlePres000", picture)
     return with_size(cf.to_bytes())
+
+
+def _chart_presentation(xml: bytes, size: tuple[int, int]) -> bytes | None:
+    from . import chart_picture, ole_embed  # (they import this module)
+    from .chart import parse_chart
+
+    try:
+        drawing = chart_picture.drawing(parse_chart(xml), *size)
+        extent = tuple(max(1, v) * 2540 // 7200 for v in size)
+        return ole_embed.presentation_stream(drawing, "wmf", extent)
+    except Exception:  # noqa: BLE001 - a chart without a picture is still a chart
+        return None
 
 
 def placeholder_svg(label: str, width: int = 400, height: int = 300) -> str:
