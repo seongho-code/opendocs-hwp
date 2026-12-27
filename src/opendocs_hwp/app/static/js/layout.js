@@ -7,6 +7,7 @@
 import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth, spaceEm } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { numberingOf } from './lists.js';
+import { chainsOf } from './linkbox.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, hidesParaMark, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
 
@@ -145,6 +146,8 @@ export function makeEnv(doc, { binUrl = () => '', trackView = 'all' } = {}) {
     bf(id) { return doc.borderFills[id] || null; },
   };
   numberingPass(doc, env);
+  env.chains = chainsOf(doc); // 글상자 연결 (js/linkbox.js)
+  env.chainFlows = new Map();
   env.hyphenW = a => (a?.size || 1000) * 0.35;
   env.shapesKey = [doc.charShapes, doc.paraShapes, doc.borderFills, doc.numberings, doc.bullets, doc.tabDefs].map(idOf).join('/') +
     `/${trackView}:${doc.track?.changes?.length ?? 0}:${doc.track?.authors?.length ?? 0}`;
@@ -705,7 +708,9 @@ function rowSlots(obs, left, right, y, h, minW) {
 // `obs`: rectangles in paragraph coordinates (x from the column's left edge, y from the first line's top) that
 // the text goes around (objects with 어울림 wrapping). Lines of a row that is split by an object share one y:
 // all but the last get height 0 (as the stored line segments do).
-function layoutLines(p, width, env, prefix, obs = null) {
+// `from`: lay out only what starts at this offset or after it (a paragraph that goes on in a linked text box); the
+// file's stored lines are not used then, nor with `measure` (they belong to another width).
+function layoutLines(p, width, env, prefix, obs = null, from = 0, measure = false) {
   const ps = env.ps(p.ps);
   const sec = env.tabStop || 8000;
   const atoms = atomsOf(p, env, width);
@@ -714,12 +719,13 @@ function layoutLines(p, width, env, prefix, obs = null) {
   // 자동 내어쓰기 (autoIndent): wrapped lines of a numbered/bulleted paragraph start where the text after the
   // number/bullet starts on the first line
   const restX = pre && prefix.autoIndent !== false ? firstX + pre.w : ps.left + Math.max(-ps.indent, 0);
-  const fixed = storedLines(p, width, env, ps, atoms, pre, firstX, restX);
+  const fixed = from || measure ? null : storedLines(p, width, env, ps, atoms, pre, firstX, restX);
   if (fixed) return { lines: fixed, atoms, ps, stored: true };
   const lines = [];
   let i = 0;
   const n = atoms.length;
-  let first = true;
+  while (i < n && atoms[i].off < from) i++;
+  let first = !from;
   let yAcc = 0; // local y of the next row
   let lead = 0; // space above the first row: an object is in the way
   // One line from atom i into [x0, x0 + avail]; returns {j, forced, line}.
@@ -900,21 +906,24 @@ function align(line, ps, cells = false) {
 }
 
 // Layout of one paragraph at a given width. Cached per paragraph object.
-export function layoutParagraph(p, width, env, obs = null) {
-  const prefix = env.prefixes.get(p) || null;
+export function layoutParagraph(p, width, env, obs = null, from = 0, measure = false) {
+  const prefix = (!from && env.prefixes.get(p)) || null;
   let labels = '';
   for (const it of p.items) {
     if ('t' in it) continue;
     if (env.labels.has(it.c)) labels += env.labels.get(it.c) + (env.autoSup.get(it.c) ? '^,' : ',');
     if (it.lists) labels += `[${env.labelsKey}]`;
+    // a linked text box shows text of another box: its layout follows that flow
+    const linked = env.chains?.byCtrl.get(it.c);
+    if (linked) labels += `[ch${chainFlow(env, linked.chain).serial}]`;
   }
   const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${gridKey(env.grid)}|${obsKey}|${env.vert || ''}`;
+  const key = `${options.useStored && !measure ? 's' : 'm'}|${from}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${gridKey(env.grid)}|${obsKey}|${env.vert || ''}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
   if (hit && hit.env === env.shapesKey) return hit.L;
-  const { lines, atoms, ps, stored, lead } = layoutLines(p, width, env, prefix, obs);
+  const { lines, atoms, ps, stored, lead } = layoutLines(p, width, env, prefix, obs, from, measure);
   // a paragraph the view shows nothing of, its mark included, takes no room (최종본 / 원본 of tracked changes)
   const gone = !prefix && hasMarks(p) && hidesParaMark(p, env.trackView) && atoms.every(a => a.type === 'hidden');
   if (gone) for (const line of lines) { line.height = 0; line.ascent = 0; line.descent = 0; }
@@ -983,26 +992,146 @@ export function bboxOf(m, box) {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
+// Where the text of a text box goes: the box of shape `sh` (matrix `m`) less its margins. `along` is the line length,
+// `across` the room the lines fill.
+function boxRoom(it, sh, m, lst) {
+  const [x0, y0, x1, y1] = bboxOf(m, sh.box || [0, 0, sh.orig?.[0] || it.width, sh.orig?.[1] || it.height]);
+  const [ml, mr, mt, mb] = sh.text.margin || [283, 283, 283, 283];
+  const vert = isVertical(lst.textDir) ? lst.textDir : '';
+  const along = vert ? y1 - y0 - mt - mb : x1 - x0 - ml - mr;
+  const across = vert ? x1 - x0 - ml - mr : y1 - y0 - mt - mb;
+  return { x0, y0, x1, y1, ml, mr, mt, mb, vert, along: Math.max(along, 200), across, vAlign: lst.vAlign };
+}
+
 function shapeLayout(it, env) {
   const texts = [];
+  const linked = env.chains?.byCtrl.get(it.c);
+  const flow = linked && chainFlow(env, linked.chain);
   const visit = (sh, parent) => {
     const m = matMul(parent, sh.m || IDENTITY);
     if (sh.text && it.lists?.[sh.text.list]) {
-      const [x0, y0, x1, y1] = bboxOf(m, sh.box || [0, 0, sh.orig?.[0] || it.width, sh.orig?.[1] || it.height]);
-      const [ml, mr, mt, mb] = sh.text.margin || [283, 283, 283, 283];
       const lst = it.lists[sh.text.list];
-      const vert = isVertical(lst.textDir) ? lst.textDir : '';
-      const along = vert ? y1 - y0 - mt - mb : x1 - x0 - ml - mr;
-      const R = placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, Math.max(along, 200), env, vert);
-      const free = (vert ? x1 - x0 - ml - mr : y1 - y0 - mt - mb) - R.inner;
-      const off = Math.max(lst.vAlign === 'CENTER' ? free / 2 : lst.vAlign === 'BOTTOM' ? free : 0, 0);
+      const b = boxRoom(it, sh, m, lst);
+      const R = flow ? flow.boxes[linked.k] : placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, b.along, env, b.vert);
+      const free = b.across - R.inner;
+      const off = Math.max(b.vAlign === 'CENTER' ? free / 2 : b.vAlign === 'BOTTOM' ? free : 0, 0);
+      const chain = flow ? { flow: it.c } : null;
       // vertical: x is the right edge of the text (세로 정렬 위 = at the right, where the text starts)
-      texts.push(vert ? { R, x: x1 - mr - off, y: y0 + mt } : { R, x: x0 + ml, y: y0 + mt + off });
+      texts.push(b.vert ? { R, x: b.x1 - b.mr - off, y: b.y0 + b.mt, ...chain } : { R, x: b.x0 + b.ml, y: b.y0 + b.mt + off, ...chain });
     }
     for (const ch of sh.children || []) visit(ch, m);
   };
   if (it.shape) visit(it.shape, IDENTITY);
-  return { kind: 'shape', w: it.width || 1, h: it.height || 1, item: it, texts };
+  return { kind: 'shape', w: it.width || 1, h: it.height || 1, item: it, texts, flowList: flow ? linked.chain[0].list : null };
+}
+
+// ------------------------------------------------------- linked text boxes --
+
+const flowCache = new WeakMap(); // the head's paragraphs → Map key → flow
+let flowSerial = 0;
+
+// The text of a chain shared out to its boxes: {serial, boxes: [a placed list per box], over}. A line (with what
+// stands above it in its paragraph: tables, objects) goes to the next box when it does not fit; the last box takes
+// all that is left and may overflow (`over`), so no text is ever out of sight.
+export function chainFlow(env, chain) {
+  let hit = env.chainFlows.get(chain);
+  if (hit) return hit;
+  const head = chain[0];
+  const rooms = chain.map(b => boxRoom(b.item, b.item.shape, b.item.shape.m || IDENTITY, b.lst));
+  const paragraphs = head.lst.paragraphs;
+  const key = `${head.list}|${rooms.map(r => `${r.along},${r.across},${r.vert}`).join(';')}|${env.shapesKey}|${env.labelsKey}|` +
+    paragraphs.map(p => env.prefixes.get(p)?.text ?? '').join(',');
+  let byKey = flowCache.get(paragraphs);
+  if (!byKey) flowCache.set(paragraphs, (byKey = new Map()));
+  hit = byKey.get(key);
+  if (!hit) {
+    if (byKey.size > 6) byKey.clear();
+    byKey.set(key, (hit = flowChain(env, head, paragraphs, rooms)));
+  }
+  env.chainFlows.set(chain, hit);
+  return hit;
+}
+
+function flowChain(env, head, paragraphs, rooms) {
+  const outer = env.vert;
+  const boxes = [];
+  let pi = 0;
+  let from = 0; // offset in paragraph `pi` where the next box goes on
+  let over = false;
+  for (let k = 0; k < rooms.length; k++) {
+    const room = rooms[k];
+    const last = k === rooms.length - 1;
+    env.vert = room.vert;
+    const width = room.along;
+    const entries = [];
+    let y = 0;
+    let end = 0; // where the ink of the box ends
+    while (pi < paragraphs.length) {
+      const L = layoutParagraph(paragraphs[pi], width, env, null, from, true);
+      const top = y;
+      let at = y + (from ? 0 : L.before);
+      const linesTop = at;
+      const blocks = [];
+      for (const b of from ? [] : L.blocks) {
+        const it = b.item;
+        const m = marginsOf(it, room.vert);
+        at += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
+        const home = [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, b.obj.w, 0, width, 0, width), at - Math.max(it.pos?.vertOffset || 0, 0)];
+        blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width) + marginDx(it), y: at, home: room.vert ? null : home });
+        at += (b.obj.fullH ?? b.obj.h) + m[3];
+      }
+      // how many lines fit, each ending where its letters end (the spacing below the last one may stick out)
+      const lineYs = [];
+      let ink = at;
+      let n = 0;
+      if (L.objectOnly) {
+        let h = 0;
+        for (const line of L.lines) { lineYs.push(linesTop + h); h += line.height; }
+        at = Math.max(at, linesTop + h);
+        ink = at;
+        n = L.lines.length;
+        if (!last && ink > room.across + 1) n = 0;
+      } else {
+        for (const line of L.lines) {
+          const bottom = at + line.ascent + line.descent;
+          if (!last && bottom > room.across + 1) break;
+          lineYs.push(at);
+          ink = Math.max(ink, bottom);
+          at += line.height;
+          n += 1;
+        }
+      }
+      if (!n && L.lines.length) {
+        // nothing of the paragraph fits: the next box takes it, unless this one is empty and no later one is taller
+        const need = L.objectOnly ? at : at + L.lines[0].ascent + L.lines[0].descent;
+        if (entries.length || rooms.slice(k + 1).some(r => r.across + 1 >= need)) break;
+        if (L.objectOnly) n = L.lines.length;
+        else {
+          lineYs.push(at);
+          ink = at + L.lines[0].ascent + L.lines[0].descent;
+          at += L.lines[0].height;
+          n = 1;
+        }
+      }
+      const whole = n === L.lines.length;
+      const part = whole ? L : (L.parts ||= new Map()).get(n) || L.parts.set(n, { ...L, id: ++layoutSerial, lines: L.lines.slice(0, n), after: 0 }).get(n);
+      y = at + (whole ? L.after : 0);
+      end = ink;
+      entries.push({ pi, L: part, top, blocks, lineYs, floats: from ? [] : L.floats });
+      if (!whole) { from = L.lines[n].start; break; }
+      pi += 1;
+      from = 0;
+    }
+    if (last) over = end > room.across + 1;
+    boxes.push({ listId: head.list, width, height: y, inner: end, vert: room.vert, entries });
+  }
+  env.vert = outer;
+  return { serial: ++flowSerial, boxes, over };
+}
+
+// The flows of the document's chains, to tell whether anything a linked box shows has changed.
+function chainSig(env) {
+  return env.chains.chains.map(c => chainFlow(env, c).serial).join(',');
 }
 
 function captionOf(it, env, objW) {
@@ -1421,6 +1550,8 @@ function planIncremental(doc, env, prev) {
   const pe = prev.env;
   if (env.pageNotes || env.sectionEndnotes) return null; // numbers / places that follow the layout: lay out everything
   if (pe.shapesKey !== env.shapesKey || pe.labelsKey !== env.labelsKey || !samePrefixes(pe.prefixes, env.prefixes)) return null;
+  // a linked text box may be drawn on a page before the edit, or far after it: then everything is laid out
+  if (chainSig(pe) !== chainSig(env)) return null;
   let k0 = -1;
   let last = -1;
   const diff = [];
@@ -2570,15 +2701,20 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
     emitTable(O, x, y + (top ? O.cap.h + O.cap.gap : 0), 0, O.rows, 0, out, env, depth + 1, zone, page);
     if (O.cap) emitList(O.cap.R, x, top ? y : y + O.h + O.cap.gap, out, env, depth + 1, zone, x, x + O.cap.R.width, page);
   } else if (O.kind === 'shape') {
-    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home });
+    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home, ...(O.flowList ? { flow: O.flowList } : null) });
     for (const t of O.texts) {
+      const outer = chainBox;
+      chainBox = t.flow || outer;
       if (t.R.vert) emitTurned(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, page);
       else emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
+      chainBox = outer;
     }
   } else {
     out.push({ k: O.kind === 'picture' || O.kind === 'ole' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, tx: O.tx, home });
   }
 }
+
+let chainBox = null; // the linked text box being drawn
 
 function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, ptop = null) {
   const line = L.lines[li];
@@ -2590,6 +2726,7 @@ function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, 
     const thick = thickOf(line);
     Object.assign(rec, { x: X - v.y - thick, y: Y + v.cx0, cx0: X - v.y - thick, cx1: X - v.y, bh: cx1 - cx0 });
   }
+  if (chainBox) rec.chain = chainBox; // the linked box that shows the line
   out.push(rec);
   for (const b of line.boxes) {
     if (b.type !== 'obj') continue;
@@ -2712,7 +2849,13 @@ function groupLines(lines) {
     const hit = byPara.get(key);
     if (hit) hit.push(rec); else byPara.set(key, [rec]);
   }
+  for (const list of byPara.values()) inOrder(list);
   return byPara;
+}
+
+// The lines of a paragraph in linked text boxes come box by box, and a later box may lie on an earlier page.
+function inOrder(list) {
+  return list[0].chain ? list.sort((a, b) => a.line.start - b.line.start) : list;
 }
 
 // All line entries of all pages, and per paragraph, in order. `byPara` is made at once, `cells` and `all` when
@@ -2731,7 +2874,7 @@ export function indexLines(layout) {
     for (const { byPara: m } of recs) {
       for (const [key, list] of m) {
         const hit = merged.get(key);
-        if (hit) hit.push(...list); else merged.set(key, list.length === 1 ? [list[0]] : list.slice());
+        if (hit) inOrder((hit.push(...list), hit)); else merged.set(key, list.length === 1 ? [list[0]] : list.slice());
       }
     }
   };
@@ -2743,7 +2886,7 @@ export function indexLines(layout) {
         hit = null;
         for (const r of recs) {
           const list = r.byPara.get(key);
-          if (list) hit = hit ? hit.concat(list) : list.length === 1 ? [list[0]] : list.slice();
+          if (list) hit = hit ? inOrder(hit.concat(list)) : list.length === 1 ? [list[0]] : list.slice();
         }
         merged.set(key, hit);
         if (merged.size > 64) mergeAll();
