@@ -274,3 +274,15 @@ hanja.meaning("漢", "한")              # '한수 한'
 ```
 
 자료는 libhangul의 한자 사전(BSD 3-clause)이며 `NOTICE`에 조건이 있습니다.
+
+## 맞춤법 검사
+
+```python
+from opendocs_hwp import spell
+
+spell.check("몇일 동안 않되었다")   # [Issue(start=0, end=2, word='몇일', kind='rule', fix='며칠', ...), ...]
+spell.suggest("책를")               # ['책을', ...]
+spell.check("쀍뛟에서", frozenset({"쀍뛟"}))   # [] (사용자 낱말)
+```
+
+`kind`는 `rule`(고칠 말을 아는 흔한 실수) 또는 `word`(사전에 없는 말)입니다. 띄어쓰기는 검사하지 않습니다.

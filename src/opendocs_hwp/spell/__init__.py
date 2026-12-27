@@ -599,7 +599,7 @@ def _candidates(word: str) -> dict[str, float]:
 
     for i in range(1, len(word) + 1):
         for extra in _LEFT_OUT:
-            add(word[:i] + extra + word[i:], 2.3)
+            add(word[:i] + extra + word[i:], 2.5)
     for i, c in enumerate(word):
         cho, jung, jong = _split(c)
         head, tail = word[:i], word[i + 1:]
