@@ -19,6 +19,7 @@ from ..linenames import canon
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
+from . import lineends as LE
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
@@ -867,7 +868,7 @@ class HwpxAdapter:
         ls = el.find(HP + "lineShape")
         if ls is not None and ls.get("style", "SOLID") != "NONE" and _int(ls.get("width"), 1) >= 0:
             shape["line"] = {"color": _color(ls.get("color")) or "#000000", "width": _int(ls.get("width"), 33),
-                             "style": ls.get("style", "SOLID")}
+                             "style": ls.get("style", "SOLID"), **LE.from_element(ls)}
         fill = _fill_brush(el.find(HC + "fillBrush"))
         if fill:
             shape["fill"] = fill

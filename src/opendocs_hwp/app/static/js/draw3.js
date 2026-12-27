@@ -11,6 +11,7 @@ import * as M from './model.js';
 import { flatten, indexLines, matApply, matMul } from './layout.js';
 import { MM, TOOLS, dialogHooks, newOid, patchItem } from './objects.js';
 import { SHADOW_KINDS } from './draw3render.js';
+import { END_OPTIONS, END_SIZE_LABELS, endFrom, endValue, endsForType, typeForEnds, withEnds } from './lineends.js';
 
 const MIN_SIZE = 150;
 const DEFAULT_W = Math.round(30 * MM);
@@ -364,7 +365,7 @@ const methods = {
     const hh = Math.round(Math.abs(B.y - A.y));
     const type = document.getElementById('sb-conn-type')?.value || 'STRAIGHT_ONEWAY';
     const shape = {
-      type: 'connectLine', orig: [w, hh], m: [...IDENTITY], connType: type, line: { color: '#000000', width: 33, style: 'SOLID' },
+      type: 'connectLine', orig: [w, hh], m: [...IDENTITY], connType: type, line: endsForType({ color: '#000000', width: 33, style: 'SOLID' }, type),
       points: [[Math.round(A.x - x0), Math.round(A.y - y0)], [Math.round(B.x - x0), Math.round(B.y - y0)]],
       start: d.a ? { ref: d.a.item.oid, idx: d.a.pt[0] } : null, end: d.over ? { ref: d.over.item.oid, idx: d.over.pt[0] } : null, ctrl: [],
     };
@@ -915,7 +916,7 @@ export function installDraw3(Editor) {
     }
     return base.call(this, e);
   });
-  dialogHooks.push(shadowRows, arcRows, textArtRows, connectorRows);
+  dialogHooks.push(shadowRows, arcRows, textArtRows, connectorRows, endRows);
 }
 
 const FONT_STYLES = [['REGULAR', '보통'], ['BOLD', '굵게'], ['ITALIC', '기울임'], ['BOLD_ITALIC', '굵은 기울임']];
@@ -1005,6 +1006,41 @@ function connectorRows(editor, item, rows) {
       }
       if (Object.keys(set).length || patch.shapeSet) patch.shapeSet = { ...patch.shapeSet, ...set };
       return patch;
+    },
+  };
+}
+
+// 화살표: the two ends of an open line. A connector keeps its type in step with them.
+function endRows(editor, item, rows) {
+  const sh = item.shape;
+  if (!['line', 'connectLine', 'arc', 'curve', 'polygon'].includes(sh?.type) || (sh.type === 'polygon' && sh.closed)) return null;
+  const was = [sh.line?.head || null, sh.line?.tail || null];
+  const extra = [['head', '화살표 시작'], ['tail', '화살표 끝']].map(([key, label], k) => row(label,
+    select(`od-${key}`, END_OPTIONS, endValue(was[k])), select(`od-${key}-size`, END_SIZE_LABELS, was[k]?.size || 'MEDIUM_MEDIUM')));
+  const at = rows.findIndex(r => r.querySelector?.('#od-line-width'));
+  rows.splice(at < 0 ? rows.length : at + 1, 0, ...extra);
+  return {
+    read(q, patch) {
+      if (patch.line === null) return {};
+      const now = ['head', 'tail'].map((key, k) => {
+        const value = q(`od-${key}`).value;
+        const size = q(`od-${key}-size`).value;
+        const same = value === endValue(was[k]) && size === (was[k]?.size || 'MEDIUM_MEDIUM');
+        return same ? was[k] : endFrom(value, size);
+      });
+      const touched = now.some((end, k) => end !== was[k]);
+      const base = patch.line || sh.line;
+      if (!base) return {};
+      let line = withEnds(base, ...now);
+      if (sh.type === 'connectLine') {
+        const connType = q('od-conn').value;
+        if (touched) {
+          const fit = typeForEnds(connType, line);
+          if (fit !== (sh.connType || 'STRAIGHT_NOARROW')) patch.shapeSet = { ...patch.shapeSet, connType: fit };
+        } else if (connType !== (sh.connType || 'STRAIGHT_NOARROW')) line = endsForType(line, connType);
+        else if (!patch.line) return {};
+      } else if (!touched && !patch.line) return {};
+      return { line };
     },
   };
 }

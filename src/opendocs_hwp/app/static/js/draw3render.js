@@ -4,6 +4,7 @@
 // what 한글 draws ([추정], see docs/editor-notes.md).
 
 import { matMul } from './layout.js';
+import { endsSvg, trimEnds } from './lineends.js';
 
 const r1 = v => Math.round(v * 10) / 10;
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -73,7 +74,7 @@ export function curvePath(pts, segs, closed = false) {
 
 const HORIZONTAL = idx => idx === 1 || idx === 3; // connection points: 0 top, 1 left, 2 bottom, 3 right
 
-// A connect line from A to B (page coordinates): SVG for the line (straight, elbow or curved) and its arrow heads.
+// A connect line from A to B (page coordinates): SVG for the line (straight, elbow or curved) and the heads of its ends.
 export function connectorSvg(sh, A, B, T, stroke, color, width) {
   const kind = sh.connType || 'STRAIGHT_NOARROW';
   const [dx, dy] = [B[0] - A[0], B[1] - A[1]];
@@ -93,21 +94,9 @@ export function connectorSvg(sh, A, B, T, stroke, color, width) {
       : `M${r1(A[0])} ${r1(A[1])}C${r1(A[0])} ${r1(my)} ${r1(B[0])} ${r1(my)} ${r1(B[0])} ${r1(B[1])}`;
     route = horiz ? [A, [mx, A[1]], [mx, B[1]], B] : [A, [A[0], my], [B[0], my], B];
   }
-  let s = d ? `<path d="${d}" fill="none" ${stroke}/>` : `<polyline points="${route.map(p => `${r1(p[0])},${r1(p[1])}`).join(' ')}" fill="none" ${stroke}/>`;
-  const head = (tip, from) => {
-    const vx = tip[0] - from[0];
-    const vy = tip[1] - from[1];
-    const len = Math.hypot(vx, vy) || 1;
-    const ux = vx / len;
-    const uy = vy / len;
-    const size = Math.max(width * 5, 240);
-    const bx = tip[0] - ux * size;
-    const by = tip[1] - uy * size;
-    return `<polygon points="${r1(tip[0])},${r1(tip[1])} ${r1(bx - uy * size / 3)},${r1(by + ux * size / 3)} ${r1(bx + uy * size / 3)},${r1(by - ux * size / 3)}" fill="${color}" stroke="none"/>`;
-  };
-  if (kind.endsWith('ONEWAY') || kind.endsWith('BOTH')) s += head(B, route[route.length - 2]);
-  if (kind.endsWith('BOTH')) s += head(A, route[1]);
-  return s;
+  const drawn = trimEnds(route, sh.line, width);
+  const s = d ? `<path d="${d}" fill="none" ${stroke}/>` : `<polyline points="${drawn.map(p => `${r1(p[0])},${r1(p[1])}`).join(' ')}" fill="none" ${stroke}/>`;
+  return s + endsSvg(route, sh.line, width, color);
 }
 
 // Text art: the text fitted into the shape's box (own coordinates) by the preset. `m` is own -> page (with the
