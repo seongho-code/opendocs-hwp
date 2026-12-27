@@ -139,6 +139,46 @@ function stampZones(cells, added) {
   }
 }
 
+// The zones of a table as drawn: {r0, c0, r1, c1 (inclusive), bf}, in the order they lie over each other; the same
+// rectangles the server writes (cover in app/cellzones.py).
+export function zoneRects(cells) {
+  const members = new Map();
+  for (const c of cells) {
+    for (const z of c.zones || []) {
+      if (!members.has(`${z}`)) members.set(`${z}`, { z, mine: [] });
+      members.get(`${z}`).mine.push(c);
+    }
+  }
+  const out = [];
+  for (const { z: [, bf], mine } of [...members.values()].sort((a, b) => a.z[0] - b.z[0] || a.z[1] - b.z[1])) {
+    const rows = new Map(); // row -> its columns
+    for (const c of mine) {
+      for (let r = c.row; r < c.row + c.rowSpan; r++) {
+        if (!rows.has(r)) rows.set(r, []);
+        for (let q = c.col; q < c.col + c.colSpan; q++) rows.get(r).push(q);
+      }
+    }
+    let open = new Map();
+    for (const r of [...rows.keys()].sort((a, b) => a - b)) {
+      const runs = [];
+      for (const q of rows.get(r).sort((a, b) => a - b)) {
+        const last = runs[runs.length - 1];
+        if (last && q === last[1] + 1) last[1] = q;
+        else runs.push([q, q]);
+      }
+      const now = new Map();
+      for (const [c0, c1] of runs) { // a run repeated from the row above makes that rectangle taller
+        let rect = open.get(`${c0},${c1}`);
+        if (rect && rect.r1 === r - 1) rect.r1 = r;
+        else out.push(rect = { r0: r, c0, r1: r, c1, bf });
+        now.set(`${c0},${c1}`, rect);
+      }
+      open = now;
+    }
+  }
+  return out;
+}
+
 // Insert a row before row `at` (0..rows), its cells formatted like those of row `ref`.
 export function insertRow(t, at, ref) {
   const g = gridOf(t);

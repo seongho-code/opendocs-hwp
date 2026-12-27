@@ -151,7 +151,7 @@ function renderCell(e, ctx) {
   if (bf.diag?.slash) s += border(sd.diagonal, e.x, e.y + e.h, e.x + e.w, e.y); // 대각선 /
   if (bf.diag?.backSlash) s += border(sd.diagonal, e.x, e.y, e.x + e.w, e.y + e.h); // 대각선 \
   const none = ['top', 'bottom', 'left', 'right'].every(k => !sd[k] || sd[k].type === 'NONE');
-  if (none && ctx.view?.transparent) s += transparentLine(e);
+  if (none && ctx.view?.transparent && !e.zoneOnly) s += transparentLine(e); // (a zone adds no 투명 선 of its own)
   return s;
 }
 
@@ -469,6 +469,7 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
       case 'dimStart': s += '<g class="dim" opacity="0.35">'; dimmed = true; break;
       case 'pageBorder': s += renderPageBorder(e, ctx); break;
       case 'cell': s += renderCell(e, ctx); break;
+      case 'zone': s += renderCell({ ...e, zoneOnly: true }, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
       case 'pbox': s += renderParaBox(e, ctx); break;
       case 'line': s += renderLine(e, env, page, ctx); break;

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from cdp import find_chrome
+
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app import cellzones as CZ
 from opendocs_hwp.app.common import EditError
@@ -27,6 +29,7 @@ from opendocs_hwp.hwpx import namespaces as ns
 from opendocs_hwp.hwpx.archive import HwpxPackage
 from opendocs_hwp.hwpx.validate import validate_hwpx
 
+from test_editor_e2e import Page, chrome  # noqa: F401  (a fixture)
 from test_editor_tables import FORMATS, check, open_doc, save, server, tables_of  # noqa: F401 - server is a fixture
 
 HP = f"{{{ns.HP}}}"
@@ -315,6 +318,38 @@ def test_inserting_a_document_renumbers_the_zone_fills():
     it = {"kind": "table", "borderFill": 1, "lists": [{"borderFill": 1, "zones": [[0, 2]]}]}
     Converter.remap_borders(type("C", (), {"d": Defs()})(), it)
     assert it["lists"][0]["zones"] == [[0, 12]]
+
+
+@needs_node
+def test_the_browser_draws_the_rectangles_the_server_writes():
+    def cell(r, c, zones, cs=1):
+        return {"row": r, "col": c, "rowSpan": 1, "colSpan": cs, "zones": zones}
+
+    cells = [cell(0, 0, [[1, 3]], 2), cell(1, 0, [[1, 3], [0, 2]]), cell(1, 1, [[0, 2]]), cell(2, 0, [[0, 2], [1, 3]]),
+             cell(2, 1, []), cell(3, 0, [[1, 3]])]
+    script = (f"import {{ zoneRects }} from '{(STATIC / 'tables.js').as_uri()}';"
+              f"console.log(JSON.stringify(zoneRects({json.dumps(cells)})));")
+    run = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert [tuple(z[k] for k in ("r0", "c0", "r1", "c1", "bf")) for z in json.loads(run.stdout)] == CZ.zones_of(
+        cells, set(), bool)
+
+
+@pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
+def test_the_editor_draws_a_zone_and_keeps_it_after_inserting_a_row(server, chrome, tmp_path):  # noqa: F811
+    path = tmp_path / "draw.hwpx"
+    path.write_bytes(make(False, [ZONE]))
+    page = Page(chrome, server, path)
+    fill = f'document.querySelectorAll(\'svg rect[fill="{YELLOW}"]\')'
+    box = f"[...{fill}].map(r => [+r.getAttribute('width'), +r.getAttribute('height')])"
+    (width, height), = chrome.js(box)
+    chrome.js("""(() => { const t = editor.doc.sections[0].paragraphs.flatMap(p => p.items).find(i => i.kind === 'table');
+        editor.sel = { anchor: editor.firstPos(`${t.c}:9`), focus: editor.firstPos(`${t.c}:9`) }; })()""")
+    assert chrome.js("editor.addRow(false)") is not False
+    chrome.wait(f"{fill}.length === 1 && +{fill}[0].getAttribute('height') > {height}")
+    (wider, taller), = chrome.js(box)
+    assert wider == width and taller == pytest.approx(height * 1.5, rel=0.05)
+    assert page.errors() == []
 
 
 def test_cover_takes_exactly_the_cells():
