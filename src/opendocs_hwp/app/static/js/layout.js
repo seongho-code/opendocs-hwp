@@ -974,6 +974,7 @@ function obstacleOnly(L) {
 const tableCache = new WeakMap();
 
 const IDENTITY = [1, 0, 0, 0, 1, 0];
+const GROW_SLACK = 10; // HWPUNIT of rounding that does not make a text box grow
 
 // 2×3 affine matrices [a b c; d e f]: x' = a·x + b·y + c, y' = d·x + e·y + f.
 export function matMul(p, q) {
@@ -1003,8 +1004,32 @@ function boxRoom(it, sh, m, lst) {
   return { x0, y0, x1, y1, ml, mr, mt, mb, vert, along: Math.max(along, 200), across, vAlign: lst.vAlign };
 }
 
+// Where the text of a placed list ends: its lines, the tables and objects between them and the objects that float
+// from its paragraphs. [관찰: 한글 뷰어] a text box counts all of them; the line spacing below the last line and the
+// last paragraph's 문단 아래 간격 it does not (R.inner).
+function textExtent(R) {
+  let end = R.inner;
+  for (const e of R.entries) {
+    e.L.lines.forEach((line, i) => { end = Math.max(end, e.lineYs[i] + line.ascent + line.descent); });
+    for (const f of e.floats) {
+      const pos = f.item.pos || {};
+      // [추정] objects placed against the paper or the page, or from their paragraph's middle or bottom, do not count
+      if ((pos.vertRelTo || 'PARA') === 'PARA' && (pos.vertAlign || 'TOP') === 'TOP') end = Math.max(end, e.top + (pos.vertOffset || 0) + (f.obj.fullH ?? f.obj.h));
+    }
+  }
+  return end;
+}
+
+// Text that does not fit a text box makes 한글 show the box taller (never narrower, wider or shorter); the file keeps
+// the size it has. [관찰: 한글 뷰어] not in a box of vertical text, a box of a group, a box of protected size, or a
+// linked box that has a next one. A 첫 글자 장식 keeps the size made for its lines [추정].
+const grows = (it, sh, b, linked) => sh === it.shape && !sh.children?.length && sh.type !== 'container' && !b.vert &&
+  !it.sizeLocked && !it.dropcap && (!linked || linked.k === linked.chain.length - 1);
+
 function shapeLayout(it, env) {
   const texts = [];
+  let tall = 0; // the height the object is shown with when its text needs more than it has
+  let grow = 1; // and how much its drawing is stretched downwards for that
   const linked = env.chains?.byCtrl.get(it.c);
   const flow = linked && chainFlow(env, linked.chain);
   const visit = (sh, parent) => {
@@ -1016,13 +1041,22 @@ function shapeLayout(it, env) {
       const free = b.across - R.inner;
       const off = Math.max(b.vAlign === 'CENTER' ? free / 2 : b.vAlign === 'BOTTOM' ? free : 0, 0);
       const chain = flow ? { flow: it.c } : null;
+      if (grows(it, sh, b, linked)) {
+        const need = textExtent(R) + b.mt + b.mb;
+        // (a box 한글 saved may have its component already stretched and hp:sz not: then only the height changes)
+        if (need > (it.height || 1) + GROW_SLACK && b.y1 > b.y0) {
+          tall = Math.round(need);
+          grow = Math.max(need / (b.y1 - b.y0), 1);
+        }
+      }
       // vertical: x is the right edge of the text (세로 정렬 위 = at the right, where the text starts)
-      texts.push(b.vert ? { R, x: b.x1 - b.mr - off, y: b.y0 + b.mt, ...chain } : { R, x: b.x0 + b.ml, y: b.y0 + b.mt + off, ...chain });
+      texts.push(b.vert ? { R, x: b.x1 - b.mr - off, y: b.y0 + b.mt, ...chain } : { R, x: b.x0 + b.ml, y: b.y0 * grow + b.mt + off, ...chain });
     }
     for (const ch of sh.children || []) visit(ch, m);
   };
   if (it.shape) visit(it.shape, IDENTITY);
-  return { kind: 'shape', w: it.width || 1, h: it.height || 1, item: it, texts, flowList: flow ? linked.chain[0].list : null };
+  return { kind: 'shape', w: it.width || 1, h: tall || it.height || 1, item: it, texts, flowList: flow ? linked.chain[0].list : null,
+    ...(tall ? { grow } : null) };
 }
 
 // ------------------------------------------------------- linked text boxes --
@@ -1032,7 +1066,7 @@ let flowSerial = 0;
 
 // The text of a chain shared out to its boxes: {serial, boxes: [a placed list per box], over}. A line (with what
 // stands above it in its paragraph: tables, objects) goes to the next box when it does not fit; the last box takes
-// all that is left and may overflow (`over`), so no text is ever out of sight.
+// all that is left and may overflow (`over`; shapeLayout then shows it taller), so no text is ever out of sight.
 export function chainFlow(env, chain) {
   let hit = env.chainFlows.get(chain);
   if (hit) return hit;
@@ -2701,7 +2735,7 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
     emitTable(O, x, y + (top ? O.cap.h + O.cap.gap : 0), 0, O.rows, 0, out, env, depth + 1, zone, page);
     if (O.cap) emitList(O.cap.R, x, top ? y : y + O.h + O.cap.gap, out, env, depth + 1, zone, x, x + O.cap.R.width, page);
   } else if (O.kind === 'shape') {
-    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home, ...(O.flowList ? { flow: O.flowList } : null) });
+    out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home, ...(O.flowList ? { flow: O.flowList } : null), ...(O.grow ? { grow: O.grow } : null) });
     for (const t of O.texts) {
       const outer = chainBox;
       chainBox = t.flow || outer;

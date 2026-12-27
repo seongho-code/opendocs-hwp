@@ -539,6 +539,7 @@ def object_common(data: bytes) -> dict:
     attr, vert, horz, width, height, z, ml, mr, mt, mb = struct.unpack_from("<IiiIIi4H", data, 4)
     return {
         "inline": bool(attr & 1), "width": width, "height": height, "zOrder": z,
+        **({"sizeLocked": True} if attr >> 20 & 1 else {}),  # 크기 보호, as hp:sz protect in HWPX
         "pos": {"vertRelTo": ["PAPER", "PAGE", "PARA", "PARA"][attr >> 3 & 3],
                 "vertAlign": ["TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE", "TOP", "TOP", "TOP"][attr >> 5 & 7],
                 "horzRelTo": ["PAPER", "PAGE", "COLUMN", "PARA"][attr >> 8 & 3],

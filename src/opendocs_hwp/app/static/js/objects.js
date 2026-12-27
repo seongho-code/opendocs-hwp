@@ -163,7 +163,7 @@ const methods = {
     for (let i = 0; i < this.layout.pages.length; i++) {
       for (const e of flatten(this.layout.pages[i], this.env)) {
         if ((e.k === 'picture' || e.k === 'shape') && e.item?.c === ctrl) {
-          return { pageIndex: i, x: e.x, y: e.y, w: e.w, h: e.h, home: e.home, item: e.item };
+          return { pageIndex: i, x: e.x, y: e.y, w: e.w, h: e.h, home: e.home, item: e.item, grow: e.grow };
         }
       }
     }
@@ -283,7 +283,8 @@ const methods = {
       const gx = this.snapGrid(rect.x + (ev.clientX - drag.startX) / s) - rect.x;
       const gy = this.snapGrid(rect.y + (ev.clientY - drag.startY) / s) - rect.y;
       drag.dx = Math.min(Math.max(gx, -rect.x), page.width - rect.w - rect.x);
-      drag.dy = Math.min(Math.max(gy, -rect.y), page.height - rect.h - rect.y);
+      // (an object already past the bottom, such as a text box grown over it, is not pulled back by the move)
+      drag.dy = Math.min(Math.max(gy, -rect.y), Math.max(page.height - rect.h - rect.y, 0));
       this.paintSelection();
     };
     const up = () => {
@@ -399,8 +400,9 @@ const methods = {
       const kw = rect.w ? drag.width / rect.w : 1;
       const kh = rect.h ? drag.height / rect.h : 1;
       const width = Math.round(drag.w * kw);
-      const height = Math.round(drag.h * kh);
-      if (width === drag.width && height === drag.height) {
+      // a text box grown to fit its text takes the dragged height as it is, and keeps its own when only the sides move
+      const height = rect.grow ? (/[ns]/.test(handle) ? Math.round(drag.h) : drag.height) : Math.round(drag.h * kh);
+      if ((width === drag.width && height === drag.height) || (drag.w === rect.w && drag.h === rect.h)) {
         this.paintSelection();
         return;
       }

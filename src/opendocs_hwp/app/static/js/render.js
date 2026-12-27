@@ -463,7 +463,9 @@ function renderShape(e, ctx) {
     if (ov && sink.length && sh.type !== 'container') out.push(`<g opacity="${r1(ov.opacity * 100) / 100}">${sink.join('')}</g>`);
     else if (ov) out.push(...sink);
   };
-  if (e.item?.shape) draw(e.item.shape, [1, 0, 0, 0, 1, 0]);
+  // a text box grown to fit its text (js/layout.js shapeLayout) is stretched downwards as a whole, a turned or round
+  // one too [관찰: 한글 뷰어]
+  if (e.item?.shape) draw(e.item.shape, [1, 0, 0, 0, e.grow || 1, 0]);
   return out.join('');
 }
 

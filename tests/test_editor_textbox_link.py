@@ -334,3 +334,19 @@ def test_a_new_text_box_without_a_link_has_none(server, tmp_path, hwp):
     check(path, hwp)
     (box,) = shapes_of(load(path.read_bytes()).export())
     assert "link" not in box["shape"]["text"]
+
+
+@FORMATS
+def test_a_box_of_protected_size_is_read_as_one(server, tmp_path, hwp):  # noqa: F811
+    """크기 보호 keeps a box at its size even when its text overflows (the editor's layout), so both readers say so."""
+    path = two_boxes(server, tmp_path, False)
+    with zipfile.ZipFile(path) as z:
+        parts = [(i, z.read(i.filename)) for i in z.infolist()]
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for info, data in parts:
+            if info.filename == "Contents/section0.xml":
+                data = data.replace(b'protect="0"', b'protect="1"')
+            z.writestr(info, data)
+    data = hwpx_to_hwp(out.getvalue()) if hwp else out.getvalue()
+    assert [bool(b.get("sizeLocked")) for b in shapes_of(load(data).export())] == [True, True]
