@@ -130,6 +130,7 @@ const ribbonUi = buildRibbon({ registry, ribbon: $('#ribbon'), formatRow: $('#fo
 const menubarUi = buildMenubar({ registry, bar: $('#menubar') });
 setupMasterUi({ editor, registry });
 window.registry = registry;
+editor.onNotice = m => toast(m);
 setupMacroUi({ editor, registry, toast: (m, k) => toast(m, k) }); // 매크로 (js/macro.js); toast is a function declaration
 window.ribbonUi = ribbonUi;
 window.menubarUi = menubarUi;

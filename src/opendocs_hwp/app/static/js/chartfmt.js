@@ -4,6 +4,7 @@
 // in cmd-layout.js), the context menu of a chart.
 
 import { chartSvg, PALETTES, PALETTE, normChart } from './chartsvg.js';
+import { viewOf } from './chart3d.js';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -35,6 +36,7 @@ export function openChartFormatDialog(editor, item) {
   document.getElementById('chart-format-dialog')?.remove();
   const orig = normChart(item.chart);
   const m = clone(item.chart);
+  if (m.is3d) m.view3d = viewOf(m);
   const locked = !!item.chart.legacy;
   const preview = h('div', { id: 'cf-preview', class: 'ch-preview' });
   const err = h('div', { id: 'cf-error', class: 'dlg-error', role: 'alert' });
@@ -124,8 +126,8 @@ export function openChartFormatDialog(editor, item) {
   const serSel = h('select', { id: 'cf-ser-index' });
   m.series.forEach((s, k) => serSel.append(h('option', { value: String(k), text: s.name || `계열 ${k + 1}` })));
   const pie = m.type === 'pie' || m.type === 'doughnut';
-  const lineKind = k => ['line', 'scatter', 'stock'].includes(m.type === 'col' || m.type === 'bar' || m.type === 'line' || m.type === 'area' ? (m.series[k].kind || m.type) : m.type)
-    || (m.type === 'radar' && m.style !== 'filled');
+  const lineKind = k => !m.is3d && ['line', 'scatter', 'stock'].includes(m.type === 'col' || m.type === 'bar' || m.type === 'line' || m.type === 'area' ? (m.series[k].kind || m.type) : m.type)
+    || (!m.is3d && m.type === 'radar' && m.style !== 'filled');
   const buildSeries = () => {
     serPane.textContent = '';
     const k = Number(serSel.value || 0);
@@ -139,19 +141,20 @@ export function openChartFormatDialog(editor, item) {
       if (m.type !== 'radar') serPane.append(sel(`${p}.smooth`, '선 모양', [['', '기본'], ['true', '곡선'], ['false', '직선']], { to: v => (v === '' ? null : v === 'true'), from: v => (v === null || v === undefined ? '' : String(v)) }));
     }
     if (pie) serPane.append(number(`${p}.explosion`, '조각 떼어내기', { min: 0, max: 400, unit: '%' }));
-    if (m.series.length > 1 && ['col', 'bar', 'line', 'area'].includes(m.type) && !locked && m.type !== 'bar') {
+    if (m.series.length > 1 && ['col', 'bar', 'line', 'area'].includes(m.type) && !locked && m.type !== 'bar' && !m.is3d) {
       serPane.append(sel(`${p}.kind`, '종류', [['col', '세로 막대'], ['line', '꺾은선'], ['area', '영역']], { to: v => v, from: v => v || m.type }),
         sel(`${p}.axis`, '값 축', [['', '첫째 축'], ['secondary', '보조 축']], { to: v => v || null }));
     }
   };
   serSel.addEventListener('input', buildSeries);
   const chartLevel = [];
-  if (m.type === 'col' || m.type === 'bar') chartLevel.push(number('gapWidth', '막대 간격', { min: 0, max: 500, unit: '%' }), number('overlap', '막대 겹침', { min: -100, max: 100, unit: '%' }));
-  if (pie) chartLevel.push(number('firstSliceAng', '첫째 조각 각도', { min: 0, max: 360, unit: '°' }));
+  if (m.type === 'col' || m.type === 'bar') chartLevel.push(number('gapWidth', '막대 간격', { min: 0, max: 500, unit: '%' }));
+  if ((m.type === 'col' || m.type === 'bar') && !m.is3d) chartLevel.push(number('overlap', '막대 겹침', { min: -100, max: 100, unit: '%' }));
+  if (pie && !m.is3d) chartLevel.push(number('firstSliceAng', '첫째 조각 각도', { min: 0, max: 360, unit: '°' }));
   if (m.type === 'doughnut') chartLevel.push(number('holeSize', '구멍 크기', { min: 10, max: 90, unit: '%' }));
   if (m.type === 'bubble') chartLevel.push(number('bubbleScale', '거품 크기', { min: 0, max: 300, unit: '%' }));
   const posKey = ['pie', 'doughnut'].includes(m.type) ? 'pie' : ['line', 'scatter', 'bubble'].includes(m.type) ? 'line' : 'col';
-  const lblPos = (m.type === 'doughnut' || m.type === 'area' || m.type === 'radar' || m.type === 'stock') ? [['', '기본']]
+  const lblPos = ((m.is3d && !pie) || m.type === 'surface' || m.type === 'doughnut' || m.type === 'area' || m.type === 'radar' || m.type === 'stock') ? [['', '기본']]
     : (LABEL_POS_BY[posKey].filter(v => !(m.grouping !== 'clustered' && v === 'outEnd')).map(v => [v, LABEL_POS_NAMES[v]]));
   panels.series = [
     row('계열', serSel), serPane,
@@ -172,9 +175,22 @@ export function openChartFormatDialog(editor, item) {
     });
     palettes.append(b);
   });
+  // -- 3차원
+  if (m.is3d) {
+    const flat = m.type === 'pie';
+    panels.view = [
+      number('view3d.rotX', flat ? '기울기 (10~90°)' : '상하 회전', { min: -90, max: 90, unit: '°' }),
+      number('view3d.rotY', flat ? '첫째 조각 각도' : '좌우 회전', { min: 0, max: 360, unit: '°' }),
+    ];
+    if (!flat) panels.view.push(check('view3d.rAngAx', '직각 축 (원근 없음)'), number('view3d.perspective', '원근', { min: 0, max: 240 }),
+      number('view3d.depthPercent', '깊이', { min: 20, max: 2000, unit: '%' }), number('view3d.hPercent', '높이 (빈 칸: 자동)', { min: 5, max: 500, unit: '%' }));
+    if (m.type === 'col' || m.type === 'bar') panels.view.push(sel('shape', '막대 모양', [['box', '상자'], ['cylinder', '원통'], ['cone', '원뿔'], ['coneToMax', '원뿔 (최댓값까지)'], ['pyramid', '피라미드'], ['pyramidToMax', '피라미드 (최댓값까지)']], { from: v => v || 'box' }),
+      number('gapDepth', '앞뒤 간격', { min: 0, max: 500, unit: '%' }));
+  }
   panels.colors = [h('p', { text: '색 구성표를 누르면 계열(원형은 조각) 색이 차례로 바뀝니다.' }), palettes];
 
   const tabs = [['area', '영역·제목·범례'], ['axes', '축'], ['series', '계열·레이블'], ['colors', '색 구성표']];
+  if (m.is3d) tabs.push(['view', '3차원']);
   const bar = h('div', { class: 'cf-tabs', role: 'tablist' });
   const body = h('div', { class: 'cf-body' });
   const show = name => {
@@ -188,7 +204,6 @@ export function openChartFormatDialog(editor, item) {
   const dlg = h('dialog', { id: 'chart-format-dialog', class: 'fmt-dialog ch-dialog cf-dialog' });
   const form = h('form', { method: 'dialog' }, h('h2', { text: '차트 모양' }),
     locked ? h('p', { class: 'ch-note', text: '이 차트는 구형 한글 형식입니다. 모양을 바꿀 수 없습니다.' }) : '',
-    item.chart.is3d ? h('p', { class: 'ch-note', text: '3차원 차트입니다. 평면으로 그려 보입니다.' }) : '',
     bar, body, preview, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', id: 'chart-format-cancel', text: '취소' }),
       locked ? '' : h('button', { type: 'submit', id: 'chart-format-ok', class: 'primary', text: '설정' })));
@@ -200,7 +215,7 @@ export function openChartFormatDialog(editor, item) {
   refresh();
   form.addEventListener('submit', ev => {
     ev.preventDefault();
-    if (JSON.stringify(normChart(m)) !== JSON.stringify(orig)) editor.setChart(item.c, m);
+    if (!editor.readOnly && JSON.stringify(normChart(m)) !== JSON.stringify(orig)) editor.setChart(item.c, m);
     dlg.close();
   });
   dlg.querySelector('#chart-format-cancel').addEventListener('click', () => dlg.close());

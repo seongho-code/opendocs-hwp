@@ -7,6 +7,7 @@ import * as T from './tables.js';
 import * as X from './tables3.js';
 import { h, row, select, number, open as openDialog } from './dlgkit.js';
 import { defaultChart, newChartItem } from './chart.js';
+import { inventory, newTableId } from './chartlink.js';
 
 export const LISTS_KEY = 'opendocs-hwp.fillLists';
 const BODY = /^s\d+$/;
@@ -115,7 +116,7 @@ const methods = {
 
   // 표로 차트 만들기: a chart of `type` ('col' | 'bar' | 'line' | 'pie') in a new paragraph right after the table's
   // paragraph, selected. {byRow}: the rows are the series. Returns true or a message.
-  chartFromTable({ type = 'col', byRow = false, title = '' } = {}) {
+  chartFromTable({ type = 'col', byRow = false, title = '', link = true } = {}) {
     const data = this.tableChartData({ byRow });
     if (data.error) return data.error;
     if (!['col', 'bar', 'line', 'pie'].includes(type)) return '알 수 없는 차트 종류입니다.';
@@ -123,7 +124,18 @@ const methods = {
     const chart = { ...defaultChart(type), title: String(title).slice(0, 200), categories: data.categories, series: data.series };
     if (type === 'pie') chart.series = chart.series.slice(0, 1);
     const paras = M.paragraphsOf(this.doc, cr.parent.list).slice();
-    const p = paras[cr.parent.para];
+    let p = paras[cr.parent.para];
+    if (link) { // the chart follows the table: the table needs an id the files keep
+      let tid = cr.table.tid;
+      if (!tid) {
+        tid = newTableId(new Set(inventory(this.doc).tables.map(t => t.tid)));
+        const items = p.items.slice();
+        items[cr.parent.item] = { ...items[cr.parent.item], tid };
+        p = { ...p, items };
+        paras[cr.parent.para] = p;
+      }
+      chart.link = { table: tid, ...data.range, byRow };
+    }
     const item = newChartItem(p.ecs, chart);
     const made = { ps: p.ps, st: p.st, pageBreak: false, columnBreak: false, ecs: p.ecs, items: [item], tmp: M.newTmp() };
     paras.splice(cr.parent.para + 1, 0, made);
@@ -275,6 +287,8 @@ export function openChartFromTableDialog(editor) {
   const by = select('tc-by', [['col', '열마다 한 계열'], ['row', '줄마다 한 계열']], 'col');
   const title = h('input', { id: 'tc-title', type: 'text', maxlength: '200', spellcheck: 'false', autocomplete: 'off' });
   const info = h('div', { class: 'info', id: 'tc-info' });
+  const linked = h('input', { id: 'tc-link', type: 'checkbox' });
+  linked.checked = true;
   const show = () => {
     const d = editor.tableChartData({ byRow: by.value === 'row' });
     const pie = type.value === 'pie';
@@ -282,10 +296,10 @@ export function openChartFromTableDialog(editor) {
   };
   const dlg = openDialog(editor, {
     id: 'tablechart-dialog', title: '표로 차트 만들기', okLabel: '만들기',
-    rows: [row('종류', type), row('계열', by), row('제목', title),
+    rows: [row('종류', type), row('계열', by), row('제목', title), h('label', { class: 'row inline' }, linked, ' 표의 값이 바뀌면 차트도 바꾸기'),
       h('p', { class: 'info', text: '첫째 줄과 첫째 칸을 이름으로 쓰고, 나머지 숫자로 차트를 만들어 표 바로 뒤에 넣습니다. 셀 블록이 있으면 블록만 씁니다.' }), info],
     onApply: () => {
-      const r = editor.chartFromTable({ type: type.value, byRow: by.value === 'row', title: title.value });
+      const r = editor.chartFromTable({ type: type.value, byRow: by.value === 'row', title: title.value, link: linked.checked });
       return r === true ? '' : r;
     },
   });

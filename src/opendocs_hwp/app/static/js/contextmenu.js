@@ -138,6 +138,10 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     sep();
     add('chart', editor.selectedChart?.() ? '차트 데이터 편집…' : '차트 넣기…', () => editor.openChartDialog());
     if (editor.selectedChart?.()) add('chart-format', '차트 모양…', () => editor.openChartFormat());
+    if (editor.selectedChart?.()?.item.chart.link) {
+      add('chart-refresh', '표에서 새로 고침', () => editor.refreshChart());
+      add('chart-unlink', '표와 연결 끊기', () => editor.unlinkChart());
+    }
   }
 
   if (typeof editor.playVideo === 'function') {

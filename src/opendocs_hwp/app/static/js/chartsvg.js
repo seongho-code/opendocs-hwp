@@ -1,7 +1,10 @@
 // Drawing a chart (차트) from its model as SVG, and the small pure helpers around it (number formats, scales, colour
-// schemes). No DOM: tests/chart_check.mjs runs it with node. The model is described in opendocs_hwp/chart.py.
+// schemes). No DOM: tests/chart_check.mjs runs it with node. The model is described in opendocs_hwp/chart.py; 3-D charts
+// are drawn by chart3d.js.
 //
 // Units: HWPUNIT, so 100 units = 1 pt. The chart is drawn in a w x h box with its origin at the top left.
+
+import { chart3dSvg, surfaceBands, bandName } from './chart3d.js';
 
 export const PALETTE = ['#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5', '#70ad47', '#264478', '#9e480e', '#636363', '#997300'];
 // The colour schemes of the 차트 모양 dialog (the same list is in opendocs_hwp/chart.py).
@@ -197,7 +200,7 @@ export const seriesColor = (chart, k) => {
 };
 export const pointColor = (chart, s, i) => s.pointColors?.[i] || PALETTE[i % PALETTE.length];
 
-function tw(text, fs) {
+export function tw(text, fs) {
   let w = 0;
   for (const ch of String(text)) w += ch.codePointAt(0) > 0x2e7f ? fs : fs * 0.56;
   return w;
@@ -272,7 +275,8 @@ export function chartSvg(model, w, h, family = 'sans-serif') {
   }
   // legend
   const entries = [];
-  if (pie) chart.categories.forEach((c, i) => entries.push({ t: c, color: pointColor(chart, chart.series[0] || {}, i), kind: 'area' }));
+  if (kind === 'surface') surfaceBands(chart).forEach(b => entries.push({ t: bandName(b), color: b.color, kind: 'area' }));
+  else if (pie) chart.categories.forEach((c, i) => entries.push({ t: c, color: pointColor(chart, chart.series[0] || {}, i), kind: 'area' }));
   else chart.series.forEach((sr, k) => entries.push({ t: sr.name, color: seriesColor(chart, k), kind: sr.kind, marker: sr.marker, line: kind === 'scatter' || kind === 'radar' && chart.style !== 'filled' || kind === 'stock' ? 'line' : null }));
   const ls = (chart.legendSize || 10) * PT;
   let plotBox = null;
@@ -311,13 +315,14 @@ export function chartSvg(model, w, h, family = 'sans-serif') {
   const frame = (x, y, ww, hh) => ((paFill || paLine) && ww > 0 && hh > 0
     ? `<rect data-part="plot-area" x="${r1(x)}" y="${r1(y)}" width="${r1(ww)}" height="${r1(hh)}" fill="${paFill || 'none'}"${paLine ? ` stroke="${paLine}" stroke-width="${r1((pa.lineWidth || 0.75) * PT)}"${dashAttr(pa.dash, (pa.lineWidth || 0.75) * PT)}` : ''}/>` : '');
   const ctx = { chart, font, text, frame, plotBox, family };
+  if (kind === 'surface' || (chart.is3d && (pie || LINE_KINDS.includes(kind)))) return s + chart3dSvg(ctx, x0, y0, x1, y1);
   if (pie) return s + pieSvg(ctx, x0, y0, x1, y1);
   if (kind === 'radar') return s + radarSvg(ctx, x0, y0, x1, y1);
   return s + cartesianSvg(ctx);
 }
 
 // The text of one data label.
-function labelText(chart, sr, i, v, total) {
+export function labelText(chart, sr, i, v, total) {
   const o = chart.labelOpts;
   const parts = [];
   if (o.series) parts.push(sr.name);

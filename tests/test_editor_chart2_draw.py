@@ -68,7 +68,7 @@ CHARTS = {
     "fmt-pie": chart("pie", labels=True, labelOpts={"value": False, "percent": True, "category": True, "series": False, "pos": "outEnd"},
                      firstSliceAng=90, series={0: {"explosion": 20}}),
     "fmt-doughnut": chart("doughnut", holeSize=70),
-    "3d-flat": CH.normalize(CH.default_chart("col") | {"is3d": True, "readonlyType": True}),
+    "3d-flat": CH.normalize(CH.default_chart("col") | {"is3d": True}),
 }
 
 
@@ -108,7 +108,7 @@ def test_structure_per_kind(drawn):
     assert drawn["stock-hlc"]["line"] >= 5 and drawn["stock-ohlc"]["rect"] >= 5 + 1
     assert drawn["combo"]["rect"] >= 8 and drawn["combo"]["path"] >= 1  # bars and the line on the second axis
     assert any(t == "보조" for t in drawn["combo"]["texts"])
-    assert drawn["3d-flat"]["rect"] == drawn["col"]["rect"]
+    assert "walls" in drawn["3d-flat"]["parts"] and drawn["3d-flat"]["path"] >= 3 * 12  # three faces of each of 12 columns
 
 
 def test_formatting_shows_in_the_drawing(drawn):

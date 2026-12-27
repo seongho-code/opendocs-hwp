@@ -26,6 +26,7 @@ import { installLineNumbers } from './linenumber.js';
 import { installEquations } from './equation.js';
 import { installForms } from './forms.js';
 import { installCharts } from './chart.js';
+import { syncCharts } from './chartlink.js';
 import { installVideo } from './video.js';
 import { installMarks } from './marks.js';
 import { installDocFields } from './docfields.js';
@@ -156,6 +157,9 @@ export class Editor {
     if (this.previewing) return; // 메일 머지 미리 보기 is read-only
     if (this.recording && !noTrack) ({ doc, sel } = this.recordEdit(doc, sel)); // 변경 내용 기록 (js/track.js)
     this.trackDir = null;
+    const linked = syncCharts(this.doc, doc); // charts that follow a table (js/chartlink.js)
+    doc = linked.doc;
+    if (linked.broken) this.onNotice?.('표가 지워져 차트와의 연결이 끊겼습니다. 차트의 데이터는 그대로 둡니다.');
     const now = Date.now();
     const canMerge = merge && this.lastEdit && this.lastEdit.kind === merge && now - this.lastEdit.time < 1500 &&
       this.lastEdit.doc === this.doc;

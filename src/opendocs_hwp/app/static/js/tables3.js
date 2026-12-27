@@ -535,6 +535,20 @@ export function numberFormatPlan(cells, opts) {
 
 const clean = (s, limit) => [...String(s)].filter(ch => ch.charCodeAt(0) >= 32 || ch === '\t').join('').replace(/\s+/g, ' ').trim().slice(0, limit);
 
+// A number of a chart's data as written in a cell: "1,234.5", "(7)", "₩1,000", "-$3", "45%", "12원"; else null. (A
+// percentage is the number that is written.)
+export function parseChartNumber(text) {
+  const t = String(text).trim();
+  const plain = parseNumber(t);
+  if (plain !== null) return plain;
+  const m = NUM_TEXT.exec(t.replace(/^([+-])([₩$€£¥￦])/, '$2$1'));
+  if (!m) return null;
+  const [, , open, , sign, intRaw, fracRaw, close] = m;
+  if (!open !== !close || (intRaw.includes(',') && !/^\d{1,3}(,\d{3})+$/.test(intRaw))) return null;
+  const v = Number(`${sign}${intRaw.replace(/,/g, '')}${fracRaw || ''}`);
+  return Number.isFinite(v) ? (open ? -v : v) : null;
+}
+
 // The data of a chart made from the table (or the block): the first row and the first column are labels.
 // opts.byRow: the rows are the series. -> {categories, series: [{name, values, color: null}]} or {error}
 export function chartData(t, rect, { byRow = false } = {}) {
@@ -556,7 +570,7 @@ export function chartData(t, rect, { byRow = false } = {}) {
     for (let q = 1; q < cols; q++) {
       const text = cellText(at(y, q)).trim();
       if (text === '') { line.push(null); continue; }
-      const v = parseNumber(text);
+      const v = parseChartNumber(text);
       if (v === null || Math.abs(v) >= 1e15) {
         return { error: `숫자가 아닌 값이 있어 차트를 만들 수 없습니다: "${clean(text, 20)}" (${r.r0 + y + 1}째 줄, ${r.c0 + q + 1}째 칸)` };
       }
@@ -578,5 +592,5 @@ export function chartData(t, rect, { byRow = false } = {}) {
     series = colLabels.map((s, q) => ({ name: s || `계열 ${q + 1}`, values: grid.map(line => line[q]), color: null }));
   }
   if (categories.length > 500 || series.length > 50) return { error: '차트에는 항목 500개, 계열 50개까지 넣을 수 있습니다.' };
-  return { categories, series };
+  return { categories, series, range: r };
 }

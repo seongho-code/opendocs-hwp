@@ -156,18 +156,20 @@ def test_stock_chart_with_open_has_up_down_bars():
     assert b"<c:upDownBars>" in xml and len(CH.parse_chart(xml)["series"]) == 4
 
 
-def test_3d_charts_are_read_flat_and_keep_their_kind():
+def test_a_surface_chart_keeps_its_kind_and_a_3d_column_chart_can_change():
     xml = CH.build_chart_xml(CH.default_chart("col"))
     xml3 = xml.replace(b"barChart>", b"bar3DChart>").replace(b"<c:varyColors", b"<c:varyColors", 1)
     m = CH.parse_chart(xml3)
-    assert m["type"] == "col" and m["is3d"] is True and m["readonlyType"] is True
+    assert m["type"] == "col" and m["is3d"] is True and m["readonlyType"] is False
     new = copy.deepcopy(m)
-    new["title"] = "평면"
+    new["title"] = "입체"
     out = CH.apply_chart(xml3, m, OLEA.check_chart(new, m))
-    assert b"bar3DChart" in out and CH.parse_chart(out)["title"] == "평면"
-    new["type"] = "line"
+    assert b"bar3DChart" in out and CH.parse_chart(out)["title"] == "입체"
+    surface = xml.replace(b"<c:barChart>", b"<c:surfaceChart>").replace(b"</c:barChart>", b"</c:surfaceChart>")
+    s = CH.parse_chart(surface)
+    assert s["type"] == "surface" and s["is3d"] is True and s["readonlyType"] is True
     with pytest.raises(Exception):
-        OLEA.check_chart(new, m)
+        OLEA.check_chart(dict(s, type="line"), s)
 
 
 # -- the library: formatting settings, in place ----------------------------------------------
@@ -480,7 +482,7 @@ def test_bad_series_settings_are_refused_with_400(server, tmp_path, hwp, change)
 
 
 @FORMATS
-def test_3d_chart_in_a_file_is_shown_flat_and_formatting_is_patched(server, tmp_path, hwp):
+def test_3d_chart_in_a_file_is_patched_and_can_change_its_kind(server, tmp_path, hwp):
     path, doc = saved(server, tmp_path, hwp, "col")
     server.shutdown()
     server.server_close()
@@ -505,16 +507,20 @@ def test_3d_chart_in_a_file_is_shown_flat_and_formatting_is_patched(server, tmp_
         pytest.skip("cannot rewrite the compound file here")
     doc = open_doc(server, path)
     c = oles_of(doc["model"])[0]["chart"]
-    assert c["type"] == "col" and c["is3d"] is True and c["readonlyType"] is True
+    assert c["type"] == "col" and c["is3d"] is True and c["readonlyType"] is False
     model = copy.deepcopy(doc["model"])
     oles_of(model)[0]["chart"].update(title="평면", legend="b")
     save(server, doc, model)
     assert b"bar3DChart" in chart_xml(path, hwp)
     c = first_chart_model(path, hwp)["chart"]
     assert (c["title"], c["legend"], c["is3d"]) == ("평면", "b", True)
-    model = copy.deepcopy(open_doc(server, path)["model"])
-    oles_of(model)[0]["chart"]["type"] = "line"
-    save(server, open_doc(server, path), model, expect=400)
+    doc = open_doc(server, path)
+    model = copy.deepcopy(doc["model"])
+    oles_of(model)[0]["chart"]["type"] = "line"  # the series follow; it becomes 3-D lines
+    save(server, doc, model)
+    assert b"line3DChart" in chart_xml(path, hwp)
+    c = first_chart_model(path, hwp)["chart"]
+    assert (c["type"], c["is3d"], c["title"]) == ("line", True, "평면")
 
 
 def test_stacking_a_clustered_chart_sets_overlap_100_and_going_back_clears_it():

@@ -180,10 +180,10 @@ def test_ole_samples_are_drawn_selected_and_resized(server, chrome, tmp_path, na
     assert chrome.js("!!editor.selectedObject()")
     assert chrome.js("document.querySelectorAll('.overlay rect.pic-handle').length") == 8
     if c.get("chart"):
-        # the old chart format is shown but its dialog is read-only
+        # the old chart format is shown; it is edited only after converting it
         chrome.key("Enter")
         chrome.wait("!!document.querySelector('#chart-dialog[open]')")
-        assert chrome.js("document.querySelector('#chart-dialog-ok') === null")
+        assert chrome.js("document.querySelector('#chart-dialog-ok').hidden") is True  # until it is converted
         chrome.js("document.querySelector('#chart-dialog-cancel').click()")
         chrome.wait("!document.querySelector('#chart-dialog[open]')")
     chrome.drag(box["x"] + box["w"], box["y"] + box["h"], box["x"] + box["w"] - 30, box["y"] + box["h"] - 30)

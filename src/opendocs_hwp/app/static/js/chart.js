@@ -1,8 +1,8 @@
 // Charts (차트) and OLE objects in the editor: drawing a chart from its data as SVG, the 차트 데이터 dialog (type, title,
 // legend, data labels and the data table) and 차트 넣기.
 //
-// A chart is an object item of `kind: 'ole'` with `chart: {type, grouping, title, legend, labels, categories, series,
-// readonlyType, legacy}` (see app/ole.py and opendocs_hwp/chart.py). Objects of this kind are laid out and selected like
+// A chart is an object item of `kind: 'ole'` with `chart: {type, grouping, is3d, view3d, title, legend, labels,
+// categories, series, link, readonlyType, legacy}` (see app/ole.py and opendocs_hwp/chart.py). Objects of this kind are laid out and selected like
 // pictures (layout.js emits them as 'picture' entries), so moving, resizing and placing needs no code here; this file
 // draws them (`renderOleEntry`, called by render.js) and edits the data. Other OLE objects draw their preview picture
 // (`item.src`, made by the server from the object's metafile or bitmap).
@@ -16,6 +16,8 @@ import { fontStack } from './fonts.js';
 import { openChartFormatDialog } from './chartfmt.js';
 
 import { chartSvg, PALETTE, PALETTES, fmt, niceScale, normChart } from './chartsvg.js';
+import { defaultView } from './chart3d.js';
+import { inventory, findTable, linkData, applyData, replaceItem, newTableId, cellValue } from './chartlink.js';
 
 export { chartSvg, PALETTE, PALETTES, fmt, niceScale };
 // [value, label, type, style]: the kinds of the 종류 list
@@ -29,6 +31,8 @@ export const CHART_KINDS = [
   ['bubble', '거품형', 'bubble', ''], ['stock', '주식형 (고가·저가·종가)', 'stock', ''], ['combo', '콤보 (막대+꺾은선)', 'col', ''],
 ];
 export const CHART_TYPES = CHART_KINDS.map(([v, l]) => [v, l]);
+export const TYPES_3D = ['col', 'bar', 'line', 'area', 'pie']; // kinds with a 3-D form
+const SHAPES = [['box', '상자'], ['cylinder', '원통'], ['cone', '원뿔'], ['coneToMax', '원뿔 (최댓값까지)'], ['pyramid', '피라미드'], ['pyramidToMax', '피라미드 (최댓값까지)']];
 const LEGENDS = [['', '없음'], ['r', '오른쪽'], ['l', '왼쪽'], ['t', '위'], ['b', '아래'], ['tr', '오른쪽 위']];
 const DEFAULT_W = 32250; // 113.8 mm, 한글's default chart size
 const DEFAULT_H = 18750;
@@ -93,6 +97,57 @@ const methods = {
     return true;
   },
 
+  // {linked, table: the table item or null} of a chart model.
+  chartLinkState(chart) {
+    return { linked: !!chart?.link, table: chart?.link ? findTable(this.doc, chart.link.table) : null };
+  },
+
+  // 표와 연결 끊기 of the selected chart (the data stay).
+  unlinkChart() {
+    const sel = this.selectedChart();
+    if (!sel || !sel.item.chart.link || this.readOnly) return false;
+    return this.setChart(sel.item.c, { ...sel.item.chart, link: null });
+  },
+
+  // 표에서 새로 고침 of the selected chart. -> true or a message
+  refreshChart() {
+    const sel = this.selectedChart();
+    if (!sel || !sel.item.chart.link || this.readOnly) return false;
+    const table = findTable(this.doc, sel.item.chart.link.table);
+    const data = table && linkData(table, sel.item.chart.link);
+    if (!data) {
+      const message = table ? '연결한 범위에 읽을 데이터가 없습니다.' : '연결한 표를 찾을 수 없습니다.';
+      this.onNotice?.(message);
+      return message;
+    }
+    return this.setChart(sel.item.c, applyData(sel.item.chart, data));
+  },
+
+  // The tables of the body a chart can be linked to: [{c, label}].
+  linkableTables() {
+    return inventory(this.doc).tables.filter(t => /^s\d+$/.test(M.indexOf(this.doc).ctrls.get(t.c)?.list || '') && t.rows >= 2 && t.cols >= 2)
+      .map((t, i) => {
+        const first = t.lists.map(cellValue).map(s => s.trim()).find(Boolean) || '';
+        return { c: t.c, label: `표 ${i + 1} (${t.rows}줄 ${t.cols}칸)${first ? ` ${first.slice(0, 20)}` : ''}` };
+      });
+  },
+
+  // `chart` linked to the whole table of control `tableCtrl`, with its data, set on the chart `ctrl` (one undo step).
+  linkChart(ctrl, chart, tableCtrl, byRow) {
+    const at = M.indexOf(this.doc).ctrls.get(tableCtrl);
+    if (!at || this.readOnly) return false;
+    const table = M.paragraphsOf(this.doc, at.list)[at.para].items[at.item];
+    const tid = table.tid || newTableId(new Set(inventory(this.doc).tables.map(t => t.tid)));
+    const link = { table: tid, r0: 0, c0: 0, r1: table.rows - 1, c1: table.cols - 1, byRow: !!byRow };
+    const data = linkData(table, link);
+    if (!data) return false;
+    const linked = applyData({ ...chart, link }, data);
+    let doc = table.tid ? this.doc : replaceItem(this.doc, tableCtrl, it => ({ ...it, tid }));
+    doc = replaceItem(doc, ctrl, it => ({ ...it, chart: cloneChart(linked) }));
+    this.commit(doc, this.sel);
+    return true;
+  },
+
   // Insert a new chart at the caret (replacing the selection); the chart ends up selected.
   insertChart(chart) {
     const { doc, pos } = this.withoutSelection();
@@ -113,7 +168,7 @@ const methods = {
   // 계열과 항목 바꾸기 of the selected chart (one undo step).
   swapChartData() {
     const sel = this.selectedChart();
-    if (!sel || sel.item.chart.legacy || sel.item.chart.readonlyType || ['pie', 'doughnut', 'stock', 'bubble'].includes(sel.item.chart.type)) return false;
+    if (!sel || sel.item.chart.legacy || sel.item.chart.link || sel.item.chart.readonlyType || ['pie', 'doughnut', 'stock', 'bubble'].includes(sel.item.chart.type)) return false;
     return this.setChart(sel.item.c, swapRowsColumns(sel.item.chart));
   },
 
@@ -139,6 +194,35 @@ export function kindValue(c) {
   return c.type;
 }
 
+// The chart made 3-D or flat again; data, names and colours stay.
+export function set3D(chart, on) {
+  const c = cloneChart(chart);
+  if (on === !!c.is3d) return c;
+  if (on) {
+    if (!TYPES_3D.includes(c.type)) return c;
+    const combo = c.series.some(s => s.kind && s.kind !== c.type);
+    c.series.forEach(s => { delete s.axis; if (combo || s.kind) s.kind = c.type; });
+    if (c.axes) delete c.axes.val2;
+    c.is3d = true;
+    c.view3d = defaultView(c.type);
+    c.shape = c.type === 'col' || c.type === 'bar' ? 'box' : null;
+    c.gapDepth = null;
+    c.overlap = null;
+    if (c.type === 'line') c.grouping = 'clustered';
+    if (c.type === 'pie') { c.series = c.series.slice(0, 1); c.view3d.rotY = c.firstSliceAng || 0; c.firstSliceAng = null; }
+    else if (c.labelOpts) c.labelOpts.pos = '';
+  } else {
+    if (c.type === 'pie') c.firstSliceAng = Math.round(((c.view3d?.rotY || 0) % 360 + 360) % 360);
+    c.is3d = false;
+    c.view3d = null;
+    c.shape = null;
+    c.gapDepth = null;
+    if (c.grouping === 'standard') c.grouping = 'clustered';
+    if ((c.type === 'col' || c.type === 'bar') && c.grouping !== 'clustered') c.overlap = 100;
+  }
+  return c;
+}
+
 // The model turned into the kind `value` of CHART_KINDS: the data are kept where they fit the kind.
 export function convertKind(chart, value) {
   const c = cloneChart(chart);
@@ -161,6 +245,14 @@ export function convertKind(chart, value) {
   if (value === 'combo') c.series.forEach((s, k) => { s.kind = k === c.series.length - 1 && c.series.length > 1 ? 'line' : 'col'; });
   else if (['col', 'bar', 'line', 'area'].includes(type)) c.series.forEach(s => { s.kind = type; });
   c.axes = defaultAxesFor(c, chart);
+  if (c.is3d) {
+    if (value === 'combo' || !TYPES_3D.includes(type)) return set3D(c, false);
+    if (type === 'line') c.grouping = 'clustered';
+    else if (c.grouping === 'standard' && type !== 'col' && type !== 'bar') c.grouping = 'clustered';
+    c.shape = type === 'col' || type === 'bar' ? c.shape || 'box' : null;
+    if ((type === 'pie') !== (chart.type === 'pie')) c.view3d = defaultView(type);
+    if (type !== 'pie' && c.labelOpts) c.labelOpts.pos = '';
+  }
   return c;
 }
 
@@ -208,9 +300,20 @@ export function swapRowsColumns(chart) {
 export function openChartDialog(editor, item, type = 'col') {
   document.getElementById('chart-dialog')?.remove();
   const orig = item ? item.chart : defaultChart(type);
-  const legacy = !!orig.legacy;
+  let legacy = !!orig.legacy; // until the user converts it
   let model = cloneChart(orig);
-  const locked = !!(orig.readonlyType && item);
+  let locked = !!(orig.readonlyType && item);
+  const readOnly = !!editor.readOnly;
+  let link = orig.link || null;
+  const tables = item ? editor.linkableTables() : [];
+  let connectTo = null; // a table chosen in this dialog (it gets an id when the dialog is applied)
+  const tableNow = () => {
+    if (!link) return null;
+    if (!connectTo) return findTable(editor.doc, link.table);
+    const at = M.indexOf(editor.doc).ctrls.get(connectTo);
+    return at ? M.paragraphsOf(editor.doc, at.list)[at.para].items[at.item] : null;
+  };
+  const fed = () => !!tableNow(); // the data come from the table and are edited there
   const typeSel = h('select', { id: 'ch-type', disabled: locked });
   for (const [v, label] of CHART_TYPES) typeSel.append(h('option', { value: v, text: label }));
   if (!CHART_TYPES.some(([v]) => v === kindValue(model))) typeSel.append(h('option', { value: kindValue(model), text: model.type === 'other' ? '기타' : model.type }));
@@ -219,6 +322,13 @@ export function openChartDialog(editor, item, type = 'col') {
   stacked.checked = model.grouping === 'stacked' || model.grouping === 'percent';
   const percent = h('input', { id: 'ch-percent', type: 'checkbox' });
   percent.checked = model.grouping === 'percent';
+  const solid = h('input', { id: 'ch-3d', type: 'checkbox' });
+  solid.checked = !!model.is3d;
+  const depth = h('input', { id: 'ch-depth', type: 'checkbox' });
+  depth.checked = model.grouping === 'standard';
+  const shape = h('select', { id: 'ch-shape' });
+  for (const [v, label] of SHAPES) shape.append(h('option', { value: v, text: label }));
+  shape.value = model.shape || 'box';
   const title = h('textarea', { id: 'ch-title', rows: '1', class: 'ch-title' });
   title.value = model.title || '';
   const legend = h('select', { id: 'ch-legend' });
@@ -247,6 +357,21 @@ export function openChartDialog(editor, item, type = 'col') {
       if (bubble()) s.sizes = [...table.querySelectorAll(`input.ch-size[data-col="${k}"]`)].map(i => i.value);
     });
   }
+  const linkNote = h('p', { class: 'ch-note', id: 'ch-link-note' });
+  const unlink = h('button', { type: 'button', id: 'ch-unlink', text: '표와 연결 끊기' });
+  const refreshData = h('button', { type: 'button', id: 'ch-refresh', text: '새로 고침' });
+  const pick = h('select', { id: 'ch-link-table', 'aria-label': '연결할 표' });
+  for (const t of tables) pick.append(h('option', { value: t.c, text: t.label }));
+  const pickBy = h('select', { id: 'ch-link-by', 'aria-label': '계열의 방향' }, h('option', { value: 'col', text: '열마다 한 계열' }), h('option', { value: 'row', text: '줄마다 한 계열' }));
+  const connect = h('button', { type: 'button', id: 'ch-link', text: '표와 연결' });
+  const linkRow = h('div', { class: 'ch-tools', id: 'ch-link-row' }, unlink, refreshData, pick, pickBy, connect);
+  // the data of the linked table, into the model
+  function pull() {
+    const t = tableNow();
+    const data = t && linkData(t, link);
+    if (data) model = applyData(model, data);
+    return !!data;
+  }
   function numeric() {
     const out = cloneChart(model);
     out.series.forEach(s => {
@@ -256,8 +381,11 @@ export function openChartDialog(editor, item, type = 'col') {
     return out;
   }
   function collect() {
-    const chart = numeric();
-    chart.grouping = stacked.checked && !stacked.disabled ? (percent.checked ? 'percent' : 'stacked') : 'clustered';
+    let chart = numeric();
+    chart.grouping = stacked.checked && !stacked.disabled ? (percent.checked ? 'percent' : 'stacked')
+      : depth.checked && !depth.disabled ? 'standard' : 'clustered';
+    if (locked) chart.grouping = model.grouping;
+    if (chart.is3d && !shape.disabled) chart.shape = shape.value;
     chart.title = title.value;
     chart.legend = legend.value;
     chart.labels = labels.checked;
@@ -265,7 +393,8 @@ export function openChartDialog(editor, item, type = 'col') {
     chart.yTitle = yTitle.value;
     if (isPie() && chart.series.length > 1) chart.series = chart.series.slice(0, 1);
     // stacking sets the bars' overlap with it (100 %); clustered bars go back to 0
-    if (item && chart.grouping !== orig.grouping && ['col', 'bar'].includes(chart.type)) chart.overlap = chart.grouping === 'clustered' ? 0 : 100;
+    if (item && !chart.is3d && chart.grouping !== orig.grouping && ['col', 'bar'].includes(chart.type)) chart.overlap = chart.grouping === 'clustered' ? 0 : 100;
+    if (link || orig.link) chart.link = link;
     return chart;
   }
   function refresh() {
@@ -277,41 +406,57 @@ export function openChartDialog(editor, item, type = 'col') {
       preview.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W * 10} ${H * 10}" width="${W / 8}" height="${H / 8}">` +
         `<rect width="${W * 10}" height="${H * 10}" fill="#fff" stroke="#ccc" stroke-width="20"/>${chartSvg(chart, W * 10, H * 10)}</svg>`;
     }
-    const canStack = ['col', 'bar', 'line', 'area'].includes(model.type);
+    const canStack = ['col', 'bar', 'line', 'area'].includes(model.type) && !(model.is3d && model.type === 'line');
     stacked.disabled = legacy || !canStack || locked;
     percent.disabled = stacked.disabled || !stacked.checked;
     if (!stacked.checked) percent.checked = false;
+    solid.disabled = legacy || locked || !TYPES_3D.includes(model.type) || kindValue(model) === 'combo';
+    solid.checked = !!model.is3d;
+    const bars = model.is3d && (model.type === 'col' || model.type === 'bar');
+    depth.disabled = !bars || locked || stacked.checked;
+    if (stacked.checked) depth.checked = false;
+    depth.parentElement.hidden = !bars;
+    shape.disabled = !bars || locked;
+    shapeRow.hidden = !bars;
+    // the link row
+    const table = tableNow();
+    linkNote.hidden = !link;
+    linkNote.textContent = !link ? '' : table ? '표와 연결된 차트입니다. 데이터는 표에서 고치면 따라 바뀝니다.' : '연결한 표를 찾을 수 없습니다(지워졌습니다). 데이터는 그대로 있습니다.';
+    linkRow.hidden = !item || legacy || readOnly;
+    unlink.hidden = !link;
+    refreshData.hidden = !table;
+    pick.hidden = pickBy.hidden = connect.hidden = !!table || !tables.length || locked;
   }
   function build() {
     table.textContent = '';
     const xy = model.type === 'scatter' || model.type === 'bubble';
     const head = h('tr', {}, h('th', { text: xy ? 'X 값' : '' }));
+    const fixed = legacy || fed(); // the table of values cannot be typed in
     model.series.forEach((s, k) => {
-      const name = h('input', { type: 'text', class: 'ch-name', value: s.name, 'aria-label': `계열 ${k + 1} 이름`, disabled: legacy });
-      const del = h('button', { type: 'button', class: 'ch-del ch-del-col', 'data-col': String(k), title: '이 계열 지우기', text: '×', disabled: legacy || model.series.length <= 1 });
+      const name = h('input', { type: 'text', class: 'ch-name', value: s.name, 'aria-label': `계열 ${k + 1} 이름`, disabled: fixed });
+      const del = h('button', { type: 'button', class: 'ch-del ch-del-col', 'data-col': String(k), title: '이 계열 지우기', text: '×', disabled: fixed || model.series.length <= 1 });
       head.append(h('th', {}, name, del));
       if (bubble()) head.append(h('th', { text: `${s.name} 크기` }));
     });
     table.append(head);
     model.categories.forEach((c, i) => {
       const tr = h('tr', {}, h('th', {},
-        h('input', { type: 'text', class: 'ch-cat', value: c, 'aria-label': `항목 ${i + 1} 이름`, disabled: legacy }),
-        h('button', { type: 'button', class: 'ch-del ch-del-row', 'data-row': String(i), title: '이 항목 지우기', text: '×', disabled: legacy || model.categories.length <= 1 })));
+        h('input', { type: 'text', class: 'ch-cat', value: c, 'aria-label': `항목 ${i + 1} 이름`, disabled: fixed }),
+        h('button', { type: 'button', class: 'ch-del ch-del-row', 'data-row': String(i), title: '이 항목 지우기', text: '×', disabled: fixed || model.categories.length <= 1 })));
       model.series.forEach((s, k) => {
         tr.append(h('td', {}, h('input', {
           type: 'text', inputmode: 'decimal', class: 'ch-val num', 'data-col': String(k), 'data-row': String(i),
-          value: s.values[i] === null || s.values[i] === undefined ? '' : String(s.values[i]), disabled: legacy })));
+          value: s.values[i] === null || s.values[i] === undefined ? '' : String(s.values[i]), disabled: fixed })));
         if (bubble()) tr.append(h('td', {}, h('input', { type: 'text', inputmode: 'decimal', class: 'ch-size num', 'data-col': String(k), 'data-row': String(i),
-          value: s.sizes?.[i] === null || s.sizes?.[i] === undefined ? '' : String(s.sizes[i]), disabled: legacy })));
+          value: s.sizes?.[i] === null || s.sizes?.[i] === undefined ? '' : String(s.sizes[i]), disabled: fixed })));
       });
       table.append(tr);
     });
-    addRow.disabled = legacy || model.categories.length >= MAX_ROWS;
-    addCol.disabled = legacy || model.series.length >= MAX_COLS || isPie() || model.type === 'stock';
-    swap.disabled = legacy || locked || isPie() || model.type === 'stock' || bubble();
+    addRow.disabled = fixed || model.categories.length >= MAX_ROWS;
+    addCol.disabled = fixed || model.series.length >= MAX_COLS || isPie() || model.type === 'stock';
+    swap.disabled = fixed || locked || isPie() || model.type === 'stock' || bubble();
     refresh();
   }
-  build();
   table.addEventListener('input', () => { readInputs(); refresh(); });
   table.addEventListener('click', ev => {
     const b = ev.target.closest('button.ch-del');
@@ -360,7 +505,7 @@ export function openChartDialog(editor, item, type = 'col') {
     build();
   }
   table.addEventListener('paste', ev => {
-    if (legacy) return;
+    if (legacy || fed()) return;
     const target = ev.target.closest?.('input');
     const rows = parseTsv(ev.clipboardData?.getData('text/plain') || '');
     if (!target || !rows.length || (rows.length === 1 && rows[0].length === 1)) return;
@@ -391,23 +536,70 @@ export function openChartDialog(editor, item, type = 'col') {
     let base = model;
     try { base = numeric(); } catch { /* text in a value cell: the old data stay as they are */ }
     model = convertKind(base, typeSel.value);
+    pull();
     build();
   });
-  for (const el of [stacked, percent, title, legend, labels, xTitle, yTitle]) el.addEventListener('input', refresh);
+  solid.addEventListener('input', () => {
+    readInputs();
+    let base = model;
+    try { base = collect(); } catch { /* text in a value cell */ }
+    model = set3D(base, solid.checked);
+    if (!model.is3d) depth.checked = false;
+    shape.value = model.shape || 'box';
+    pull();
+    build();
+  });
+  unlink.addEventListener('click', () => { link = null; connectTo = null; build(); });
+  refreshData.addEventListener('click', () => { if (pull()) build(); else err.textContent = '연결한 범위에 읽을 데이터가 없습니다.'; });
+  connect.addEventListener('click', () => {
+    const at = M.indexOf(editor.doc).ctrls.get(pick.value);
+    if (!at) return;
+    const t = M.paragraphsOf(editor.doc, at.list)[at.para].items[at.item];
+    readInputs();
+    const next = { table: t.tid || 0, r0: 0, c0: 0, r1: t.rows - 1, c1: t.cols - 1, byRow: pickBy.value === 'row' };
+    const data = linkData(t, next);
+    if (!data) { err.textContent = '이 표에는 차트로 만들 데이터가 없습니다.'; return; }
+    try { model = applyData(numeric(), data); } catch { model = applyData(model, data); }
+    connectTo = pick.value;
+    link = next;
+    build();
+  });
+  for (const el of [stacked, percent, depth, shape, title, legend, labels, xTitle, yTitle]) el.addEventListener('input', refresh);
   const row = (label, ...controls) => h('label', { class: 'row' }, h('span', { class: 'lbl', text: label }), ...controls);
   const dlg = h('dialog', { id: 'chart-dialog', class: 'fmt-dialog ch-dialog' });
+  const shapeRow = row('모양', shape);
+  const convert = h('button', { type: 'button', id: 'ch-convert', text: '새 형식으로 바꿔 고치기' });
+  const oldNote = legacy ? h('div', { class: 'ch-note', id: 'ch-old-note' },
+    h('p', { text: '이 차트는 구형 한글 형식입니다. 고치려면 새 형식(OOXML)으로 바꿉니다. 차트 종류는 읽을 수 없어 세로 막대로 옮기며, 모양이 조금 달라질 수 있습니다. 되돌리기를 하면 원래 차트로 돌아갑니다.' }),
+    readOnly ? '' : convert) : '';
+  const ok = h('button', { type: 'submit', id: 'chart-dialog-ok', class: 'primary', text: item ? '설정' : '넣기' });
+  ok.hidden = legacy || readOnly;
   const form = h('form', { method: 'dialog' }, h('h2', { text: item ? '차트 데이터 편집' : '차트 넣기' }),
-    legacy ? h('p', { class: 'ch-note', text: '이 차트는 구형 한글 형식입니다. 데이터를 볼 수만 있고 고칠 수 없습니다.' }) : '',
-    orig.is3d ? h('p', { class: 'ch-note', text: '3차원 차트입니다. 평면으로 그려 보이며 종류는 바꿀 수 없습니다.' }) : '',
+    oldNote, linkNote, linkRow,
     h('div', { class: 'grid' },
-      row('종류', typeSel, h('label', { class: 'inline' }, stacked, ' 누적'), h('label', { class: 'inline' }, percent, ' 100%')),
+      row('종류', typeSel, h('label', { class: 'inline' }, stacked, ' 누적'), h('label', { class: 'inline' }, percent, ' 100%'),
+        h('label', { class: 'inline' }, solid, ' 3차원'), h('label', { class: 'inline' }, depth, ' 앞뒤 배치')),
+      shapeRow,
       row('제목', title),
       row('범례', legend, h('label', { class: 'inline' }, labels, ' 데이터 레이블')),
       row('축 제목', h('label', { class: 'inline' }, 'X', xTitle), h('label', { class: 'inline' }, 'Y', yTitle))),
     h('div', { class: 'ch-tablewrap' }, table), h('div', { class: 'ch-tools' }, addRow, addCol, swap), preview, err,
-    h('div', { class: 'buttons' }, h('button', { type: 'button', id: 'chart-dialog-cancel', text: '취소' }),
-      legacy ? '' : h('button', { type: 'submit', id: 'chart-dialog-ok', class: 'primary', text: item ? '설정' : '넣기' })));
+    h('div', { class: 'buttons' }, h('button', { type: 'button', id: 'chart-dialog-cancel', text: '취소' }), ok));
   dlg.append(form);
+  build();
+  convert.addEventListener('click', () => {
+    legacy = false;
+    locked = false;
+    const next = normChart(cloneChart(model));
+    delete next.legacy;
+    next.readonlyType = false;
+    next.axes = defaultAxesFor(next, {});
+    model = next;
+    typeSel.disabled = false;
+    oldNote.querySelector('button').remove();
+    ok.hidden = false;
+    build();
+  });
   document.body.append(dlg);
   dlg.pasteBlock = pasteBlock; // the paste handler of the table, for tests that cannot fill the clipboard
   form.addEventListener('submit', ev => {
@@ -415,8 +607,12 @@ export function openChartDialog(editor, item, type = 'col') {
     readInputs();
     let chart;
     try { chart = collect(); } catch (e) { err.textContent = e.message; return; }
+    if (legacy || readOnly) return;
     if (item) {
-      if (JSON.stringify(chart) !== JSON.stringify(orig)) editor.setChart(item.c, chart);
+      // data typed over a chart whose table is gone: it is not fed by it any more
+      if (chart.link && !tableNow() && !connectTo && JSON.stringify([chart.categories, chart.series.map(s => s.values)]) !== JSON.stringify([orig.categories, orig.series.map(s => s.values)])) chart.link = null;
+      if (connectTo) editor.linkChart(item.c, chart, connectTo, link.byRow);
+      else if (JSON.stringify(chart) !== JSON.stringify(orig)) editor.setChart(item.c, chart);
     } else {
       editor.insertChart(chart);
     }
