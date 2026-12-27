@@ -284,7 +284,8 @@ export class Spell {
   issueAt(pos) {
     const p = pos && M.indexOf(this.editor.doc).lists.get(pos.list)?.paragraphs[pos.para];
     if (!p) return null;
-    const hit = this.issues(p).find(i => i.a <= pos.off && pos.off <= i.b);
+    // (with the key: a mark that is still shown while its paragraph is checked again counts)
+    const hit = this.issues(p, `${pos.list}#${pos.para}`).find(i => i.a <= pos.off && pos.off <= i.b);
     return hit ? { ...hit, list: pos.list, para: pos.para } : null;
   }
 
