@@ -28,6 +28,11 @@ export function hostPrint() {
   printing = true;
   return p.finally(() => { printing = false; });
 }
+// The Mac app writes the print pages (`html`, a whole page) to the file at `path` as PDF without any panel:
+// {ok} or {ok: false, error}; null when there is no app.
+export function hostPdf({ path, html }) {
+  return post({ op: 'pdf', path, html });
+}
 // While the app's print panel is up (WebKit sends 'afterprint' before the pages are printed, the print root must stay).
 export const hostPrinting = () => printing;
 

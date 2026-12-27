@@ -5,7 +5,7 @@
 
 export const MENUS = [
   { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
-    'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
+    'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print', 'file.pdf'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
     'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [

@@ -86,3 +86,26 @@ def test_title_file_and_unsaved_state_are_told_to_the_app(app_page, chrome, tmp_
     assert messages(chrome, "recent") == [{"op": "recent", "path": str(other)}]
     chrome.wait("window.__host.filter(m => m.op === 'state').at(-1).name === '다른 문서.hwpx'")
     assert messages(chrome, "state")[-1] == {"op": "state", "name": "다른 문서.hwpx", "path": str(other), "dirty": False}
+
+
+# -- PDF로 저장 ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("app_works", [True, False])
+def test_pdf_goes_to_the_app_and_falls_back_to_the_server(app_page, chrome, server, tmp_path, monkeypatch, app_works):
+    rendered = []
+    monkeypatch.setattr(server, "print_pdf", lambda page: rendered.append(page) or b"%PDF-1.4 from the server")
+    chrome.js("""(() => { const post = window.webkit.messageHandlers.odhHost.postMessage;
+      window.webkit.messageHandlers.odhHost.postMessage = m => m.op === 'pdf'
+        ? (window.__host.push(m), Promise.resolve(%s)) : post(m); })(); 1""" % ("{ok: true}" if app_works else "{ok: false, error: 'x'}"))
+    chrome.js("localStorage.removeItem('opendocs-print-options'); registry.run('file.pdf'); 1")
+    chrome.wait("!!document.querySelector('#print-dialog[open]')")
+    chrome.js("document.querySelector('#print-dialog-ok').click(); 1")
+    chrome.wait("document.querySelector('#file-dialog').open && !!document.querySelector('#fd-list li')")
+    chrome.js("document.querySelector('#fd-name').value = 'app'; document.querySelector('#fd-ok').click(); 1")
+    chrome.wait("document.querySelector('#toasts').textContent.includes('PDF로 저장했습니다')")
+    sent = messages(chrome, "pdf")[0]
+    assert sent["path"].endswith("app.pdf") and ">첫</text>" in sent["html"] and 'href="style.css"' in sent["html"]
+    target = tmp_path / "app.pdf"
+    assert bool(rendered) is (not app_works) and target.exists() is (not app_works)
+    assert chrome.js("!document.getElementById('print-root')") and chrome.js("window.__browserPrint") == 0
