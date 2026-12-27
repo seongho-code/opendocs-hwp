@@ -965,6 +965,21 @@ editor.uploadVideo = async blob => { // 동영상 넣기: POST /api/doc/<id>/vid
   if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
   return data;
 };
+editor.uploadObject = async file => { // OLE 개체 (js/oleobj.js): POST /api/doc/<id>/object?name=<file name>
+  if (!state.info) throw new Error('문서가 열려 있지 않습니다.');
+  const res = await fetch(`/api/doc/${state.info.id}/object?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST', headers: { 'X-OpenDocs-Token': token || '', 'Content-Type': 'application/octet-stream' }, body: file,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = null; }
+  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  return data;
+};
+editor.fetchObjectFile = async src => {
+  const res = await fetch(`/api/doc/${state.info.id}/olefile/${encodeURIComponent(src)}`, { headers: { 'X-OpenDocs-Token': token || '' } });
+  if (!res.ok) throw new Error(res.status === 404 ? '이 개체에는 꺼낼 파일이 없습니다.' : `${res.status} ${res.statusText}`);
+  return res.blob();
+};
 editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });

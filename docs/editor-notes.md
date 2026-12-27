@@ -772,7 +772,7 @@ PARA_HEADER의 스타일 바이트(HWP5, 오프셋 10)를 다시 매기고 `next
 - 차트 데이터 대화상자: 차트를 고르고 Enter, 두 번 누르기, 오른쪽 단추 메뉴 "차트 데이터 편집…". 종류, 누적, 제목, 범례, 데이터 레이블, 축 제목, 데이터 표(항목·계열 추가/삭제), 실시간 미리 보기. 원·도넛은 계열 1개. 되돌리기 한 단계.
 - 차트 넣기: 도구 막대 "차트"(또는 메뉴). 글자처럼 취급(32250x18750)으로 들어가고 6가지 종류를 고를 수 있습니다. HWPX는 `hp:switch/hp:case/hp:chart` + `Chart/chartN.xml`(manifest 밖), HWP는 STORAGE `BIN_DATA` + `OOXMLChartContents` 저장소 + `gso`/`SHAPE_COMPONENT_OLE`.
 - 저장: 서버는 `item.chart`를 내보낼 때 모델과 비교해 바뀐 차트만 고칩니다. 안 바뀐 파일은 그대로(컨테이너 재기록 말고는) 같고, 데이터·제목·범례·색은 기존 XML에 제자리로 반영(접두사 보존)하며, 종류나 누적이 바뀌면 `build_chart_xml`로 다시 만듭니다. 3D·콤보 같은 "기타" 차트는 데이터만 고칠 수 있고 종류는 못 바꿉니다.
-- 한계: 옛 `Contents` 차트는 보기만 합니다(종류는 읽지 못해 세로 막대). 고친 차트에서 옛 `Contents`는 버립니다. HWPX에서 쓴 차트 저장소는 CLSID/CompObj가 없어 한글이 받아 줄지 뷰어로 확인해야 합니다 [추정]. 임의 파일을 OLE로 넣는 기능, OLE 자르기·캡션 없음. 회전은 `hp:rotationInfo`가 있을 때만. WMF/EMF는 흔한 레코드만 그립니다(클리핑·영역·팔레트·복잡한 래스터 연산은 건너뜀). 레코드 수·크기 상한 있음.
+- 한계: 옛 `Contents` 차트는 보기만 합니다(종류는 읽지 못해 세로 막대). 고친 차트에서 옛 `Contents`는 버립니다. HWPX에서 쓴 차트 저장소는 CLSID/CompObj가 없어 한글이 받아 줄지 뷰어로 확인해야 합니다 [추정]. OLE 자르기·캡션 없음(임의 파일 넣기는 아래 "OLE 개체 넣기"). 회전은 `hp:rotationInfo`가 있을 때만. WMF/EMF는 흔한 레코드만 그립니다(클리핑·영역·팔레트·복잡한 래스터 연산은 건너뜀). 레코드 수·크기 상한 있음.
 - 시험: `tests/test_editor_ole.py`(서버: 라이브러리, 두 형식의 새 차트 6종, 데이터·종류 수정, 이동·크기, 바이트 동일 저장, 거부 값, 두 방향 변환), `tests/test_editor_ole_e2e.py`(보이기, 선택·이동·크기, 대화상자, 넣기, 되돌리기).
 
 ## 차트 2차: 모든 종류, 차트 모양 대화상자, 제자리 고치기
@@ -2453,6 +2453,23 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 - `tests/test_editor_textbox_link.py`: 연결 속성을 읽고 글 수정·크기 변경·변환에서 지키는 것, HWP 글상자 헤더 꼬리 보존, 클라이언트가 연결을 만들 수 없음.
 - 무작위 시험: `tests/fuzz_new.py`에 `op_new_video`(로컬 5형식·웹·포스터 유무·inline), `op_edit_video`를 넣고 `inventory`가 동영상 수를 셉니다(변환 뒤 같아야 함). `fuzz_mutate_new.py`는 동영상 항목과 `video` 안을 망가뜨립니다.
 - 시험용 영상: `tests/video_lib.py`의 `tiny_mp4()`가 H.264 baseline I_PCM 매크로블록만으로 64×48, 15프레임, 약 70 KB의 재생 가능한 mp4를 스크립트로 씁니다(ffprobe로 확인, 내려받은 것 없음). `fake(형식)`은 머리 바이트만 있는 다른 형식입니다.
+
+## OLE 개체 넣기와 포함된 파일 (입력 > OLE 개체…)
+
+만든 곳: `ole_embed.py`(파일 → OLE 항목, 다시 꺼내기), `ole_picture.py`(개체 그림: WMF/EMF/DIB 쓰기와 xlsx 첫 시트 그리기), `app/oleobj.py`(업로드·새 개체·바꾸기), 두 어댑터의 `_build_object`/`_apply_ole`, `static/js/oleobj.js`.
+
+- 명령: 입력 > OLE 개체…(`insert.ole`), 서식 > 개체와 오른쪽 단추 메뉴의 "포함된 파일 저장"(`ole.save`), "개체 파일 바꾸기…"(`ole.replace`). 파일은 `POST /api/doc/<id>/object?name=`(20 MB까지, 그림·동영상과 같은 예산), 꺼내기는 `GET /api/doc/<id>/olefile/<src>`(항상 내려받기: `application/octet-stream`, `attachment`, `nosniff`). 복사가 제한된 배포용 문서에서는 편집기가 꺼내기를 막습니다.
+- 종류는 확장자가 아니라 바이트로 정합니다. xlsx/docx/pptx(매크로 형식 포함)는 `Package` 스트림 + Excel.Sheet.12 / Word.Document.12 / PowerPoint.Show.12의 CLSID·`\x01CompObj`, 옛 xls/doc/ppt는 원래 스트림·저장소 그대로(+ `\x01Ole`, 그림, `\x01CompObj`가 없을 때만 추가), 그 밖은 Package 개체(`\x01Ole10Native`, 클래스 `Package`). 확장자가 오피스인데 내용이 아니면 거절합니다(암호 문서는 파일 개체 + 경고).
+- 거절: 실행 파일·스크립트·바로 가기·HTML·디스크 이미지 확장자, MZ/ELF/Mach-O/`#!`/LNK 머리, MSI. 한글에서 파일 개체를 두 번 누르면 실행될 수 있고 문서는 남에게 건네지기 때문입니다. 압축 파일 안은 들여다보지 않습니다. 매크로(vbaProject.bin, `_VBA_PROJECT_CUR`, `Macros`)는 경고만 합니다. PowerPoint 옛 형식의 매크로는 알아내지 못합니다.
+- 그림: xlsx는 보이는 첫 시트의 쓰인 범위(최대 40행 16열, 640x560px): 열 너비·행 높이·병합·테두리·채우기(직접 색만)·굵게·흔한 숫자/날짜 형식, 수식은 저장된 값. 테마 색·조건부 서식·차트는 그리지 않습니다. 그 밖에는 문서 아이콘 + 파일 이름 + 종류. 기본 형식은 샘플이 쓰는 `CF_METAFILEPICT`(WMF, 글자는 cp949·한글 문자 집합·맑은 고딕; cp949에 없는 글자는 `?`)입니다. `embed(presentation=…, clsid=…)`로 EMF·DIB·그림 없음·CLSID 없음 시험 파일을 만들 수 있습니다.
+- 파일 배치: HWPX는 `BinData/oleN.ole`(manifest `application/ole`, `isEmbeded="0"`) + `hp:ole objectType="EMBEDDED" drawAspect="CONTENT"`, HWP는 STORAGE `BIN_DATA` + `gso`/`SHAPE_COMPONENT_OLE`(종류 1). 두 방향 변환은 OLE 항목의 바이트를 그대로 옮깁니다.
+- 꺼내기: `Package`와 파일 개체는 바이트 그대로입니다. 옛 오피스 개체는 복합 문서를 다시 쓰므로 스트림 내용은 같지만 파일 전체 바이트는 다를 수 있습니다. 한글·오피스가 만든 개체도 `Package`, `Ole10Native`(Paint는 .bmp), `CONTENTS`(PDF), `Workbook`/`WordDocument`가 있으면 꺼냅니다. `Package`에서 나온 이름은 `개체.xlsx`처럼 종류만 압니다(오피스 개체는 원래 파일 이름을 담지 않음). 실행 파일 이름은 뒤에 `.bin`을 붙입니다.
+- 바꾸기·지우기: 개체의 `src`만 바뀌어 되돌리기 한 단계입니다. 저장할 때, 이번 편집에서 지웠거나 바꿔서 아무 개체도 가리키지 않게 된 데이터는 파일에서 빠집니다(그림까지). HWPX는 `BinData/oleN.ole`과 manifest 항목을 지웁니다. HWP는 다른 항목의 번호가 밀리지 않게 `BIN_DATA` 레코드와 스트림은 두고 내용을 빈 복합 문서로 바꿉니다. 빠진 데이터는 편집기가 메모리에 갖고 있어 저장한 뒤 되돌리기를 하면 다시 들어갑니다(`ole_stash`, `ole_tracked`; `carry_state`로 옮김).
+  - 건드리지 않는 것: 열 때부터 아무도 가리키지 않던 데이터, 문서 이력의 버전(그때의 파일 전체를 담음), 백업 파일, 한글이 만들어 둔 미리 보기 그림(`PrvImage`). 그림·동영상에는 이 정리가 없습니다. 비밀 내용이 있던 문서는 이력도 지우고 확인하십시오.
+  - 변경 추적 중에 지운 개체는 "삭제" 구간 안에 남아 있으므로 적용(또는 최종본 저장) 전에는 파일에 있습니다.
+- 안 되는 것: 같은 문서 안에서 복사해 붙여 개체를 하나 더 만드는 것은 안 됩니다. 이 편집기의 모든 개체(표·그림·도형·수식 포함)가 같습니다(`editconv.js`의 `pasteSource`가 이미 있는 컨트롤을 뺌). 잘라 붙이기는 됩니다. 문서 끼워 넣기는 차트가 아닌 OLE를 계속 뺍니다. DOCX/ODT 내보내기는 개체를 담지 않습니다.
+- 확인 [관찰: 한글 뷰어, .hwp와 .hwpx 같음]: 모든 파일이 경고 없이 열립니다. xlsx(WMF)는 네 줄 표, docx는 DOCX 아이콘과 이름, txt·zip은 파일 아이콘과 이름이 보입니다. `\x02OlePres000`이 없으면 X 표시한 회색 상자, EMF는 WMF와 같게, DIB는 아무것도 안 그려지고(크기만큼 빈자리), 루트 CLSID가 없어도 그림은 같습니다. 그래서 기본은 WMF입니다. 개체를 두 번 눌러 여는 것은 확인하지 않았습니다 [추정: CLSID·`\x01CompObj` 값은 Windows 등록 정보이고 `Package`를 한글·오피스가 여는지는 모름].
+- 깨진 입력: CFB 읽기에 섹터 크기·DIFAT 수·디렉터리 중복 방문·스트림 총량 상한을 더했고, xlsx XML은 DOCTYPE을 거절하며 부분마다 32 MB까지만 읽습니다(선언 크기 합 400 MB 초과는 거절). 시험 `tests/test_editor_oleobj.py`, `test_editor_oleobj_e2e.py`.
 
 ## 매크로 (도구 > 매크로 정의…, 기록 중지, 매크로 실행…, 매크로 칸)
 

@@ -47,6 +47,7 @@ class UploadStore:
     def __init__(self) -> None:
         self.items: dict[str, Upload] = {}
         self.videos: dict[str, "VideoUpload"] = {}
+        self.objects: dict[str, "ObjectUpload"] = {}
         self.total = 0
 
     def add(self, data: bytes) -> Upload:
@@ -87,9 +88,25 @@ class UploadStore:
     def get_video(self, key: str) -> "VideoUpload | None":
         return self.videos.get(key)
 
+    def add_object(self, data: bytes, name: str) -> "ObjectUpload":
+        """A file to be embedded as an OLE object (app/oleobj.py), under the same size limits."""
+        from .oleobj import make
+
+        if len(data) > MAX_IMAGE_BYTES:
+            raise EditError("the file is larger than 20 MB")
+        up = make(data, name, f"o{len(self.objects) + 1}")
+        if self.total + len(up.storage) > MAX_UPLOADS_BYTES:
+            raise EditError("too many files uploaded in this session")
+        self.objects[up.id] = up
+        self.total += len(up.storage)
+        return up
+
+    def get_object(self, key: str) -> "ObjectUpload | None":
+        return self.objects.get(key)
+
     def any(self, key: str):
-        """An uploaded image or video by id (what the bin route serves before the document is saved)."""
-        return self.items.get(key) or self.videos.get(key)
+        """An uploaded image, video or object by id (what the bin route serves before the document is saved)."""
+        return self.items.get(key) or self.videos.get(key) or self.objects.get(key)
 
 
 def _size_ok(v: object) -> bool:
