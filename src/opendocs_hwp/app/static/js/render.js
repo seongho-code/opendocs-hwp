@@ -548,13 +548,13 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
         s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
         break;
       }
-      case 'colsep':
-        for (const x of e.xs) s += border(e.line, x, e.y0, x, e.y1);
+      case 'colsep': case 'rule': {
+        const line = e.k === 'colsep' ? e.xs.map(x => border(e.line, x, e.y0, x, e.y1)).join('')
+          : e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
+            : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
+        s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${line}</g>` : line; // a page of 세로쓰기
         break;
-      case 'rule':
-        s += e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
-          : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
-        break;
+      }
       default: break;
     }
   }

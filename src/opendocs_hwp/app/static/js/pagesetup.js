@@ -9,6 +9,7 @@
 
 import * as M from './model.js';
 import * as U from './units.js';
+import { TEXT_DIRS, textDirOf } from './textdir.js';
 
 // Lengths in the dialogs are shown in the unit of 환경 설정 (js/units.js; mm unless changed): the names keep their old spelling.
 export const mmOf = U.fromUnits;
@@ -75,10 +76,13 @@ const methods = {
   },
 
   // Set the page definition of the caret's section, or of every section. The pages are laid out again.
-  setPage(changes, all = false, grid = null) {
+  // `textDir`: the 글자 방향 of the section ('' horizontal, else js/vertical.js), null to leave it.
+  setPage(changes, all = false, grid = null, textDir = null) {
     const si = this.pageSection();
+    const turned = s => textDir !== null && textDirOf(s) !== textDir; // its lines are laid out again
     const sections = this.doc.sections.map((s, i) => (all || i === si
-      ? { ...s, page: { ...s.page, ...changes }, ...(grid ? { grid: { ...(s.grid || {}), ...grid } } : {}) } : s));
+      ? { ...s, page: { ...s.page, ...changes }, ...(grid ? { grid: { ...(s.grid || {}), ...grid } } : {}),
+        ...(turned(s) ? { textDir, paragraphs: s.paragraphs.map(p => ({ ...p, lines: null })) } : {}) } : s));
     this.commit({ ...this.doc, sections }, this.sel);
     return true;
   },
@@ -263,6 +267,7 @@ export function openPageSetupDialog(editor) {
     row(U.tr('줄 격자 (mm, 0 = 쓰지 않음)'), mm('ps-linegrid', grid0.line || 0)),
     row(U.tr('글자 격자 (mm, 0 = 쓰지 않음)'), mm('ps-chargrid', grid0.char || 0)),
     row('원고지 정서법', h('input', { id: 'ps-wonggoji', type: 'checkbox', checked: !!grid0.wonggoji })),
+    row('글자 방향', select('ps-textdir', TEXT_DIRS, textDirOf(editor.doc.sections[si].textDir))),
     row('적용 범위', select('ps-scope', [['section', `현재 구역 (${si + 1}구역)`], ['all', '문서 전체']], 'section')),
   ];
   const dlg = openDialog(editor, {
@@ -280,7 +285,10 @@ export function openPageSetupDialog(editor) {
       const gc = Number(q('ps-chargrid').value);
       if (!(gl >= 0 && gc >= 0 && unitsOf(gl) < 200 * 7200 / 25.4 && unitsOf(gc) < 200 * 7200 / 25.4)) return '격자 간격은 0 이상 200 mm 미만이어야 합니다.';
       const grid = { line: exact(gl, grid0.line), char: exact(gc, grid0.char), wonggoji: q('ps-wonggoji').checked };
-      editor.setPage(r.page, q('ps-scope').value === 'all', grid);
+      const all = q('ps-scope').value === 'all';
+      // (a direction that was not touched leaves the other sections' own)
+      const dir = q('ps-textdir').value;
+      editor.setPage(r.page, all, grid, dir === textDirOf(editor.doc.sections[si].textDir) ? null : dir);
       return null;
     },
   });

@@ -456,7 +456,8 @@ export class Editor {
     const ra = caretRect(this.layout, a);
     const rp = caretRect(this.layout, pos);
     const ord = r => (r.rec.zone === 'body' ? r.rec.cser : r.pageIndex);
-    const below = rp && ra && (ord(rp) > ord(ra) || (ord(rp) === ord(ra) && rp.y > ra.y));
+    const top = r => r.rec.vert?.y ?? r.y; // (across the lines of 세로쓰기)
+    const below = rp && ra && (ord(rp) > ord(ra) || (ord(rp) === ord(ra) && top(rp) > top(ra)));
     return below ? this.lastPos(a.list) : this.firstPos(a.list);
   }
 
@@ -584,7 +585,8 @@ export class Editor {
     const cur = lineFor(this.layout, f);
     if (!cur) return;
     // (how far along the line the caret wants to be; in vertical text, down the column)
-    if (this.goalX === null) this.goalX = (cur.vert ? cur.vert.x : cur.x) + xAt(cur.line, f.off);
+    const along = r => r.vert || r; // a line's place measured along and across the lines
+    if (this.goalX === null) this.goalX = along(cur).x + xAt(cur.line, f.off);
     const gx = this.goalX;
     const { byPara, all, cells } = indexLines(this.layout);
     const inBody = /^s\d+$/.test(f.list);
@@ -595,7 +597,7 @@ export class Editor {
       if (dir > 0) target = recs[k + 1] || (byPara.get(`${f.list}#${f.para + 1}`) || [])[0] || null;
       else target = recs[k - 1] || (() => { const r = byPara.get(`${f.list}#${f.para - 1}`) || []; return r[r.length - 1]; })() || null;
     }
-    if (cur.vert) { // a cell or text box of 세로쓰기: past its last column comes what lies left (before: right) of the cell
+    if (cur.vert && !inBody) { // a cell or text box of 세로쓰기: past its last column comes what lies left (before: right) of the cell
       let pos = target && this.posInLine(target, 0, target.vert.Y + gx);
       const cell = !target && cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
       if (cell) { // the cell that lies there, if one does
@@ -612,7 +614,8 @@ export class Editor {
       return;
     }
     if (!target) {
-      let threshold = dir > 0 ? cur.y + 1 : cur.y - 1;
+      const at = along(cur);
+      let threshold = dir > 0 ? at.y + 1 : at.y - 1;
       const cell = cells.get(f.list)?.find(c => c.pageIndex === cur.pageIndex);
       if (cell) threshold = dir > 0 ? cell.y + cell.h - 1 : cell.y + 1;
       const ord = r => (r.zone === 'body' ? r.cser : r.pageIndex);
@@ -620,13 +623,14 @@ export class Editor {
       let bestKey = null;
       const cands = [];
       for (const r of all) {
-        if (r.zone !== cur.zone) continue;
+        if (r.zone !== cur.zone || (cur.vert && !r.vert)) continue; // (세로쓰기: tables in the text are passed)
+        const v = cur.vert ? r.vert : r;
         // reading order: columns follow each other, then the next page
         const ro = ord(r);
-        const after = ro > co || (ro === co && r.y > threshold);
-        const before = ro < co || (ro === co && r.y + (r.vert ? r.bh : r.line.height) < threshold + (cell ? 0 : 1) && r.y < cur.y);
+        const after = ro > co || (ro === co && v.y > threshold);
+        const before = ro < co || (ro === co && v.y + (r.vert && !cur.vert ? r.bh : r.line.height) < threshold + (cell ? 0 : 1) && v.y < at.y);
         if (dir > 0 ? !after : !before) continue;
-        const key = ro * 1e7 + r.y;
+        const key = ro * 1e7 + v.y;
         if (bestKey === null || (dir > 0 ? key < bestKey - 1 : key > bestKey + 1)) {
           bestKey = key;
           cands.length = 0;
@@ -637,7 +641,8 @@ export class Editor {
       }
       let bestD = Infinity;
       for (const r of cands) {
-        const d = gx < r.cx0 ? r.cx0 - gx : gx > r.cx1 ? gx - r.cx1 : 0;
+        const v = cur.vert ? r.vert : r;
+        const d = gx < v.cx0 ? v.cx0 - gx : gx > v.cx1 ? gx - v.cx1 : 0;
         if (d < bestD) { bestD = d; target = r; }
       }
     }
@@ -646,7 +651,8 @@ export class Editor {
       this.move(edge, extend);
       return;
     }
-    this.move(this.posInLine(target, gx), extend); // (a vertical column is entered at its top)
+    // (a vertical column reached from horizontal text is entered at its top)
+    this.move(target.vert ? this.posInLine(target, 0, target.vert.Y + (cur.vert ? gx : 0)) : this.posInLine(target, gx), extend);
   }
 
   lineEdge(dir, extend) {

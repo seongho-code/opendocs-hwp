@@ -47,3 +47,17 @@ def table_document(path, hwp: bool, directions=("VERTICAL", "VERTICALALL", "HORI
     doc.add_paragraph("끝 문단")
     data = with_cell_directions(doc.to_bytes(), list(directions), height=height)
     path.write_bytes(hwpx_to_hwp(data) if hwp else data)
+
+
+def with_section_direction(data: bytes, direction: str) -> bytes:
+    """``data`` (HWPX) with the whole section (the page) turned."""
+    src = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for info in src.infolist():
+            part = src.read(info)
+            if info.filename.endswith("section0.xml"):
+                part, n = re.subn(rb'(<hp:secPr\b[^>]*textDirection=")[A-Z]+"', rb"\g<1>" + direction.encode() + b'"', part)
+                assert n == 1
+            z.writestr(info, part)
+    return out.getvalue()

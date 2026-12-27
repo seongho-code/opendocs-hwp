@@ -9,14 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import EditorServer, load
 from opendocs_hwp.hwp5.to_hwpx import convert
+from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.validate import validate_hwpx
 from test_editor_objects import new_shape, shapes_of, with_shapes
 from test_editor_pictures import make_file
 from test_editor_tables import known, open_doc, save
-from vertical_lib import table_document
+from vertical_lib import MIXED, table_document, with_section_direction
 
 FORMATS = pytest.mark.parametrize("hwp", [False, True], ids=["hwpx", "hwp"])
 
@@ -102,3 +104,31 @@ def test_an_unknown_direction_is_refused(server, tmp_path):
     with pytest.raises(Exception, match="text direction"):
         save(server, doc, model)
     assert path.read_bytes() == before
+
+
+@FORMATS
+def test_a_section_is_turned_and_turned_back(server, tmp_path, hwp):
+    path = tmp_path / ("v.hwp" if hwp else "v.hwpx")
+    doc = HwpxDocument()
+    doc.add_paragraph(MIXED)
+    path.write_bytes(hwpx_to_hwp(doc.to_bytes()) if hwp else doc.to_bytes())
+    doc = open_doc(server, path)
+    assert doc["model"]["sections"][0]["textDir"] == ""
+    for direction in ("VERTICALALL", "VERTICAL", ""):
+        model = copy.deepcopy(doc["model"])
+        model["sections"][0]["textDir"] = direction
+        save(server, doc, model)
+        assert check(path, hwp)["sections"][0]["textDir"] == direction
+    model = copy.deepcopy(doc["model"])
+    model["sections"][0]["textDir"] = "SIDEWAYS"
+    with pytest.raises(Exception, match="text direction"):
+        save(server, doc, model)
+
+
+@pytest.mark.parametrize("direction", ["VERTICAL", "VERTICALALL"])
+def test_a_vertical_section_survives_a_conversion(tmp_path, direction):
+    doc = HwpxDocument()
+    doc.add_paragraph(MIXED)
+    path = tmp_path / "v.hwp"
+    path.write_bytes(hwpx_to_hwp(with_section_direction(doc.to_bytes(), direction)))
+    assert check(path, True)["sections"][0]["textDir"] == direction

@@ -788,7 +788,8 @@ class Hwp5Adapter:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
-               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "paragraphs": paragraphs}
+               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "textDir": "",
+               "paragraphs": paragraphs}
         first = roots[0] if roots else None
         secd = None
         if first is not None:
@@ -799,6 +800,7 @@ class Hwp5Adapter:
             if len(d) >= 22:
                 sec["tabStop"] = struct.unpack_from("<I", d, 14)[0] or 8000
                 sec["grid"] = secs.hwp5_grid(d)
+                sec["textDir"] = secs.hwp5_text_dir(d)
                 sec["outline"] = struct.unpack_from("<H", d, 18)[0]
                 sec["pageStart"] = struct.unpack_from("<H", d, 20)[0]
             borders = {}
@@ -1537,6 +1539,10 @@ class Hwp5Adapter:
                     self._changed = True
                 if "grid" in sec and secs.hwp5_write_grid(roots, sec["grid"]):
                     for node in roots:  # 줄/글자 격자 changed: 한글 lays every paragraph out again
+                        self._reset_lines(node)
+                    self._changed = True
+                if "textDir" in sec and secs.hwp5_write_text_dir(roots, sec):
+                    for node in roots:  # 글자 방향 changed: every paragraph is laid out again
                         self._reset_lines(node)
                     self._changed = True
                 if "pageBorder" in sec and styles.hwp5_write_page_borders(

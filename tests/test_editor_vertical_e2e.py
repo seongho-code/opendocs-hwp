@@ -20,7 +20,7 @@ from test_editor_objects import new_shape, shapes_of, with_shapes
 from test_editor_vertical import table_of
 from test_editor_tables import open_doc, save
 from test_hwp5_writer import png
-from vertical_lib import table_document, with_cell_directions
+from vertical_lib import table_document, with_cell_directions, with_section_direction
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
@@ -297,3 +297,75 @@ def test_the_cell_and_object_dialogs_set_the_direction(server, chrome, tmp_path)
     shapes = shapes_of(load(target.read_bytes()).export())
     assert shapes[0]["lists"][0]["textDir"] == "VERTICALALL"
     assert page.errors() == []
+
+
+def body_lines(chrome, list_id: str = "s0") -> list[dict]:
+    return chrome.js(f"""(async () => {{
+      const L = await import('/js/layout.js');
+      const all = L.indexLines(editor.layout).all.filter(r => r.list === '{list_id}');
+      return all.map(r => ({{pi: r.pi, page: r.pageIndex, x: r.x, y: r.y, bh: r.bh, thick: r.cx1 - r.cx0, vert: r.vert && r.vert.mode}}));
+    }})()""")
+
+
+def page_body(chrome) -> dict:
+    return chrome.js("({...editor.layout.pages[0].g.body, width: editor.layout.pages[0].width})")
+
+
+@FORMATS
+def test_a_vertical_page_runs_from_the_right(server, chrome, tmp_path, hwp):
+    path = tmp_path / name(hwp)
+    doc = HwpxDocument()
+    for text in ("가로로 시작한 첫 문단 ABC 12", "둘째 문단", "긴 문단 " * 60):
+        doc.add_paragraph(text)
+    doc.add_table(2, 2, data=[["가", "나"], ["다", "라"]], width=14000, treat_as_char=False)
+    doc.add_paragraph("각주가 있는 문단").add_footnote("각주 글")
+    data = with_section_direction(doc.to_bytes(), "VERTICAL")
+    path.write_bytes(hwpx_to_hwp(data) if hwp else data)
+    Page(chrome, server, path)
+    body = page_body(chrome)
+    got = body_lines(chrome)
+    assert got and all(r["vert"] == "VERTICAL" for r in got)
+    first, second = got[0], got[1]
+    assert abs(first["x"] + first["thick"] - (body["x"] + body["w"])) < 1500 and first["y"] >= body["y"] - 1
+    assert second["x"] < first["x"] and second["y"] == first["y"]
+    for r in got:
+        assert r["x"] >= body["x"] - 1 and r["x"] + r["thick"] <= body["x"] + body["w"] + 1
+        assert r["y"] >= body["y"] - 1 and r["y"] + r["bh"] <= body["y"] + body["h"] + 1
+    # the table is upright in the flow, inside the page's text area
+    boxes = cells(chrome)
+    assert len(boxes) == 4 and len({round(c["y"]) for c in boxes}) == 2
+    assert all(body["x"] - 1 <= c["x"] and c["x"] + c["w"] <= body["x"] + body["w"] + 1 for c in boxes)
+    note = [r for r in chrome.js("""(async () => { const L = await import('/js/layout.js');
+      return L.indexLines(editor.layout).all.filter(r => r.zone === 'footnote').map(r => ({x: r.x, vert: !!r.vert})); })()""")]
+    assert note and note[0]["vert"] and note[0]["x"] < min(r["x"] for r in got)
+    assert chrome.errors() == []
+
+
+def test_a_page_is_turned_from_the_page_setup(server, chrome, tmp_path):
+    path = tmp_path / "v.hwpx"
+    doc = HwpxDocument()
+    doc.add_paragraph("가나다라마바사")
+    doc.add_paragraph("아자차카타파하")
+    path.write_bytes(doc.to_bytes())
+    page = Page(chrome, server, path)
+    before = body_lines(chrome)
+    chrome.js("""(async () => { const P = await import('/js/pagesetup.js'); P.openPageSetupDialog(editor);
+      document.querySelector('#ps-textdir').value = 'VERTICALALL';
+      document.querySelector('#page-dialog-ok').click(); })()""")
+    after = body_lines(chrome)
+    assert [r["vert"] for r in after] == ["VERTICALALL"] * 2 and after[1]["x"] < after[0]["x"]
+    # the arrows follow what is seen: down is the next letter, left the next column
+    at = "[editor.sel.focus.para, editor.sel.focus.off]"
+    chrome.js("editor.setSel(editor.firstPos('s0'), editor.firstPos('s0')); editor.focus()")
+    start = chrome.js(at)[1]  # (after the section and column definitions)
+    page.key("ArrowDown")
+    assert chrome.js(at) == [0, start + 1]
+    page.key("ArrowLeft")
+    assert chrome.js(at)[0] == 1
+    page.key("ArrowRight")
+    assert chrome.js(at)[0] == 0
+    page.key("ArrowUp")
+    assert chrome.js(at)[0] == 0
+    chrome.js("editor.undo()")
+    assert body_lines(chrome) == before
+    assert chrome.errors() == []
