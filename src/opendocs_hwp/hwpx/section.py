@@ -269,6 +269,33 @@ def sub_list(
 
 
 @dataclass
+class CaptionNode:
+    """``hp:caption`` of a table or picture."""
+
+    side: str = "BOTTOM"  # LEFT | RIGHT | TOP | BOTTOM
+    width: int = 8504  # used when the caption is beside the object
+    gap: int = 850
+    paragraphs: list[ParagraphNode] = field(default_factory=list)
+
+    def to_element(self, ctx: WriteContext, object_width: int) -> Element:
+        last = self.width if self.side in ("LEFT", "RIGHT") else object_width
+        caption = Element("hp:caption", {"side": self.side, "fullSz": 0, "width": self.width, "gap": self.gap,
+                                         "lastWidth": last})
+        caption.append(sub_list(self.paragraphs, ctx))
+        return caption
+
+
+@dataclass
+class HiddenCommentNode:
+    """숨은 설명: a paragraph list anchored in a run, not shown on the page."""
+
+    paragraphs: list[ParagraphNode] = field(default_factory=list)
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        return Element("hp:ctrl", children=[Element("hp:hiddenComment", children=[sub_list(self.paragraphs, ctx)])])
+
+
+@dataclass
 class HeaderFooterNode:
     """머리말 (``kind="header"``) or 꼬리말 (``kind="footer"``) of a section."""
 
@@ -433,6 +460,7 @@ class SectionNode:
     paragraphs: list[ParagraphNode] = field(default_factory=list)
     headers: list[HeaderFooterNode] = field(default_factory=list)  # headers and footers
     page_number: PageNumber | None = None
+    hide_first: bool = False  # 첫 쪽에만 머리말·꼬리말 감추기
 
     def to_element(self, ctx: WriteContext) -> Element:
         root = Element("hs:sec", root_namespace_attrs())
@@ -441,6 +469,9 @@ class SectionNode:
             controls = None
             if index == 0:
                 controls = section_controls(self.page)
+                if self.hide_first:
+                    visibility = next(c for c in controls[0].children if c.tag == "hp:visibility")
+                    visibility.attrs.update(hideFirstHeader=1, hideFirstFooter=1)
                 controls.extend(h.to_element(ctx, self.page) for h in self.headers)
                 if self.page_number is not None:
                     controls.append(self.page_number.to_element())

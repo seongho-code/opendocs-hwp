@@ -16,15 +16,14 @@ One self-contained HTML5 file in UTF-8. What is written:
   script text in ``<code class="equation">``, text boxes as ``<div class="box">``; shapes and charts are listed in a
   comment at the end;
 * pictures as ``data:`` URIs (the default) or files in a ``<name>_files`` folder (option ``images``; the editor
-  writes the folder, a caller gets the files in the ``assets`` dict).
+  writes the folder, a caller gets the files in the ``assets`` dict). A data URI is repeated at every use, so the repeats
+  of a picture stop at ``walk.MAX_EMBEDDED`` with a warning;
 
 Every text and attribute value is escaped.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import html
 import re
 import urllib.parse
@@ -32,7 +31,7 @@ from typing import Any
 
 from ..docir import (Box, Br, Doc, Equation, Image, Link, ListInfo, NoteRef, Para, Ruby, Style, Table, Text, merge_runs)
 from . import COMMON_OPTIONS, build_doc, check_options
-from .walk import format_number, safe_target
+from .walk import DataUris, format_number, safe_target
 
 OPTIONS = [
     {"id": "images", "label": "그림", "type": "choice", "default": "data",
@@ -81,7 +80,8 @@ class Writer:
         self.assets = assets
         self.folder = f"{name}_files" if name else "files"
         self.classes: dict[str, str] = {}
-        self.stored: dict[str, str] = {}
+        self.stored: dict[bytes, str] = {}
+        self.embedded = DataUris()
         self.out: list[str] = []
 
     # -- helpers ------------------------------------------------------------------------------------------------
@@ -101,13 +101,12 @@ class Writer:
         if self.images == "none":
             return None
         if self.images == "files" and self.assets is not None:
-            digest = hashlib.sha1(img.data).hexdigest()
-            if digest not in self.stored:
+            if img.data not in self.stored:
                 path = f"{self.folder}/image{len(self.stored) + 1}.{EXT.get(img.mime, 'bin')}"
                 self.assets[path] = img.data
-                self.stored[digest] = path
-            return urllib.parse.quote(self.stored[digest])
-        return f"data:{img.mime};base64,{base64.b64encode(img.data).decode('ascii')}"
+                self.stored[img.data] = path
+            return urllib.parse.quote(self.stored[img.data])
+        return self.embedded.get(img)
 
     # -- inline -------------------------------------------------------------------------------------------------
 
@@ -408,5 +407,8 @@ def export(source: Any, *, assets: dict | None = None, name: str = "", binary=No
         warnings.extend(doc.warnings)
     stem = re.sub(r"[^\w.\-가-힣 ]", "_", name).strip() or "document"
     title = doc.title or name or "문서"
-    text = Writer(doc, images=opt["images"], lists=opt["lists"], numbers=opt["numbers"], assets=assets, name=stem).render(title)
+    writer = Writer(doc, images=opt["images"], lists=opt["lists"], numbers=opt["numbers"], assets=assets, name=stem)
+    text = writer.render(title)
+    if warnings is not None:
+        warnings.extend(writer.embedded.warnings())
     return text.encode("utf-8", errors="replace")

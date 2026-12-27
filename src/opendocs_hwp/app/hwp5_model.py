@@ -47,10 +47,12 @@ from . import textobj as TX
 from . import memo as MEMO
 from . import forms as FORMS
 from ..hwp5 import formobj as FO
+from . import cellzones as CZ
 from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
+from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -622,6 +624,8 @@ class Hwp5Adapter:
         self.cols_base: dict[str, dict] = {}  # column definition control key → cols as exported (columns.py)
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
+        self.zone_next = 0  # numbers the cell zones of an export (cellzones.py)
+        self.dropped_cells: dict[str, tuple[Node, Node]] = {}  # cell key → (table, its first paragraph) taken out of it
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
@@ -668,6 +672,7 @@ class Hwp5Adapter:
         self.cols_base = {}
         self.eq_base = {}
         self.form_base = {}
+        self.zone_next = 0
         self.cap_base = {}
         self._memo_seen: list[int] = []  # the numbers of the memo fields in document order
         for block in self.memo_list:
@@ -1267,8 +1272,12 @@ class Hwp5Adapter:
                           "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
                           "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
                           "header": bool(prop >> 18 & 1), "protect": bool(prop >> 17 & 1),
-                          "oneLine": (prop >> 3 & 3) == 1, "name": "",
+                          "oneLine": (prop >> 3 & 3) == 1, "name": HBODY.Section.list_name(cd, 38),
                           "paragraphs": [self._paragraph(p) for p in paragraphs]})
+        end = pos + 4  # border fill, zone count, then 5 WORDs a zone: rows before columns [관찰: 한글 뷰어]
+        count = struct.unpack_from("<H", d, pos + 2)[0] if end <= len(d) else 0
+        zones = [struct.unpack_from("<5H", d, at) for at in range(end, min(end + 10 * count, len(d) - 9), 10)]
+        self.zone_next = CZ.mark(cells, zones, self.zone_next)
         item["lists"] = cells
         return item
 
@@ -1404,6 +1413,7 @@ class Hwp5Adapter:
         if not it["inline"]:
             self._apply_object(ctrl, {**it, "c": key})
         self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(ctrl, it, key)
         return raw, ctrl
 
     def binary(self, key: str) -> tuple[bytes, str]:
@@ -2226,8 +2236,8 @@ class Hwp5Adapter:
             data = bytearray(struct.pack("<hHI", len(cell.get("paragraphs", ())), 0, prop_bits))
             data += struct.pack("<4H", cell["col"], cell["row"], cell["colSpan"], cell["rowSpan"])
             data += struct.pack("<II", cell["width"], cell["height"]) + struct.pack("<4H", *fallback)
-            data += struct.pack("<HI", cell["borderFill"], cell["width"]) + bytes(9)
-            return bytes(data)
+            data += struct.pack("<HI", cell["borderFill"], cell["width"])
+            return bytes(data) + SectionWriter.list_name(cell.get("name") or "") + bytes(8)
         data = bytearray(old)
         (prop,) = struct.unpack_from("<I", data, 4)
         struct.pack_into("<I", data, 4, prop & ~mask | prop_bits)
@@ -2239,37 +2249,50 @@ class Hwp5Adapter:
         struct.pack_into("<H", data, 32, cell["borderFill"])
         if struct.unpack_from("<I", data, 34)[0] == old_width:
             struct.pack_into("<I", data, 34, cell["width"])
+        name, was = cell.get("name"), HBODY.Section.list_name(old, 38)
+        if name is not None and name != was:
+            field, rest = SectionWriter.list_name(was), bytes(data[38:]) or bytes(9)
+            if not rest.startswith(field):  # a parameter set with more than the name
+                raise EditError("this cell's field name cannot be changed")
+            data[38:] = SectionWriter.list_name(name) + rest[len(field):]
         return bytes(data)
 
     @staticmethod
-    def _table_data(it: dict, old: bytes | None) -> bytes:
-        """TABLE record data: the old one with the structure fields replaced, or a new one."""
+    def _table_data(it: dict, old: bytes | None, zones: list[tuple] | None = None) -> bytes:
+        """TABLE record data: the old one with the structure fields replaced, or a new one. ``zones`` (r0, c0, r1, c1,
+        borderFill) replace the cell zones; None keeps the old record's."""
         cells = table_cells(it)
+        area = None if zones is None else struct.pack("<H", len(zones)) + b"".join(struct.pack("<5H", *z) for z in zones)
         counts = b"".join(struct.pack("<H", sum(1 for c in cells if c["row"] == r)) for r in range(it["rows"]))
         repeat = 1 << 2 if it.get("repeatHeader") else 0
         if old is None:
             attr = {"NONE": 0, "TABLE": 1, "CELL": 2}.get(it.get("pageBreak", "CELL"), 2) | repeat
             head = struct.pack("<IHHH4H", attr, it["rows"], it["cols"], int(it.get("cellSpacing") or 0),
                                *(it.get("inMargin") or [510, 510, 141, 141]))
-            return head + counts + struct.pack("<HH", it["borderFill"], 0)
+            return head + counts + struct.pack("<H", it["borderFill"]) + (area or b"\0\0")
         (attr,) = struct.unpack_from("<I", old)
         old_rows = struct.unpack_from("<H", old, 4)[0]
         pos = 18 + 2 * old_rows
-        zones = len(old) >= pos + 4
+        rest = old[pos + 2:]  # the zone count, the zones and whatever a later version puts after them
+        if area is not None and len(rest) >= 2:
+            rest = area + rest[2 + 10 * struct.unpack_from("<H", rest)[0]:]
+        elif area is not None and zones:
+            rest = area
         return (struct.pack("<IHH", attr & ~4 | repeat, it["rows"], it["cols"]) + old[8:18] + counts
-                + struct.pack("<H", it["borderFill"]) + (b"\0\0" if zones else b""))
+                + struct.pack("<H", it["borderFill"]) + rest)
 
     def _check_border(self, ref: object) -> int:
         if not isinstance(ref, int) or not 1 <= ref <= self.border_count:
             raise EditError(f"unknown border fill {ref!r}")
         return ref
 
+    def _has_border(self, ref: int) -> bool:
+        return 1 <= ref <= self.border_count
+
     def _check_table_borders(self, it: dict) -> None:
         self._check_border(it["borderFill"])
         for cell in table_cells(it):
             self._check_border(cell["borderFill"])
-            if cell.get("name"):
-                raise EditError("field names of cells cannot be stored in an HWP 5.0 file here")
 
     @staticmethod
     def _reset_lines(para: Node) -> None:
@@ -2294,13 +2317,23 @@ class Hwp5Adapter:
         in_rest = {id(c) for c in rest}
         groups = {id(lh): paras for lh, paras in self._list_groups(ctrl) if id(lh) in in_rest}
         grouped = set(groups) | {id(p) for paras in groups.values() for p in paras}
+        old = set()
+        for lh in (c for c in rest if id(c) in groups):
+            col, row, col_span, row_span = struct.unpack_from("<4H", lh.rec.data, 8)
+            old.add((self.reg.peek(lh), row, col, row_span, col_span))
         children = list(prefix)
+        new: set[int] = set()
+        kept: set[int] = set()
         for lst in sorted(table_cells(it), key=lambda c: (c["row"], c["col"])):
             if lst.get("key"):
                 lh = self.reg.get(lst["key"])
-                if id(lh) not in groups:
-                    raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
-                paras = groups[id(lh)]
+                paras = groups.get(id(lh))
+                if paras is None:  # deleted by an earlier save, and undone in the editor
+                    home, blank = self.dropped_cells.get(lst["key"], (None, None))
+                    if home is not ctrl:
+                        raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
+                    paras = [copy.deepcopy(blank)]  # a stand-in: the paragraphs are written from the model next
+                    self._set_last(paras[0], True)
                 width = struct.unpack_from("<I", lh.rec.data, 16)[0]
                 lh.rec.data = self._cell_header(lst, it, lh.rec.data)
                 if width != lst["width"]:
@@ -2309,12 +2342,20 @@ class Hwp5Adapter:
             else:
                 lh = Node(R.Record(R.TAG_LIST_HEADER, ctrl.rec.level + 1, self._cell_header(lst, it, None)))
                 paras = []
+                new.add(id(lst))
                 lst["key"] = self.reg.key(lh)
                 if lst.get("tmp"):
                     self.created[str(lst["tmp"])] = lst["key"]
+            kept.add(id(lh))
             children += [lh] + paras
+        for lh in (c for c in rest if id(c) in groups and id(c) not in kept):
+            if groups[id(lh)]:
+                self.dropped_cells[self.reg.key(lh)] = (ctrl, groups[id(lh)][0])
         ctrl.children = children + [c for c in rest if id(c) not in grouped]
-        table.rec.data = self._table_data(it, table.rec.data)
+        zones = None  # an unchanged layout keeps its zones
+        if old != {(c["key"], *CZ.layout(c)) for c in table_cells(it)}:
+            zones = CZ.zones_of(table_cells(it), new, self._has_border)
+        table.rec.data = self._table_data(it, table.rec.data, zones)
         if len(ctrl.rec.data) >= 24:
             ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", it["width"], it["height"]) + ctrl.rec.data[24:]
         self._changed = True
@@ -2719,7 +2760,8 @@ class Hwp5Adapter:
         self._check_table_borders(it)
         shell = table_shell(it)
         ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, SectionWriter(None, {}).object_common(shell, _cid("tbl "), 2)))
-        ctrl.children.append(Node(R.Record(R.TAG_TABLE, level + 1, self._table_data(it, None))))
+        zones = CZ.zones_of(table_cells(it), set(), self._has_border)  # (a split off or copied table brings its zones)
+        ctrl.children.append(Node(R.Record(R.TAG_TABLE, level + 1, self._table_data(it, None, zones))))
         for lst in sorted(table_cells(it), key=lambda c: (c["row"], c["col"])):
             lh = Node(R.Record(R.TAG_LIST_HEADER, level + 1, self._cell_header(lst, it, None)))
             lst["key"] = self.reg.key(lh)

@@ -141,7 +141,7 @@ def table(self, node) -> Element:
         bf = struct.unpack_from("<H", d, 32)[0] if len(d) >= 34 else 1
         if row >= rows:
             raise R.HwpError(f"a table cell is in row {row} of {rows}")
-        tc = Element("hp:tc", {"name": "", "header": prop >> 18 & 1, "hasMargin": prop >> 16 & 1,
+        tc = Element("hp:tc", {"name": self.list_name(d, 38), "header": prop >> 18 & 1, "hasMargin": prop >> 16 & 1,
                                "protect": prop >> 17 & 1, "editable": prop >> 19 & 1, "dirty": 0,
                                "borderFillIDRef": self.head.border(bf)})
         tc.append(self.sub_list(header, paras))
@@ -331,7 +331,8 @@ def shape_element(self, node, top: bool, common: Common | None, cap: Element | N
             d = header.data
             margins = struct.unpack_from("<4H", d, 8) if len(d) >= 16 else (283, 283, 283, 283)
             last = struct.unpack_from("<I", d, 16)[0] if len(d) >= 20 else 0
-            draw = Element("hp:drawText", {"lastWidth": last, "name": "", "editable": 0})
+            editable = int(d[28:32] == b"\1\0\0\0")
+            draw = Element("hp:drawText", {"lastWidth": last, "name": self.list_name(d, 32), "editable": editable})
             draw.append(self.sub_list(header, paras))
             draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), margins)))
             el.append(draw)

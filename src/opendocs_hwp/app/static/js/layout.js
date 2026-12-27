@@ -13,6 +13,7 @@ import { hasMarks, itemStates, displayFor, trackShapeId, trackShape, TRACKED_CON
 // hidden atoms (`trk`), see atomsOf.
 const HIDDEN_TRACK = { kind: 'trackHidden' };
 import { tabWidth } from './tabs.js';
+import { zoneRects } from './tables.js';
 import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
 
@@ -1073,7 +1074,8 @@ export function layoutTable(it, env) {
     }
     for (let r = rows - 1; r >= 0; r--) if (rowFirst[r] > rowFirst[r + 1]) rowFirst[r] = rowFirst[r + 1];
   }
-  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows, rowFirst, maxSpan };
+  const T = { kind: 'table', item: it, w: xb[cols], h: yb[rows], xb, yb, rows, cols, cells: placed, headerRows, rowFirst, maxSpan,
+    zones: zoneRects(placed.map(pc => pc.cell)) };
   tableCache.set(it, { T, env: env.shapesKey, labels: env.labelsKey });
   return T;
 }
@@ -2156,6 +2158,7 @@ export function pageKey(page, env) {
 // Absolute drawing/hit-testing entries of a page:
 //   {k:'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1}
 //   {k:'cell', x, y, w, h, bf, list, ctrl, depth, zone}
+//   {k:'zone', x, y, w, h, bf, zone}   a cell zone: its background (before the cells), then its lines (after them)
 //   {k:'picture'|'object', x, y, w, h, item}
 //   {k:'text', x, y, text, cs, anchor}
 //   {k:'rule', x, y, w}
@@ -2404,6 +2407,18 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page, t0 = nu
   for (const [a, b, dy0, ta, tb] of pieces) {
     const top = ta ?? T.yb[a];
     const clipBottom = tb ?? T.yb[b];
+    // A zone (셀 영역) is one big cell over its rectangle: its background under the cells, so that a cell with a fill of
+    // its own shows it [추정], and its lines over theirs.
+    const zones = [];
+    for (const z of T.zones) {
+      const bf = env.bf(z.bf);
+      const zy = Math.max(T.yb[z.r0], top);
+      const zh = Math.min(T.yb[Math.min(z.r1 + 1, T.rows)], clipBottom) - zy;
+      if (!bf || zh <= 0) continue;
+      const zx = T.xb[z.c0];
+      zones.push({ k: 'zone', x: x + zx, y: y + dy0 + zy - top, w: T.xb[Math.min(z.c1 + 1, T.cols)] - zx, h: zh, bf, zone });
+    }
+    for (const e of zones) out.push({ ...e, bf: { ...e.bf, sides: {} } });
     // (the cells that can touch rows a..b-1: starting at most maxSpan-1 rows above a, before row b)
     const from = T.rowFirst ? T.rowFirst[Math.max(a - T.maxSpan + 1, 0)] : 0;
     const to = T.rowFirst ? T.rowFirst[Math.min(b, T.rows)] : T.cells.length;
@@ -2426,6 +2441,7 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page, t0 = nu
         emitList(pc.content, cx + pc.m[0], y + dy0 + T.yb[c.row] - top + pc.dy, out, env, depth + 1, zone, cx, cx + pc.w, page);
       }
     }
+    for (const e of zones) out.push({ ...e, bf: { sides: e.bf.sides, diag: e.bf.diag } });
   }
 }
 

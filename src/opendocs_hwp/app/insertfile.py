@@ -489,8 +489,6 @@ class Converter:
             lists = []
             for lst in new["lists"]:
                 nl = {k: copy.deepcopy(v) for k, v in lst.items() if k not in ("key", "paragraphs")}
-                if self.fmt == "hwp" and nl.pop("name", None):
-                    self.report.drop("셀 필드 이름", "HWP 5.0 문서에는 저장할 수 없어 뺐습니다")
                 nl["tmp"] = self.tmp()
                 inner: list = []  # one field stack per list: a click-here field may run over its paragraphs
                 nl["paragraphs"] = [self.paragraph(q, False, False, depth + 1, inner) for q in lst["paragraphs"]]
@@ -506,6 +504,8 @@ class Converter:
             for lst in it.get("lists") or ():
                 if lst.get("borderFill"):
                     lst["borderFill"] = d.border(int(lst["borderFill"]))
+                if lst.get("zones"):  # cell zones (cellzones.py) refer to border fills too
+                    lst["zones"] = [[n, d.border(int(fill))] for n, fill in lst["zones"]]
 
     def scrub_shape(self, it: dict) -> bool:
         """False when the shape holds something that needs the other document's binary data."""

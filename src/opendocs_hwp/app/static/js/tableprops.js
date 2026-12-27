@@ -55,7 +55,6 @@ export function openTableProps(editor) {
   const out = table.outMargin || [283, 283, 283, 283];
   const rowH = T.rowHeights(table);
   const cellH = rowH.slice(anchor.row, anchor.row + anchor.rowSpan).reduce((a, b) => a + b, 0);
-  const hwp = editor.fileFormat === 'hwp';
   const init = {
     w: mm(table.width), h: mm(table.height), voff: mm(pos.vertOffset || 0), hoff: mm(pos.horzOffset || 0),
     om: out.map(mm), im: inner.map(mm), cw: mm(anchor.width), ch: mm(cellH),
@@ -93,7 +92,7 @@ export function openTableProps(editor) {
       h('label', { class: 'inline' }, h('input', { id: 'tp-oneline', type: 'checkbox', checked: !!anchor.oneLine }), ' 한 줄로 입력'),
       h('label', { class: 'inline' }, h('input', { id: 'tp-protect', type: 'checkbox', checked: !!anchor.protect }), ' 셀 보호'),
       h('label', { class: 'inline' }, h('input', { id: 'tp-header', type: 'checkbox', checked: !!anchor.header }), ' 제목 셀'))),
-    row('필드 이름', h('input', { id: 'tp-name', type: 'text', value: anchor.name || '', disabled: hwp || !one, maxlength: '255' })),
+    row('필드 이름', h('input', { id: 'tp-name', type: 'text', value: anchor.name || '', disabled: !one, maxlength: '255' })),
   ];
   const outer = {
     top: sideOf(doc, anchor, 'top'), bottom: sideOf(doc, g.owner[rect.r1][rect.c0], 'bottom'),

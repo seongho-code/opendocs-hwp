@@ -422,6 +422,9 @@ const swapMargin = (m, kind) => {
   return [m[2], m[3], m[0], m[1]];
 };
 
+// The borders of the cell's zones (셀 영역) are mirrored with the table, like the cell's own.
+const swapZones = (host, c, kind) => (c.zones ? { zones: c.zones.map(([n, bf]) => [n, swapSides(host, bf, SIDE_PAIRS[kind])]) } : {});
+
 const wholeOf = (t, r) => r.r0 === 0 && r.c0 === 0 && r.r1 === t.rows - 1 && r.c1 === t.cols - 1;
 
 // The table turned over: kind 'h' (left <-> right), 'v' (top <-> bottom) or 't' (rows <-> columns). A block that is
@@ -435,7 +438,7 @@ export function turnTable(t, kind, rect, host) {
       if (t.rows > MAX_COLS) return { error: `줄이 ${MAX_COLS}개를 넘는 표는 줄과 칸을 바꿀 수 없습니다.` };
       const cells = g.cells.map(c => ({
         ...c, row: c.col, col: c.row, rowSpan: c.colSpan, colSpan: c.rowSpan, header: false,
-        borderFill: swapSides(host, c.borderFill, SIDE_PAIRS.t), margin: swapMargin(c.margin, 't'),
+        borderFill: swapSides(host, c.borderFill, SIDE_PAIRS.t), margin: swapMargin(c.margin, 't'), ...swapZones(host, c, 't'),
       }));
       const width = Math.max(t.width, t.rows);
       const each = Math.floor(width / t.rows);
@@ -446,7 +449,7 @@ export function turnTable(t, kind, rect, host) {
     const horizontal = kind === 'h';
     const cells = g.cells.map(c => ({
       ...c, ...(horizontal ? { col: t.cols - c.col - c.colSpan } : { row: t.rows - c.row - c.rowSpan, header: false }),
-      borderFill: swapSides(host, c.borderFill, SIDE_PAIRS[kind]), margin: swapMargin(c.margin, kind),
+      borderFill: swapSides(host, c.borderFill, SIDE_PAIRS[kind]), margin: swapMargin(c.margin, kind), ...swapZones(host, c, kind),
     }));
     return { geometry: true, table: T.finish(t, cells, horizontal ? g.colW.slice().reverse() : g.colW, horizontal ? g.rowH : g.rowH.slice().reverse()) };
   }

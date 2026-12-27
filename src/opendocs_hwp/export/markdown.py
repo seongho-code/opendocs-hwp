@@ -5,7 +5,7 @@ lists are ``-`` or ``1.`` (a numbering whose label is not a plain number, like `
 the label as text); bold ``**``, italic ``*``, strike ``~~``; underline, superscript and subscript are the HTML
 elements ``<u> <sup> <sub>`` (CommonMark allows inline HTML); colours, sizes and faces are dropped. Links and pictures
 are ``[text](url)`` and ``![alt](src)`` (pictures as files in ``<name>_files`` or as ``data:`` URIs, option
-``images``); notes are ``[^1]`` with ``[^1]: text`` at the end; an equation is a code span with its script.
+``images``; repeated ``data:`` URIs stop at ``walk.MAX_EMBEDDED`` with a warning); notes are ``[^1]`` with ``[^1]: text`` at the end; an equation is a code span with its script.
 Paragraphs set in a fixed-width face are fenced code blocks whose text is written untouched (no escaping).
 
 A table's first row is its header row (GFM needs one). A merged cell is written in its first slot and the slots it
@@ -14,8 +14,6 @@ covers stay empty; an HTML comment after the table says so. Text boxes follow th
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import re
 import urllib.parse
 from typing import Any
@@ -23,7 +21,7 @@ from typing import Any
 from ..docir import (Box, Br, Doc, Equation, Image, Link, NoteRef, Para, Ruby, Table, Text, block_text, inline_text,
                      merge_runs)
 from . import COMMON_OPTIONS, build_doc, check_options
-from .walk import format_number, safe_target
+from .walk import DataUris, format_number, safe_target
 
 OPTIONS = [
     {"id": "images", "label": "그림", "type": "choice", "default": "files",
@@ -67,20 +65,20 @@ class Writer:
         self.numbers = numbers
         self.assets = assets
         self.folder = f"{name}_files" if name else "files"
-        self.stored: dict[str, str] = {}
+        self.stored: dict[bytes, str] = {}
+        self.embedded = DataUris()
         self.merged = 0
 
     def image_src(self, img: Image) -> str | None:
         if self.images == "none":
             return None
         if self.images == "files" and self.assets is not None:
-            digest = hashlib.sha1(img.data).hexdigest()
-            if digest not in self.stored:
+            if img.data not in self.stored:
                 path = f"{self.folder}/image{len(self.stored) + 1}.{EXT.get(img.mime, 'bin')}"
                 self.assets[path] = img.data
-                self.stored[digest] = path
-            return urllib.parse.quote(self.stored[digest])
-        return f"data:{img.mime};base64,{base64.b64encode(img.data).decode('ascii')}"
+                self.stored[img.data] = path
+            return urllib.parse.quote(self.stored[img.data])
+        return self.embedded.get(img)
 
     # -- inline -------------------------------------------------------------------------------------------------
 
@@ -293,5 +291,8 @@ def export(source: Any, *, assets: dict | None = None, name: str = "", binary=No
     if warnings is not None:
         warnings.extend(doc.warnings)
     stem = re.sub(r"[^\w.\-가-힣 ]", "_", name).strip() or "document"
-    text = Writer(doc, images=opt["images"], numbers=opt["numbers"], assets=assets, name=stem).render()
+    writer = Writer(doc, images=opt["images"], numbers=opt["numbers"], assets=assets, name=stem)
+    text = writer.render()
+    if warnings is not None:
+        warnings.extend(writer.embedded.warnings())
     return text.encode("utf-8", errors="replace")

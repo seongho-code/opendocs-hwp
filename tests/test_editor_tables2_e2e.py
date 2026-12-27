@@ -224,8 +224,7 @@ def test_the_table_and_cell_properties_dialog(server, chrome, tmp_path, hwp):
     set_field(page, "tp-oneline", True)
     set_field(page, "tp-cm-own", True)
     set_field(page, "tp-cm0", 3)
-    if not hwp:
-        set_field(page, "tp-name", "총계")
+    set_field(page, "tp-name", "총계")
     # borders: the top line dashed red and thick, a diagonal; background
     set_field(page, "tp-b-top-type", "DASH")
     set_field(page, "tp-b-top-width", "0.5")
@@ -256,7 +255,7 @@ def test_the_table_and_cell_properties_dialog(server, chrome, tmp_path, hwp):
     assert back["pageBreak"] == "NONE" and back["outMargin"][0] == 1134 and back["inMargin"][2] == 709
     cell = sorted((c for c in back["lists"] if not c.get("caption")), key=lambda c: (c["row"], c["col"]))[0]
     assert cell["protect"] and cell["oneLine"] and cell["vAlign"] == "BOTTOM" and cell["margin"][0] == 850
-    assert cell["name"] == ("" if hwp else "총계")
+    assert cell["name"] == "총계"
     model = read_back(path, hwp)
     bf = model["borderFills"][cell["borderFill"]]
     assert bf["fill"] == "#CCFFCC" and bf["diag"]["slash"] and not bf["diag"]["backSlash"]

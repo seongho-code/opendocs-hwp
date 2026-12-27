@@ -38,6 +38,29 @@ GEOMETRY_TAGS = {R.TAG_SHAPE_COMPONENT_LINE: "line", R.TAG_SHAPE_COMPONENT_RECTA
                  R.TAG_SHAPE_COMPONENT_POLYGON: "polygon", R.TAG_SHAPE_COMPONENT_CURVE: "curve"}
 
 
+def param_name(d: bytes) -> str:
+    """Item 0x4000 of a parameter set [스펙 표 50-52], or "" """
+    try:
+        pos = 2 + 2  # set id, item count
+        (count,) = struct.unpack_from("<h", d, 2)
+        pos = 6
+        for _ in range(max(count, 0)):
+            item, kind = struct.unpack_from("<HH", d, pos)
+            pos += 4
+            if kind == 1:
+                (n,) = struct.unpack_from("<H", d, pos)
+                pos += 2
+                text = d[pos: pos + 2 * n].decode("utf-16-le", "replace")
+                pos += 2 * n
+                if item == 0x4000:
+                    return text
+            else:
+                break
+    except struct.error:
+        pass
+    return ""
+
+
 class Node:
     __slots__ = ("rec", "children")
 
@@ -333,28 +356,15 @@ class Section:
     def ctrl_name(node: Node) -> str:
         """The name in a CTRL_DATA parameter set (item 0x4000), as the field and bookmark writers store it."""
         data = node.child(R.TAG_CTRL_DATA)
-        if data is None:
+        return "" if data is None else param_name(data.data)
+
+    @staticmethod
+    def list_name(header: bytes, pos: int) -> str:
+        """The field name of a cell or text box: at ``pos`` of its LIST_HEADER, 0xff and a parameter set
+        [관찰: hwplib setting-celltext-by-field.hwp]."""
+        if header[pos:pos + 3] != b"\xff\x1b\x02":
             return ""
-        d = data.data
-        try:
-            pos = 2 + 2  # set id, item count
-            (count,) = struct.unpack_from("<h", d, 2)
-            pos = 6
-            for _ in range(max(count, 0)):
-                item, kind = struct.unpack_from("<HH", d, pos)
-                pos += 4
-                if kind == 1:
-                    (n,) = struct.unpack_from("<H", d, pos)
-                    pos += 2
-                    text = d[pos: pos + 2 * n].decode("utf-16-le", "replace")
-                    pos += 2 * n
-                    if item == 0x4000:
-                        return text
-                else:
-                    break
-        except struct.error:
-            pass
-        return ""
+        return param_name(header[pos + 1:])
 
     def field_begin(self, node: Node, cid: str) -> Element:
         d = node.data
