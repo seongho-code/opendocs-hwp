@@ -408,9 +408,19 @@ function renderShape(e, ctx) {
         break;
       case 'pic': {
         if (!sh.src || ov) break;
-        const [ax, ay] = matApply(m, 0, 0);
-        const [bx, by] = matApply(m, w0, h0);
-        sink.push(`<image href="${esc(ctx.binUrl(sh.src))}" x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" preserveAspectRatio="none"/>`);
+        // drawn in its own coordinates through its matrix (a turned or flipped one too), cropped like a picture
+        const c = sh.crop;
+        const dim = sh.imgDim;
+        const href = esc(ctx.binUrl(sh.src));
+        let image = `<image href="${href}" x="0" y="0" width="${w0}" height="${h0}" preserveAspectRatio="none"/>`;
+        if (c && dim && c[2] > c[0] && c[3] > c[1] && (c[0] > 0 || c[1] > 0 || c[2] < dim[0] || c[3] < dim[1])) {
+          const id = `${ctx.prefix}crop${ctx.n++}`;
+          const kx = w0 / (c[2] - c[0]);
+          const ky = h0 / (c[3] - c[1]);
+          ctx.defs += `<clipPath id="${id}"><rect x="0" y="0" width="${w0}" height="${h0}"/></clipPath>`;
+          image = `<g clip-path="url(#${id})"><image href="${href}" x="${r1(-c[0] * kx)}" y="${r1(-c[1] * ky)}" width="${r1(dim[0] * kx)}" height="${r1(dim[1] * ky)}" preserveAspectRatio="none"/></g>`;
+        }
+        sink.push(`<g transform="translate(${r1(x)} ${r1(y)}) matrix(${m[0]} ${m[3]} ${m[1]} ${m[4]} ${m[2]} ${m[5]})">${image}</g>`);
         break;
       }
       default: {

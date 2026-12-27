@@ -451,6 +451,13 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
       const key = keyOfTmp.get(it.tmp);
       if (key) { out.c = key; delete out.tmp; } else delete out.c;
     }
+    // grouping (js/draw3.js, app/grouping.py): the objects a group or an ungrouped part is made from
+    if (it.sources) out = { ...out, sources: it.sources.map(item) };
+    if (it.origin) {
+      const group = item(it.origin.group);
+      if (group.c) delete group.lists; // a saved group is copied from the document
+      out = { ...out, origin: { ...it.origin, group, base: item(it.origin.base) } };
+    }
     if (!it.lists) return out;
     return { ...out, lists: it.lists.map(list) };
   };
