@@ -2422,7 +2422,7 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 
 만든 곳: `ole_embed.py`(파일 → OLE 항목, 다시 꺼내기), `ole_picture.py`(개체 그림: WMF/EMF/DIB 쓰기와 xlsx 첫 시트 그리기), `app/oleobj.py`(업로드·새 개체·바꾸기), 두 어댑터의 `_build_object`/`_apply_ole`, `static/js/oleobj.js`.
 
-- 명령: 입력 > OLE 개체…(`insert.ole`), 서식 > 개체와 오른쪽 단추 메뉴의 "포함된 파일 저장"(`ole.save`), "개체 파일 바꾸기…"(`ole.replace`). 파일은 `POST /api/doc/<id>/object?name=`(20 MB까지, 그림·동영상과 같은 예산), 꺼내기는 `GET /api/doc/<id>/olefile/<src>`(항상 내려받기: `application/octet-stream`, `attachment`, `nosniff`).
+- 명령: 입력 > OLE 개체…(`insert.ole`), 서식 > 개체와 오른쪽 단추 메뉴의 "포함된 파일 저장"(`ole.save`), "개체 파일 바꾸기…"(`ole.replace`). 파일은 `POST /api/doc/<id>/object?name=`(20 MB까지, 그림·동영상과 같은 예산), 꺼내기는 `GET /api/doc/<id>/olefile/<src>`(항상 내려받기: `application/octet-stream`, `attachment`, `nosniff`). 복사가 제한된 배포용 문서에서는 편집기가 꺼내기를 막습니다.
 - 종류는 확장자가 아니라 바이트로 정합니다. xlsx/docx/pptx(매크로 형식 포함)는 `Package` 스트림 + Excel.Sheet.12 / Word.Document.12 / PowerPoint.Show.12의 CLSID·`\x01CompObj`, 옛 xls/doc/ppt는 원래 스트림·저장소 그대로(+ `\x01Ole`, 그림, `\x01CompObj`가 없을 때만 추가), 그 밖은 Package 개체(`\x01Ole10Native`, 클래스 `Package`). 확장자가 오피스인데 내용이 아니면 거절합니다(암호 문서는 파일 개체 + 경고).
 - 거절: 실행 파일·스크립트·바로 가기·HTML·디스크 이미지 확장자, MZ/ELF/Mach-O/`#!`/LNK 머리, MSI. 한글에서 파일 개체를 두 번 누르면 실행될 수 있고 문서는 남에게 건네지기 때문입니다. 압축 파일 안은 들여다보지 않습니다. 매크로(vbaProject.bin, `_VBA_PROJECT_CUR`, `Macros`)는 경고만 합니다. PowerPoint 옛 형식의 매크로는 알아내지 못합니다.
 - 그림: xlsx는 보이는 첫 시트의 쓰인 범위(최대 40행 16열, 640x560px): 열 너비·행 높이·병합·테두리·채우기(직접 색만)·굵게·흔한 숫자/날짜 형식, 수식은 저장된 값. 테마 색·조건부 서식·차트는 그리지 않습니다. 그 밖에는 문서 아이콘 + 파일 이름 + 종류. 기본 형식은 샘플이 쓰는 `CF_METAFILEPICT`(WMF, 글자는 cp949·한글 문자 집합·맑은 고딕; cp949에 없는 글자는 `?`)입니다. `embed(presentation=…, clsid=…)`로 EMF·DIB·그림 없음·CLSID 없음 시험 파일을 만들 수 있습니다.

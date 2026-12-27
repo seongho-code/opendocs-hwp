@@ -117,6 +117,7 @@ const methods = {
   async saveEmbeddedFile() {
     const sel = this.selectedEmbedded();
     if (!sel) return;
+    if (this.noCopy) { this.toast?.('복사가 제한된 문서라 포함된 파일을 저장할 수 없습니다.', 'error'); return; }
     try {
       const blob = await this.fetchObjectFile(sel.item.src);
       const a = h('a', { href: URL.createObjectURL(blob), download: sel.item.embed.name, id: 'ole-download' });

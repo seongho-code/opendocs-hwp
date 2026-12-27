@@ -118,6 +118,9 @@ def test_replace_the_file_and_the_context_menu(server, chrome, tmp_path, hwp):
     (n,) = items(page)
     assert n["src"] != o["src"] and n["embed"]["name"] == "b.txt" and (n["width"], n["height"]) == (o["width"], o["height"])
     assert saved_file(page) == ("b.txt", 11)
+    # a document that may not be copied from gives no file either
+    chrome.js("editor.noCopy = true; window.downloads = []; registry.run('ole.save'); editor.noCopy = false; 1")
+    assert chrome.js("window.downloads.length") == 0
     page.key("z", mod=True)
     assert items(page)[0]["embed"]["name"] == "a.txt"
     page.key("z", mod=True, shift=True)
