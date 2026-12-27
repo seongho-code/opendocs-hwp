@@ -182,15 +182,23 @@ export function replaceItem(doc, c, fn) {
   return M.withPara(doc, at.list, at.para, { ...p, items, lines: null });
 }
 
-// Two tables with the same id (a copy came in): all but the one that had it before get a new one, and a chart that came
+// The id a chart can be linked to `table` with: its own, unless it has none or shares it with another table.
+export function ownId(doc, table) {
+  const tables = inventory(doc).tables;
+  if (table.tid && tables.filter(t => t.tid === table.tid).length < 2) return table.tid;
+  return newTableId(new Set(tables.map(t => t.tid)));
+}
+
+// Two tables with the same id that a chart is linked to (a copy came in): all but the one that had it before get a new one, and a chart that came
 // with a copied table follows the copy.
 function distinctIds(before, doc, old, now) {
   const seen = new Map();
   for (const t of now.tables) if (t.tid) seen.set(t.tid, [...(seen.get(t.tid) || []), t]);
   let used = null;
   let next = doc;
+  const referenced = new Set(now.charts.map(c => c.chart.link.table));
   for (const [tid, list] of seen) {
-    if (list.length < 2) continue;
+    if (list.length < 2 || !referenced.has(tid)) continue; // (ids of a file that no chart uses stay as they are)
     const owner = old.tables.find(t => t.tid === tid)?.c;
     const keep = list.find(t => t.c === owner) || list[0];
     used ||= new Set(seen.keys());
@@ -215,11 +223,10 @@ function distinctIds(before, doc, old, now) {
 export function syncCharts(before, doc) {
   if (before === doc) return { doc, broken: 0 };
   let now = inventory(doc);
-  if (!now.tables.length && !now.charts.length) return { doc, broken: 0 };
+  if (!now.charts.length) return { doc, broken: 0 };
   const old = inventory(before);
   let next = distinctIds(before, doc, old, now);
   if (next !== doc) now = inventory(next);
-  if (!now.charts.length) return { doc: next, broken: 0 };
   const oldTables = new Map(old.tables.filter(t => t.tid).map(t => [t.tid, t]));
   const oldCharts = new Map(old.charts.map(c => [c.c, c]));
   const tables = new Map(now.tables.filter(t => t.tid).map(t => [t.tid, t]));

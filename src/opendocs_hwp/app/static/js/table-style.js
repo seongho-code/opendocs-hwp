@@ -7,7 +7,7 @@ import * as T from './tables.js';
 import * as X from './tables3.js';
 import { h, row, select, number, open as openDialog } from './dlgkit.js';
 import { defaultChart, newChartItem } from './chart.js';
-import { inventory, newTableId } from './chartlink.js';
+import { ownId } from './chartlink.js';
 
 export const LISTS_KEY = 'opendocs-hwp.fillLists';
 const BODY = /^s\d+$/;
@@ -126,9 +126,8 @@ const methods = {
     const paras = M.paragraphsOf(this.doc, cr.parent.list).slice();
     let p = paras[cr.parent.para];
     if (link) { // the chart follows the table: the table needs an id the files keep
-      let tid = cr.table.tid;
-      if (!tid) {
-        tid = newTableId(new Set(inventory(this.doc).tables.map(t => t.tid)));
+      const tid = ownId(this.doc, cr.table);
+      if (tid !== cr.table.tid) {
         const items = p.items.slice();
         items[cr.parent.item] = { ...items[cr.parent.item], tid };
         p = { ...p, items };

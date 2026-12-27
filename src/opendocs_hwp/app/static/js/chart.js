@@ -17,7 +17,7 @@ import { openChartFormatDialog } from './chartfmt.js';
 
 import { chartSvg, PALETTE, PALETTES, fmt, niceScale, normChart } from './chartsvg.js';
 import { defaultView } from './chart3d.js';
-import { inventory, findTable, linkData, applyData, replaceItem, newTableId, cellValue } from './chartlink.js';
+import { inventory, findTable, linkData, applyData, replaceItem, ownId, cellValue } from './chartlink.js';
 
 export { chartSvg, PALETTE, PALETTES, fmt, niceScale };
 // [value, label, type, style]: the kinds of the 종류 list
@@ -137,12 +137,12 @@ const methods = {
     const at = M.indexOf(this.doc).ctrls.get(tableCtrl);
     if (!at || this.readOnly) return false;
     const table = M.paragraphsOf(this.doc, at.list)[at.para].items[at.item];
-    const tid = table.tid || newTableId(new Set(inventory(this.doc).tables.map(t => t.tid)));
+    const tid = ownId(this.doc, table);
     const link = { table: tid, r0: 0, c0: 0, r1: table.rows - 1, c1: table.cols - 1, byRow: !!byRow };
     const data = linkData(table, link);
     if (!data) return false;
     const linked = applyData({ ...chart, link }, data);
-    let doc = table.tid ? this.doc : replaceItem(this.doc, tableCtrl, it => ({ ...it, tid }));
+    let doc = table.tid === tid ? this.doc : replaceItem(this.doc, tableCtrl, it => ({ ...it, tid }));
     doc = replaceItem(doc, ctrl, it => ({ ...it, chart: cloneChart(linked) }));
     this.commit(doc, this.sel);
     return true;
