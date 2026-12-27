@@ -119,6 +119,24 @@ body {
 .page svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .page svg.content text { white-space: pre; }
 .page svg.overlay { pointer-events: none; }
+/* 맞춤법 도우미 (js/spell.js): on the screen only */
+.page svg.spell-layer { pointer-events: none; }
+.page svg.spell-layer path { fill: none; stroke: #e5322d; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+@media print { .page svg.spell-layer { display: none; } }
+#spellbar { position: fixed; right: 24px; z-index: 30; width: 320px; max-height: calc(100vh - 150px); overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 13px; }
+#spellbar[hidden] { display: none; }
+#spellbar .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+#spellbar .row { display: flex; gap: 4px; flex-wrap: wrap; }
+#spellbar button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 5px; padding: 3px 8px; cursor: pointer; }
+#spellbar button:hover:not([disabled]) { background: #eef2fb; }
+#spellbar button[disabled] { opacity: 0.45; cursor: default; }
+#spellbar input, #spellbar select { font: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
+#spellbar label.f { display: flex; flex-direction: column; gap: 2px; }
+#spellbar .spell-message, #spellbar .spell-context { color: var(--muted); }
+#spellbar #spell-word { color: #b42318; font-size: 15px; }
+#spellbar .spell-lock { color: #b42318; }
+#spell-words { width: 100%; box-sizing: border-box; font: inherit; }
+.spell-words-tools { display: flex; gap: 6px; margin-top: 6px; }
 /* the selection colour is a setting (환경 설정 > 보기, js/prefs.js sets --sel-*) */
 .page svg.overlay rect { fill: var(--sel-fill, var(--accent-soft)); }
 .page svg.overlay rect.cell { fill: var(--sel-cell, rgba(36, 99, 235, 0.3)); stroke: var(--sel-color, var(--accent)); stroke-width: 20; }

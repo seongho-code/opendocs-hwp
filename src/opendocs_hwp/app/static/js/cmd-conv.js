@@ -2,6 +2,7 @@
 // (`noRibbon`); the placement is in cmd-layout.js. Called from defineBuiltins (cmd-defs.js).
 
 import { loadConfig, toggleAutoCorrect } from './autocorrect.js';
+import { loadConfig as spellConfig } from './spell.js';
 
 export function defineConvCommands(registry, app) {
   const { toast } = app;
@@ -27,6 +28,16 @@ export function defineConvCommands(registry, app) {
     { id: 'edit.clearctrl', label: '조판 부호 지우기', menuLabel: '조판 부호 지우기…', noRibbon: true, keepFocus: true,
       tip: '조판 부호 지우기: 고른 범위에서 표·그림·필드 같은 조판 부호를 종류별로 지운다', icon: '<path d="M4 6h12 M4 10h12 M4 14h6 M12 12l4 4 M16 12l-4 4"/>',
       run: ({ editor }) => editor.convUi.clearControls() },
+    { id: 'tools.spell', label: '맞춤법 검사', menuLabel: '맞춤법 검사…', noRibbon: true, keepFocus: true, shortcut: 'F8',
+      tip: '맞춤법 검사: 문서를 처음부터 살피며 틀린 말을 고친다 (이 컴퓨터에서만 검사합니다)', icon: '<path d="M3 13l4-9 4 9 M4.5 10h5 M11 14l2 3 5-6"/>',
+      run: ({ editor }) => editor.spell.open() },
+    { id: 'tools.spell.toggle', label: '맞춤법 도우미', menuLabel: '맞춤법 도우미 (틀린 말에 밑줄)', noRibbon: true, keepFocus: true,
+      tip: '맞춤법 도우미: 틀린 말에 빨간 밑줄을 긋는 것을 켜거나 끈다 (화면에만 보입니다)', icon: '<path d="M3 15q1.500-3 3 0t3 0t3 0t3 0 M6 5h8 M10 5v6"/>',
+      run: ({ editor }) => { editor.spell.setOn(!editor.spell.on); toast(editor.spell.on ? '맞춤법 도우미를 켰습니다.' : '맞춤법 도우미를 껐습니다.'); },
+      checked: () => spellConfig().on },
+    { id: 'tools.spell.words', label: '맞춤법 사용자 사전', menuLabel: '맞춤법 사용자 사전…', noRibbon: true, keepFocus: true,
+      tip: '맞춤법 사용자 사전: 맞다고 볼 낱말을 보고, 지우고, 가져오고 내보낸다', icon: '<path d="M5 3h10v14H5z M8 7h4 M8 10h4"/>',
+      run: ({ editor }) => editor.spell.openWords() },
     { id: 'tools.autocorrect', label: '빠른 교정', menuLabel: '빠른 교정…', noRibbon: true, keepFocus: true,
       tip: '빠른 교정: 입력할 때 자동으로 고칠 글(예: (c)→©)의 표를 고친다', icon: '<path d="M4 5h5 M4 9h5 M4 13h5 M11 7l2 2 4-4 M11 14h6"/>',
       run: ({ editor }) => editor.convUi.autoCorrect() },

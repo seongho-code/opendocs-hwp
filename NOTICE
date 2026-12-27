@@ -42,6 +42,10 @@ application installed on the same computer; those fonts remain under their owner
     ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
     POSSIBILITY OF SUCH DAMAGE.
 
+The word lists of the 맞춤법 검사 (src/opendocs_hwp/spell/words.xz) are taken from mecab-ko-dic
+(https://bitbucket.org/eunjeon/mecab-ko-dic, Yongwoon Lee and Yungho Yu), which is under the Apache License, Version
+2.0; tools/make_spell_data.py keeps only the spellings. See src/opendocs_hwp/spell/LICENSE.txt.
+
 The programs for Windows and macOS in the releases carry Python (Copyright (c) Python Software Foundation, Python
 Software Foundation License; its licence text is in the program's python/LICENSE.txt or runtime/lib/python3.14/LICENSE.txt),
 from python.org and github.com/astral-sh/python-build-standalone. The source distribution does not.
