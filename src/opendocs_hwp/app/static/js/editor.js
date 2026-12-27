@@ -18,6 +18,7 @@ import { installFurniture } from './furniture.js';
 import { installMasterPages } from './masterpage.js';
 import { installManuscript } from './manuscript.js';
 import { installNoteShapes } from './noteshape.js';
+import { installLineNumbers } from './linenumber.js';
 import { installEquations } from './equation.js';
 import { installForms } from './forms.js';
 import { installCharts } from './chart.js';
@@ -1395,5 +1396,6 @@ installDocFields(Editor); // computed fields (js/docfields.js): wraps update() a
 installXref(Editor);
 installIndexing(Editor);
 installNoteShapes(Editor);
+installLineNumbers(Editor);
 installManuscript(Editor);
 installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

@@ -472,7 +472,7 @@ class Head:
             raise R.HwpError(f"PARA_SHAPE {k} refers to tab definition {tab_def}, which does not exist")
         el = Element("hh:paraPr", {"id": k, "tabPrIDRef": tab_def, "condense": attr1 >> 9 & 0x7F,
                                    "fontLineHeight": attr1 >> 22 & 1, "snapToGrid": attr1 >> 8 & 1,
-                                   "suppressLineNumbers": 0, "checked": 0})
+                                   "suppressLineNumbers": attr2 >> 6 & 1, "checked": 0})
         el.sub("hh:align", {"horizontal": pick(list(H_ALIGN), attr1 >> 2 & 7, "alignment"),
                             "vertical": pick(list(("BASELINE", "TOP", "CENTER", "BOTTOM")), attr1 >> 20 & 3, "vertical alignment")})
         head = {"type": heading, "idRef": number_ref if kind in (2, 3) else 0, "level": min(level, 9)}

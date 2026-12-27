@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+from ..hwpx import linenumber as LN
 from ..hwpx.document import HwpxDocument
 from ..hwpx.header import Bullet, BorderFill, BorderLine, Numbering, ParaHead, ParaPr, Strikeout, Style, Underline, WinBrush, LANGS, per_lang
 from ..hwpx.notes import NoteNode
@@ -230,6 +231,8 @@ class _Builder:
             ch["keep_lines"] = f.keep_lines
         if f.widow is not None:
             ch["widow_orphan"] = f.widow
+        if f.suppress_ln:
+            ch["suppress_line_numbers"] = True
         if heading:
             ch["heading_type"], ch["heading_id_ref"], ch["heading_level"] = heading
         return self.hdr.add_para_pr(replace(base, **ch))
@@ -575,7 +578,12 @@ class _Builder:
                 node.hide_first = True
                 self.first_page(sec, ps, node.paragraphs[0])
             node.headers.sort(key=lambda x: x.kind != "header")
-        return hd.to_bytes()
+        kinds = {"page": 1, "section": 2, "continuous": 3}
+        settings = [{"lineNumbers": {"show": True, "restartType": kinds[n["restart"]], "countBy": n["count_by"],
+                                     "distance": n["distance"], "startNumber": n["start"]}} if (n := s.line_numbers) else {}
+                    for s in doc.sections]
+        data = hd.to_bytes()
+        return LN.carry(data, settings) if any(settings) else data
 
 
 def _visible(blocks: list) -> bool:

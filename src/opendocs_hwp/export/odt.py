@@ -494,6 +494,22 @@ class _Writer:
             self.auto = self.content_auto
         return f"<style:{tag}>{body}</style:{tag}>"
 
+    def line_numbering(self, doc: ir.Doc) -> str:
+        """줄 번호: OpenDocument has one setting for the whole document."""
+        have = [s.line_numbers for s in doc.sections if s.line_numbers]
+        if not have:
+            return ""
+        n = have[0]
+        if len(have) != len(doc.sections) or any(x != n for x in have):
+            doc.warn("줄 번호 설정이 구역마다 달라 첫 설정을 문서 전체에 적용했습니다")
+        if n["restart"] == "section":
+            doc.warn("구역마다 새로 시작하는 줄 번호는 앞 번호에 이어지게 저장했습니다")
+        if n["start"] != 1:
+            doc.warn("줄 번호의 시작 번호는 옮기지 않았습니다")
+        return (f'<text:linenumbering-configuration text:number-lines="true" text:count-empty-lines="true" '
+                f'text:increment="{n["count_by"]}" text:offset="{cm(n["distance"])}" style:num-format="1" '
+                f'text:number-position="left" text:restart-on-page="{"true" if n["restart"] == "page" else "false"}"/>')
+
     def build(self) -> bytes:
         doc = self.doc
         # list names first (paragraphs need them while they are written), outline numbering
@@ -562,7 +578,7 @@ class _Writer:
                    f'<office:body><office:text>{"".join(body)}</office:text></office:body></office:document-content>').encode()
         styles = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {ROOT_NS} office:version="1.2">'
                   f'<office:font-face-decls>{face_decls}</office:font-face-decls>'
-                  f'<office:styles>{default_style}{styles_named}{outline_xml}</office:styles>'
+                  f'<office:styles>{default_style}{styles_named}{outline_xml}{self.line_numbering(doc)}</office:styles>'
                   f'<office:automatic-styles>{"".join(layouts)}{"".join(self.styles_auto.items)}</office:automatic-styles>'
                   f'<office:master-styles>{"".join(masters)}</office:master-styles></office:document-styles>').encode()
         entries = ['<manifest:file-entry manifest:full-path="/" manifest:media-type="%s"/>' % MIMETYPE]

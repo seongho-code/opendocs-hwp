@@ -556,6 +556,7 @@ class DocInfoWriter:
         if auto is not None:
             attr2 |= (1 if auto.get("eAsianEng") == "1" else 0) << 4
             attr2 |= (1 if auto.get("eAsianNum") == "1" else 0) << 5
+        attr2 |= (1 if pp.get("suppressLineNumbers") in ("1", "true") else 0) << 6  # [참조 구현: hwplib]
         data = struct.pack("<Iiiiiii", attr1, m("left"), m("right"), m("intent"), m("prev"), m("next"), line_value)
         data += struct.pack("<HHH", self.tab_pr_id(pp.get("tabPrIDRef"), 0), number_ref,
                             self.border_fill_id(border.get("borderFillIDRef") if border is not None else None, 1))

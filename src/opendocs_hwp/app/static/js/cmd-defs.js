@@ -23,6 +23,7 @@ import { openWatermarkDialog, clearTextWatermark, anyWatermark } from './textwm.
 import { defineMasterCommands } from './masterpage.js';
 import { defineManuscriptCommands } from './manuscript.js';
 import { defineNoteCommands } from './noteshape.js';
+import { defineLineNumberCommands } from './linenumber.js';
 import { defineMemoCommands } from './cmd-memo.js';
 import { defineWindowCommands } from './cmd-window.js';
 import { defineHelpCommands } from './cmd-help.js';
@@ -50,6 +51,7 @@ export function defineBuiltins(registry, app) {
   defineMasterCommands(registry, app);
   defineManuscriptCommands(registry, app);
   defineNoteCommands(registry, app);
+  defineLineNumberCommands(registry, app);
   defineMergeCommands(registry, app);
   defineDrawlibCommands(registry, app);
   definePageOpsCommands(registry, app);

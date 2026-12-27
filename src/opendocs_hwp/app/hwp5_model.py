@@ -15,6 +15,7 @@ import secrets
 import struct
 from typing import Any, Iterable
 
+from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
 from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
@@ -375,6 +376,8 @@ class DocInfo:
                 "lineWrap": LINE_WRAPS[min(struct.unpack_from("<I", d, 42)[0] & 3, 2)] if len(d) >= 46 else "BREAK",
                 "borderOffset": list(struct.unpack_from("<4h", d, 34)) if len(d) >= 42 else [0, 0, 0, 0],
                 "borderConnect": bool(attr1 >> 28 & 1),
+                # [참조 구현: hwplib] 속성2 bit 6 줄 번호 제거
+                **({"noLineNumber": True} if len(d) >= 46 and struct.unpack_from("<I", d, 42)[0] >> 6 & 1 else {}),
             })
         return out
 
@@ -1458,6 +1461,12 @@ class Hwp5Adapter:
         secs.check_model(model, self.page_base)
         MP.check_model(model, "hwp")
         NOTES.check_model(model, self.note_base)
+        for k, s in enumerate(model["sections"]):  # not written (no known place); the server converts with it
+            if "lineNumbers" in s:
+                try:
+                    LN.check(s["lineNumbers"])
+                except ValueError as exc:
+                    raise EditError(f"section {k + 1}: {exc}") from None
         secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
                         lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
         keys = secs.assign_keys(self, len(self.trees))

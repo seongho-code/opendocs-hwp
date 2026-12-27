@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 import copy
 import secrets
 
+from ..hwpx import linenumber as LN
 from ..hwpx import namespaces as ns
 from ..linenames import canon
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
@@ -330,6 +331,7 @@ class HwpxAdapter:
                 "vAlign": align.get("vertical", "BASELINE") if align is not None and align.get("vertical") in V_ALIGN_PARA
                 else "BASELINE",
                 "lineWrap": brk.get("lineWrap", "BREAK") if brk is not None and brk.get("lineWrap") in LINE_WRAPS else "BREAK",
+                **({"noLineNumber": True} if pp.get("suppressLineNumbers") in ("1", "true") else {}),
                 "borderFill": _int(border.get("borderFillIDRef")) if border is not None else 0,
                 "borderOffset": [_int(border.get(k)) if border is not None else 0
                                  for k in ("offsetLeft", "offsetRight", "offsetTop", "offsetBottom")],
@@ -517,6 +519,7 @@ class HwpxAdapter:
         self.mark_names = {}
         self.page_base = {}
         self.note_base = {}
+        self.line_base = {}
         self.obj_base = {}
         self.cols_base = {}
         self.eq_base = {}
@@ -542,6 +545,8 @@ class HwpxAdapter:
             sec["masterPages"] = MP.hwpx_export(self, section)
             sec["noteShapes"] = NOTES.hwpx_export(root)
             self.note_base[key] = copy.deepcopy(sec["noteShapes"])
+            if "lineNumbers" in sec:
+                self.line_base[key] = dict(sec["lineNumbers"])
             model["sections"].append(secs.keyed(self, key, sec))
         self.reg.end_export()
         return model
@@ -559,6 +564,9 @@ class HwpxAdapter:
             sec["tabStop"] = _int(sec_pr.get("tabStop"), 8000) or 8000
             sec["grid"] = secs.hwpx_grid(sec_pr)
             sec["outline"] = _int(sec_pr.get("outlineShapeIDRef"), 1)
+            lines = LN.read(sec_pr)
+            if lines != LN.OFF:
+                sec["lineNumbers"] = lines
             start = sec_pr.find(HP + "startNum")
             if start is not None:
                 sec["pageStart"] = _int(start.get("page"))
@@ -1002,6 +1010,12 @@ class HwpxAdapter:
         secs.check_model(model, self.page_base)
         MP.check_model(model, "hwpx")
         NOTES.check_model(model, self.note_base)
+        for k, s in enumerate(model["sections"]):
+            if "lineNumbers" in s:
+                try:
+                    LN.check(s["lineNumbers"])
+                except ValueError as exc:
+                    raise EditError(f"section {k + 1}: {exc}") from None
         secs.check_refs(model, self, lambda o: isinstance(o, ET.Element) and o.tag == HP + "secPr",
                         lambda o: isinstance(o, ET.Element) and (o.tag == HP + "colPr" or o.find(HP + "colPr") is not None))
         sections = self.file.sections
@@ -1065,6 +1079,11 @@ class HwpxAdapter:
                     self.file.package.mark_dirty(section.name)
                 if NOTES.hwpx_start(section.root, sec):
                     self.file.package.mark_dirty(section.name)
+                # a section without the key keeps what it has, unless the file had a setting that was undone
+                lines = sec.get("lineNumbers") or (LN.OFF if new_keys[si] in self.line_base else None)
+                if lines and LN.write(secs.hwpx_sec_pr(section.root), lines):
+                    self.file.package.mark_dirty(section.name)
+                    self.file._sections_changed = True
             if style_plan is not None:
                 self._finish_styles(style_plan, final)
         except Exception:

@@ -41,7 +41,7 @@ export const MENUS = [
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
   { label: '쪽', items: [
     'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', 'page.manuscript', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
-    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
+    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', 'page.lineNumbers', '-',
     'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent', '-', 'page.copy', 'page.delete'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'security.privacy', 'security.privacy.save', '-', 'file.history', 'file.recover'] },
   { label: '검토', items: [
@@ -105,7 +105,7 @@ export const RIBBON_TABS = [
     { label: '나누기', items: ['page.break', 'page.section', 'page.colbreak', 'page.colsplit'] },
     { label: '다단', items: ['page.columns'] },
     { label: '머리말/꼬리말', items: [{ html: APPLY }, 'page.header', 'page.footer', 'page.furnitureDel'] },
-    { label: '번호', items: ['page.number', 'page.newnum', 'page.noteShape'] },
+    { label: '번호', items: ['page.number', 'page.newnum', 'page.noteShape', 'page.lineNumbers'] },
     { label: '바탕쪽', items: ['page.master', 'page.masterParent'] },
   ] },
   { id: 'master', label: '바탕쪽', context: 'master', groups: [

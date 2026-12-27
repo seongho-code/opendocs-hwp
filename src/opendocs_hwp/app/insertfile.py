@@ -597,6 +597,8 @@ def convert_document(other_adapter, other_model: dict, uploads, *, options: dict
                     s["pageBorder"] = pb
             if sec.get("noteShapes"):
                 s["noteShapes"] = copy.deepcopy(sec["noteShapes"])
+            if sec.get("lineNumbers"):
+                s["lineNumbers"] = dict(sec["lineNumbers"])
             if sec.get("masterPages"):
                 s["masterPages"] = [conv.master_page(mp) for mp in sec["masterPages"]]
         else:

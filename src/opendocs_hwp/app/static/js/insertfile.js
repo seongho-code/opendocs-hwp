@@ -127,7 +127,8 @@ export function sectionsIn(doc, pos, sections) {
     if (cold) items.push(mk('cold', { from: refOf(cold), cols: cold.cols }));
     const head = { ...tailParas[0], items: [...items, ...tailParas[0].items] };
     tailSection = { tmp: M.newTmp(), page: { ...sec.page }, tabStop: sec.tabStop, outline: sec.outline, pageStart: 0,
-      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}), paragraphs: [head, ...tailParas.slice(1)] };
+      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}),
+      ...(sec.lineNumbers ? { lineNumbers: { ...sec.lineNumbers } } : {}), paragraphs: [head, ...tailParas.slice(1)] };
   }
   const sectionsOut = [...doc.sections.slice(0, si), { ...sec, paragraphs: before }, ...made, ...(tailSection ? [tailSection] : []),
     ...doc.sections.slice(si + 1)];
