@@ -118,6 +118,18 @@ def link_attrs(link: tuple[int, int]) -> dict[str, str]:
     return {"id": str(own) if own else "", "linkListIDRef": str(own), "linkListNextIDRef": str(nxt)}
 
 
+# [관찰: 한글 뷰어] In HWP 5.0 the same two numbers are u32 values in a text box's LIST_HEADER, right after the text width.
+HWP5_LINK_AT = 20
+
+
+def hwp5_apply_link(data: bytes, link: tuple[int, int]) -> bytes:
+    """LIST_HEADER data of a text box with the link (own, next) written in; every other byte stays. A header that ends
+    earlier is first filled with zeros to the 33 bytes of a new text box."""
+    if len(data) < HWP5_LINK_AT + 8:
+        data = data.ljust(33, b"\x00")
+    return data[:HWP5_LINK_AT] + struct.pack("<II", *link) + data[HWP5_LINK_AT + 8:]
+
+
 def check_link(text: object) -> tuple[int, int]:
     """(id, next) of the "link" of a text box item's ``shape.text``; (0, 0) when it has none."""
     link = text.get("link") if isinstance(text, dict) else None

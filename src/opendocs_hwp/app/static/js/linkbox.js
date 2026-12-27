@@ -58,7 +58,8 @@ export function chainsOf(doc) {
   const next = new Map();
   const taken = new Set();
   for (const b of boxes) {
-    const to = b.item.shape.text.link?.next;
+    const link = b.item.shape.text.link;
+    const to = link?.id && link.next; // a box without a number of its own does not link [관찰: 한글 뷰어]
     if (!to) continue;
     const fits = x => x !== b && !taken.has(x) && emptyList(x.lst) && dirOf(x.lst) === dirOf(b.lst);
     const cands = (byId.get(to) || []).filter(fits);
@@ -86,6 +87,30 @@ function withItem(doc, ctrl, fn) {
   const items = p.items.slice();
   items[at.item] = fn(items[at.item]);
   return M.withPara(doc, at.list, at.para, { ...p, items, lines: null });
+}
+
+// Every link of the text boxes anywhere under `node` (paragraphs, sections, table cells, master pages ...).
+function eachLink(node, fn) {
+  if (!node || typeof node !== 'object') return;
+  if (node.text?.link) fn(node.text.link);
+  for (const v of Object.values(node)) eachLink(v, fn);
+}
+
+function topLink(doc) {
+  let top = 0;
+  eachLink(doc.sections, l => { top = Math.max(top, l.id || 0, l.next || 0); });
+  return top;
+}
+
+// The text of another document put into `doc` (문서 끼워 넣기): its link numbers move past this document's, so that
+// boxes of the two never get chained to each other. Changes `incoming` in place.
+export function shiftLinks(doc, incoming) {
+  const top = topLink(doc);
+  if (!top) return;
+  eachLink(incoming, l => {
+    if (l.id) l.id += top;
+    if (l.next) l.next += top;
+  });
 }
 
 // `link` = {id, next}, or null to take it away. A box that is in no chain has no link at all.
@@ -133,8 +158,7 @@ export function linkRefusal(doc, from, to) {
 }
 
 export function linkBoxes(doc, from, to) {
-  let top = 0;
-  for (const b of bodyBoxes(doc)) top = Math.max(top, b.item.shape.text.link?.id || 0, b.item.shape.text.link?.next || 0);
+  const top = topLink(doc);
   const id = chainsOf(doc).byCtrl.has(from) ? itemOf(doc, from).it.shape.text.link.id : top + 1;
   const toId = Math.max(top, id) + 1;
   const out = withItem(doc, from, it => withLink(it, { id, next: toId }));
@@ -228,10 +252,6 @@ const methods = {
     const from = this.linkBox();
     const say = text => this.toast?.(text, 'error');
     if (this.readOnly) return false;
-    if (this.doc.format === 'hwp' || this.fileFormat === 'hwp') {
-      say('HWP 5.0(.hwp) 문서에는 글상자 연결을 저장할 수 없습니다. HWPX로 저장한 뒤 다시 열어 연결하세요.');
-      return false;
-    }
     const why = sourceRefusal(this.doc, from);
     if (why) { say(why); return false; }
     this.selectObject(from);

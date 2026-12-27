@@ -939,7 +939,6 @@ class HwpxAdapter:
                              "margin": [_int(tm.get(k)) if tm is not None else 283 for k in ("left", "right", "top", "bottom")]}
             link, nxt = _int(sub.get("linkListIDRef")), _int(sub.get("linkListNextIDRef"))
             if link or nxt:  # a linked text box (글상자 연결) [관찰: app/objects.py, link_attrs]
-                link = link or _int(sub.get("id"))
                 shape["text"]["link"] = {"id": link, "next": nxt}
             lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"), **self._text_dir(sub),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})

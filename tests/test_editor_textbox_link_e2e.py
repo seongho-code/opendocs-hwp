@@ -10,6 +10,7 @@ from cdp import find_chrome
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import load
 from test_editor_e2e import Page, chrome, server  # noqa: F401  (fixtures)
+from test_editor_insertfile_e2e import close_report, insert_with
 from test_editor_objects import new_shape, pos, shapes_of
 from test_editor_ole import with_items
 from test_editor_tables import open_doc, para, save
@@ -26,12 +27,12 @@ def box(tmp: str, x: int, paragraphs: list[str], *, y: int = 6000, width: int = 
     return it
 
 
-def make(server, tmp_path, *boxes, name: str = "linked"):  # noqa: F811
-    path = tmp_path / f"{name}.hwpx"
+def make(server, tmp_path, *boxes, name: str = "linked", hwp: bool = False):  # noqa: F811
+    path = tmp_path / f"{name}.{'hwp' if hwp else 'hwpx'}"
     doc = HwpxDocument()
     doc.add_paragraph("첫 문단")
     doc.add_paragraph("둘째 문단")
-    doc.save(path)
+    path.write_bytes(doc.to_hwp_bytes() if hwp else doc.to_bytes())
     opened = open_doc(server, path)
     save(server, opened, with_items(opened, *boxes))
     return path
@@ -353,20 +354,53 @@ def test_an_edit_gives_the_same_layout_as_from_scratch(server, chrome, tmp_path)
     assert page.errors() == []
 
 
-def test_hwp_documents_refuse_the_link(server, chrome, tmp_path):  # noqa: F811
-    path = tmp_path / "h.hwp"
-    doc = HwpxDocument()
-    doc.add_paragraph("첫 문단")
-    path.write_bytes(doc.to_hwp_bytes())
-    opened_doc = open_doc(server, path)
-    save(server, opened_doc, with_items(opened_doc, box("a", 500, [TEXT]), box("b", 12000, [""])))
+def test_a_chain_in_an_hwp_document(server, chrome, tmp_path):  # noqa: F811
+    path = make(server, tmp_path, box("a", 500, [TEXT]), box("b", 12000, [""]), box("d", 23000, [""]), hwp=True)
     page = Page(chrome, server, path)
     c = page.c
-    a, b = ctrls(c)
-    select(c, a)
-    c.js("registry.run('format.textbox.link'); 1")
-    assert c.js("!editor.linkPick") and "HWP 5.0" in c.js("document.querySelector('.toast.error').textContent")
-    assert shown(c)["chains"] == []
+    a, b, d = ctrls(c)
+    assert link(c, a, b) and link(c, b, d)
+    assert shown(c)["chains"] == [[a, b, d]] and shown(c)["boxes"][1]["lines"]
+    page.save()
+    assert page.errors() == []
+    assert saved_links(path) == [{"id": 1, "next": 2}, {"id": 2, "next": 3}, {"id": 3, "next": 0}]
+    again = Page(chrome, server, path)
+    c = again.c
+    a, b, d = ctrls(c)
+    assert shown(c)["chains"] == [[a, b, d]]
+    select(c, b)
+    c.js("editor.unlinkBox(); 1")
+    assert shown(c)["chains"] == [[a, b]]
+    again.save()
+    assert again.errors() == []
+    assert saved_links(path) == [{"id": 1, "next": 2}, {"id": 2, "next": 0}, None]
+
+
+def test_a_box_without_its_own_number_does_not_link(server, chrome, tmp_path):  # noqa: F811
+    head, tail = box("a", 500, [TEXT]), box("b", 12000, [""])
+    head["shape"]["text"]["link"], tail["shape"]["text"]["link"] = {"id": 0, "next": 2}, {"id": 2, "next": 0}
+    _path, page = opened(chrome, server, tmp_path, head, tail)
+    assert shown(page.c)["chains"] == [] and not shown(page.c)["boxes"][1]["lines"][0][2]
+
+
+def test_an_inserted_document_keeps_its_chain_apart(server, chrome, tmp_path):  # noqa: F811
+    other = make(server, tmp_path, box("a", 500, [TEXT]), box("b", 12000, [""]), name="other")
+    theirs = Page(chrome, server, other)
+    assert link(theirs.c, *ctrls(theirs.c))
+    theirs.save()
+    path = make(server, tmp_path, box("a", 500, ["여기 상자"], y=20000), box("b", 12000, [""], y=20000))
+    page = Page(chrome, server, path)
+    c = page.c
+    assert link(c, *ctrls(c))
+    c.js("editor.selectObject(null); editor.setSel(editor.lastPos('s0')); 1")  # (a selected box would be replaced)
+    insert_with(page, other)
+    close_report(page)
+    chains = shown(c)["chains"]
+    assert [len(x) for x in chains] == [2, 2]
+    page.save()
+    assert page.errors() == []
+    ids = [x["id"] for x in saved_links(path)]
+    assert len(ids) == 4 and len(set(ids)) == 4
 
 
 def test_tables_numbering_vertical_and_inline_boxes(server, chrome, tmp_path):  # noqa: F811

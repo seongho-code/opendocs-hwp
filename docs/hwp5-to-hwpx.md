@@ -31,13 +31,12 @@ hwplib 샘플 42개(배포용 문서 1개는 읽기 단계에서 거부)를 모�
 - 쪽 테두리가 테두리/배경 0("없음")을 가리키면 변환기가 빈 테두리/배경 하나를 덧붙입니다(HWPX는 0 참조를 받지 않음). 비교에서 그 하나는 제외.
 - HWPX → HWP → HWPX: hwpxlib 샘플과 writer 시연 파일(`demo_*`, `reader_writer_*`, `tool_*`)을 한 바퀴 돌려 같은 방식으로 비교합니다.
 
-반대 방향(`writer.py`)도 문서 정보(content.hpf → `HwpSummaryInformation`)와 표의 셀 영역(`cellzone`)을 옮기고, 셀·글상자 이름과 문서 스크립트도 옮깁니다. 개체 하이퍼링크, 줄 번호, 글상자 연결, 한글 문서 이력, 몇 가지 작은 설정 등 HWP 5.0의 저장 위치를 모르는 것은 경고합니다(`hwpx_to_hwp(..., warnings=[])`, hwp5-notes.md).
+반대 방향(`writer.py`)도 문서 정보(content.hpf → `HwpSummaryInformation`)와 표의 셀 영역(`cellzone`)을 옮기고, 셀·글상자 이름과 문서 스크립트도 옮깁니다. 개체 하이퍼링크, 줄 번호, 한글 문서 이력, 몇 가지 작은 설정 등 HWP 5.0의 저장 위치를 모르는 것은 경고합니다(`hwpx_to_hwp(..., warnings=[])`, hwp5-notes.md).
 
 HWP → HWPX(`convert_ex`)에서는 셀·글상자 이름과 스크립트를 옮깁니다. 다음은 배치를 몰라 읽지 않고 경고합니다 [추정: 샘플에는 해당 값이 없음].
 
 - `gso `/`tbl `/`eqed` 컨트롤의 항목이 있는 `CTRL_DATA`(개체 하이퍼링크 등). HWPX `href`는 빈 값입니다.
 - `secd`의 설명 없는 속성 비트와 남는 바이트(줄 번호 등). HWPX `lineNumberShape`는 0입니다.
-- 글상자 `LIST_HEADER`의 설명 없는 8바이트(글상자 연결 등).
 - `DocHistory/VersionLog<n>`(한글 문서 이력).
 
 ## 알게 된 점

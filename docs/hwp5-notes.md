@@ -180,7 +180,8 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 모양별 레코드(좌표는 개체 자신의 크기 기준): 선 = 시작·끝 + u32(`isReverseHV`) 20바이트, 사각형 = 곡률 u8 + (x, y) 네 쌍 33바이트(명세의 x 배열, y 배열이 아님),
   타원 = 속성(bit0 구간 재계산, bit1 호, bit2~9 호 종류) + 중심, 제1축, 제2축 + 시작1·끝1·시작2·끝2 = 60바이트, **호는 종류 u8 + 중심·축1·축2 = 25바이트**(명세는 28),
   다각형 = 점 수 **i32** + (x, y) 쌍, 곡선 = 점 수 i32 + (x, y) 쌍 + (점 수 − 1)개 선분 종류(0 직선, 1 곡선) + 0 네 바이트.
-- 글상자 글 `LIST_HEADER` 33바이트: 8바이트 목록 헤더, 여백 u16 네 개, 글 폭 u32, 0 8바이트, 양식 모드 편집 i32(`editable`), 이름(아래 "셀·글상자 이름"). HWPX `lastWidth`가 글 폭.
+- 글상자 글 `LIST_HEADER` 33바이트: 8바이트 목록 헤더, 여백 u16 네 개, 글 폭 u32, 글상자 연결 u32 둘, 양식 모드 편집 i32(`editable`), 이름(아래 "셀·글상자 이름"). HWPX `lastWidth`가 글 폭.
+  - [관찰: 한글 뷰어] 연결: 20바이트 자리 = 상자 자신의 번호(`linkListIDRef`), 24바이트 자리 = 다음 상자의 번호(`linkListNextIDRef`), 연결이 없으면 둘 다 0. 뒤의 5바이트(28..32)는 연결과 무관합니다(편집 i32와 이름 표시 바이트, [참조 구현: hwplib]).
 - 수식(`eqed`): `CTRL_HEADER`는 개체 공통(번호 종류 3), 캡션이 있으면 그 뒤에 `EQEDIT`: 속성 u32(bit0 줄 단위), WSTR 스크립트, 글자 크기 u32(`baseUnit`),
   색 u32, 기준선 i16, **0 WORD**, 버전 WSTR, 글꼴 WSTR(명세 표 105에는 WORD와 길이가 없음). 시험 파일은 글꼴이 빈 문자열이고 HWPX 값(`HYhwpEQ`)을 씁니다.
 - 캡션 `LIST_HEADER` 30바이트: 8바이트 목록 헤더, 속성 u32(bit0~1 왼·오·위·아래, bit2 폭 전체), 캡션 폭 u32, 간격 u16, 글 폭 u32, 0 8바이트. 표·그림·도형·수식 모두 `CTRL_HEADER` 바로 뒤.
@@ -207,7 +208,7 @@ HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다.
 
 - 개체 하이퍼링크(`href`). 스펙 4.3.8은 `CTRL_DATA`에 하이퍼링크 정보를 둔다고만 하고 항목 ID가 없습니다.
 - 구역의 줄 번호 설정(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, hwplib도 `secd`의 해당 비트·남는 바이트를 해석하지 않으며, 샘플의 `secd` 남는 바이트는 모두 0입니다. 문단 모양의 "줄 번호에서 제외"(`suppressLineNumbers`)는 `PARA_SHAPE` 속성2 bit 6으로 옮깁니다 [참조 구현: hwplib].
-- 글상자 연결(`linkListNextIDRef`; 글은 모두 첫 글상자에 남음, editor-notes.md), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
+- 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
 
 ### OLE 개체와 차트
 

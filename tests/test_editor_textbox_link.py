@@ -1,5 +1,5 @@
 """Linked text boxes (글상자 연결), server side: the link a file has is read, kept, written when the editor changes it,
-carried through the conversions with a warning, and no text is lost or doubled. What the editor does with a chain is in
+carried through the conversions, and no text is lost or doubled. Both formats. What the editor does with a chain is in
 test_editor_textbox_link_e2e.py. What the numbers mean to 한글: docs/editor-notes.md [관찰]."""
 
 from __future__ import annotations
@@ -7,11 +7,13 @@ from __future__ import annotations
 import copy
 import io
 import re
+import struct
 import threading
 import zipfile
 
 import pytest
 
+from opendocs_hwp.app.merge import copy_hwp5, copy_hwpx
 from opendocs_hwp.app.server import EditorServer, load
 from opendocs_hwp.hwp5 import records as R
 from opendocs_hwp.hwp5.document import HwpFile
@@ -85,12 +87,12 @@ def test_a_link_in_hwpx_is_read_kept_and_converted(server, tmp_path):
     assert validate_hwpx(path.read_bytes()) == []
     a2, b2 = shapes_of(load(path.read_bytes()).export())
     assert a2["shape"]["text"]["link"] == {"id": 11, "next": 22} and b2["shape"]["text"]["link"]["id"] == 22
-    # converting to HWP 5.0 (which has no field for it) works and keeps the text
+    # converting to HWP 5.0 carries the chain
     hwp = hwpx_to_hwp(path.read_bytes())
     assert validate_hwp(hwp) == []
     boxes = shapes_of(load(hwp).export())
     assert len(boxes) == 2 and boxes[0]["lists"][0]["paragraphs"][0]["items"][0]["t"] == "고친 글"
-    assert all("link" not in b["shape"]["text"] for b in boxes)
+    assert [b["shape"]["text"]["link"] for b in boxes] == [{"id": 11, "next": 22}, {"id": 22, "next": 0}]
 
 
 def test_text_boxes_without_a_link_have_no_link_field(server, tmp_path):
@@ -127,6 +129,98 @@ def test_the_hwp_text_box_header_keeps_its_unknown_bytes(server, tmp_path):
     assert validate_hwpx(data) == []
 
 
+def hwp_tails(path) -> list[bytes]:
+    return [r.data[20:] for r in text_box_headers(HwpFile.open(path).sections[0].records)]
+
+
+def test_hwp_links_are_the_two_numbers_after_the_text_width(server, tmp_path):
+    """[관찰: 한글 뷰어] u32 own number at offset 20, u32 next number at 24; nothing else of the header changes."""
+    path = two_boxes(server, tmp_path, True)
+    before = [r.data for r in text_box_headers(HwpFile.open(path).sections[0].records)]
+    assert all(not any(d[20:]) for d in before)
+    doc = open_doc(server, path)
+    model = copy.deepcopy(doc["model"])
+    a, b = shapes_of(model)
+    a["shape"]["text"]["link"], b["shape"]["text"]["link"] = {"id": 3, "next": 4}, {"id": 4, "next": 0}
+    b["lists"][0]["paragraphs"] = [b["lists"][0]["paragraphs"][0] | {"items": []}]
+    save(server, doc, model)
+    assert validate_hwp(path.read_bytes()) == []
+    a_data, b_data = (r.data for r in text_box_headers(HwpFile.open(path).sections[0].records))
+    assert a_data[20:] == struct.pack("<II", 3, 4) + bytes(5) and b_data[20:] == struct.pack("<II", 4, 0) + bytes(5)
+    assert a_data[2:20] == before[0][2:20] and b_data[2:20] == before[1][2:20]
+    linked = reopen(server, path, "linked")
+    a, b = shapes_of(linked["model"])
+    assert a["shape"]["text"]["link"] == {"id": 3, "next": 4} and b["shape"]["text"]["link"] == {"id": 4, "next": 0}
+    model = copy.deepcopy(linked["model"])
+    for box in shapes_of(model):
+        del box["shape"]["text"]["link"]
+    save(server, linked, model)
+    assert hwp_tails(path.with_name("linked.hwp")) == [bytes(13)] * 2
+
+
+@FORMATS
+def test_a_chain_survives_both_conversions(server, tmp_path, hwp):
+    path = make_file(tmp_path, hwp)
+    doc = open_doc(server, path)
+    save(server, doc, with_items(doc, *linked_items()))
+    data = path.read_bytes()
+    want = [{"id": 1, "next": 2}, {"id": 2, "next": 0}]
+    for _ in range(2):  # there and back
+        if data[:2] == b"PK":
+            data = hwpx_to_hwp(data)
+            assert validate_hwp(data) == []
+        else:
+            data, warnings = convert_ex(data)
+            assert validate_hwpx(data) == [] and not any("연결" in w for w in warnings)
+        boxes = shapes_of(load(data).export())
+        assert [b["shape"]["text"]["link"] for b in boxes] == want
+        assert [t["t"] for p in boxes[0]["lists"][0]["paragraphs"] for t in p["items"]] == ["글상자 안", "둘째"]
+
+
+@FORMATS
+def test_copies_of_a_merge_template_get_their_own_chain_numbers(server, tmp_path, hwp):
+    path = make_file(tmp_path, hwp)
+    doc = open_doc(server, path)
+    save(server, doc, with_items(doc, *linked_items()))
+    data, *_ = (copy_hwp5 if hwp else copy_hwpx)(path.read_bytes(), 3)
+    assert (validate_hwp if hwp else validate_hwpx)(data) == []
+    links = [b["shape"]["text"]["link"] for s in load(data).export()["sections"] for b in shapes_of({"sections": [s]})]
+    assert links == [{"id": 1, "next": 2}, {"id": 2, "next": 0}, {"id": 3, "next": 4}, {"id": 4, "next": 0},
+                     {"id": 5, "next": 6}, {"id": 6, "next": 0}]
+
+
+@FORMATS
+def test_compare_keeps_the_chains_of_two_documents_apart(server, tmp_path, hwp):
+    old = make_file(tmp_path, hwp)
+    doc = open_doc(server, old)
+    head, tail = linked_items()
+    head["lists"][0]["paragraphs"] = [para("옛 사슬의 글", "c1")]
+    save(server, doc, with_items(doc, head, tail))
+    other = old.with_name("new" + old.suffix)
+    (tmp_path / "n").mkdir()
+    fresh = make_file(tmp_path / "n", hwp)
+    doc = open_doc(server, fresh)
+    head, tail = linked_items()
+    head["lists"][0]["paragraphs"] = [para("완전히 다른 새 상자 내용입니다", "c1")]
+    save(server, doc, with_items(doc, head, tail))
+    other.write_bytes(fresh.read_bytes())
+    doc = reopen(server, other, "current")
+    status, res, _ = request(server, "POST", f"/api/doc/{doc['id']}/compare",
+                             {"model": doc["model"], "path": str(old), "author": "비교", "newer": "current"})
+    assert status == 200, res
+    links = [b["shape"]["text"]["link"] for b in shapes_of(res["model"]) if "link" in b["shape"]["text"]]
+    ids = [x["id"] for x in links]
+    assert len(ids) == len(set(ids)), links
+
+
+def test_a_link_that_hwp_cannot_hold_is_said(server, tmp_path):
+    path = two_boxes(server, tmp_path, False)
+    path = link_hwpx(path, (1, 2**33), (2, 0))
+    warnings: list[str] = []
+    assert validate_hwp(hwpx_to_hwp(path.read_bytes(), warnings=warnings)) == []
+    assert any("연결 1개" in w for w in warnings)
+
+
 def linked_items():
     """Two new boxes as the editor sends a chain: all the text in the first one."""
     head, tail = new_shape("textbox", "a"), new_shape("textbox", "b")
@@ -149,6 +243,7 @@ def sub_lists(path) -> list[dict]:
 
 
 def test_new_linked_boxes_are_written_and_reopened(server, tmp_path):
+    """HWPX: the attributes (HWP 5.0: test_a_chain_survives_both_conversions)."""
     path = make_file(tmp_path, False)
     doc = open_doc(server, path)
     save(server, doc, with_items(doc, *linked_items()))
@@ -194,7 +289,7 @@ def test_a_bad_link_is_refused(server, tmp_path, bad):
     assert path.read_bytes() == before
 
 
-def test_saving_as_hwp_keeps_all_the_text_and_says_so(server, tmp_path):
+def test_saving_as_hwp_keeps_the_chain_and_all_the_text(server, tmp_path):
     path = make_file(tmp_path, False)
     doc = open_doc(server, path)
     save(server, doc, with_items(doc, *linked_items()))
@@ -202,12 +297,12 @@ def test_saving_as_hwp_keeps_all_the_text_and_says_so(server, tmp_path):
     doc = reopen(server, path, "copy")
     status, saved, _ = request(server, "POST", f"/api/doc/{doc['id']}/save", {"model": doc["model"], "path": str(target)})
     assert status == 200, saved
-    assert any("글상자 연결 1개" in w and "첫 글상자" in w for w in saved["warnings"])
+    assert not any("연결" in w for w in saved.get("warnings", []))
     assert validate_hwp(target.read_bytes()) == []
     a, b = shapes_of(load(target.read_bytes()).export())
     assert [t["t"] for p in a["lists"][0]["paragraphs"] for t in p["items"]] == ["글상자 안", "둘째"]
     assert [t for p in b["lists"][0]["paragraphs"] for t in p["items"]] == []
-    assert "link" not in a["shape"]["text"] and "link" not in b["shape"]["text"]
+    assert a["shape"]["text"]["link"] == {"id": 1, "next": 2} and b["shape"]["text"]["link"] == {"id": 2, "next": 0}
 
 
 @pytest.mark.parametrize("fmt", ["txt", "md", "html", "docx", "odt"])
