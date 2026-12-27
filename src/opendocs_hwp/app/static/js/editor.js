@@ -516,7 +516,9 @@ export class Editor {
         if (c.k === 'cell' && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h && (!cell || c.depth > cell.depth)) cell = c;
       }
       const g = page.g;
-      const region = zone || (y < g.body.y ? 'header' : y > g.body.y + g.body.h ? 'footer' : null);
+      // (세로쓰기 with header and footer turned: they are at the right and the left)
+      const [at, body] = page.flow?.whole ? [page.width - x, page.flow.body] : [y, g.body];
+      const region = zone || (at < body.y ? 'header' : at > body.y + body.h ? 'footer' : null);
       const pool = cell ? lines.filter(e => e.list === cell.list) : lines.filter(e => (region ? e.zone === region : e.zone !== 'header' && e.zone !== 'footer') && e.depth === 0);
       const cands = pool.length ? pool : lines.filter(e => e.depth === 0);
       let bestD = Infinity;

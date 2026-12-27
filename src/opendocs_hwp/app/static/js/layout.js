@@ -77,6 +77,7 @@ export function formatNumber(n, fmt) {
 // ----------------------------------------------------------- note shapes --
 
 // 각주/미주 모양 of a section (`sections[k].noteShapes.footnote|endnote`, app/notes.py); null: the file has none.
+const NOTE_RULE_USUAL = 14173;
 export const noteShapeOf = (doc, si, kind) => doc.sections[si]?.noteShapes?.[kind] || null;
 
 const NOTE_SYMBOLS = ['*', '†', '‡', '§']; // [추정] 한글's four symbols, repeated after the fourth
@@ -97,8 +98,20 @@ export function noteGaps(doc, si, kind) {
 
 // The separator line above the notes: {w, line}; line null draws the default black one. A negative length is a
 // preset of 한글, taken as a third of the width like its default [추정]; 0 draws none.
+// The space under the last line of a list that its line spacing adds. [관찰: 한글 뷰어] in a section of 세로쓰기 it does
+// not count for the footnotes: the last note ends at the edge of the body. (Horizontal pages still count it.)
+function trailing(R) {
+  const lines = R.entries[R.entries.length - 1]?.L.lines;
+  const last = lines?.[lines.length - 1];
+  return last ? Math.max(last.height - last.ascent - last.descent, 0) : 0;
+}
+
 export function noteRule(doc, si, kind, bodyW) {
   const s = noteShapeOf(doc, si, kind);
+  // [관찰: 한글 뷰어] the usual length (-1) is 5 cm: applied to 세로쓰기, where the third of the body is far off
+  if (s?.lineLength === -1 && isVertical(doc.sections[si]?.textDir)) {
+    return { w: Math.min(NOTE_RULE_USUAL, bodyW), line: { type: s.lineType, width: Number.parseFloat(s.lineWidth) || 0.12, color: s.lineColor } };
+  }
   if (!s) return { w: bodyW / 3, line: null };
   const len = s.lineLength > 0 ? Math.min(s.lineLength, bodyW) : s.lineLength === 0 ? 0 : bodyW / 3;
   return { w: len, line: len ? { type: s.lineType, width: Number.parseFloat(s.lineWidth) || 0.12, color: s.lineColor } : null };
@@ -1321,20 +1334,44 @@ export function geometry(sec) {
   };
 }
 
-// The geometry the text of a section flows in. A section of 세로쓰기 flows like a horizontal one whose body is as
-// wide as the page's body is high, and the body is turned a quarter turn as a whole (js/vertical.js): lines run down,
-// columns of text follow each other from the right, a 다단 column lies below the one before it. Header, footer, page
-// number, master pages and floating objects stay as on a horizontal page [추정].
+// The geometry the text of a section flows in. A section of 세로쓰기 [관찰: 한글 뷰어] keeps the shape of the paper,
+// its margins turn a quarter turn clockwise (left -> top, top -> right, right -> bottom, bottom -> left) and the text
+// flows like that of a horizontal section whose frame is turned the same way (js/vertical.js): lines run down, follow
+// each other from the right, a 다단 column lies below the one before it. Header and footer stay horizontal bands,
+// unless the section asks for them to be turned too (textDirHead): then the whole page is a horizontal page of the
+// swapped paper size, turned. `body` is the flow's (logical) rectangle, `turn` takes it to the page, `phys` is the
+// geometry on the page.
 export function flowGeometry(sec) {
   const g = geometry(sec);
   if (!isVertical(sec.textDir)) return g;
-  return { ...g, body: { x: g.body.x, y: g.body.y, w: g.body.h, h: g.body.w }, vert: sec.textDir, phys: g };
+  const { width: W, height: H } = g;
+  const pg = sec.page;
+  const vert = sec.textDir;
+  if (sec.textDirHead) {
+    const flow = geometry({ ...sec, page: { ...pg, width: H, height: W, landscape: false } });
+    const rect = b => ({ x: W - b.y - b.h, y: b.x, w: b.h, h: b.w });
+    return { ...flow, width: W, height: H, vert, whole: true, turn: { X: W, Y: 0, ox: 0, oy: 0, mode: vert },
+      phys: { width: W, height: H, body: rect(flow.body), headerBox: rect(flow.headerBox), footerBox: rect(flow.footerBox) } };
+  }
+  const left = pg.left + (pg.gutter || 0);
+  const x = pg.bottom;
+  const w = Math.max(W - pg.bottom - pg.top, 1000);
+  const body = { x, y: left + pg.header, w, h: Math.max(H - left - pg.header - pg.footer - pg.right, 1000) };
+  const phys = { width: W, height: H, body, headerBox: { x, y: left, w, h: pg.header }, footerBox: { x, y: H - pg.right - pg.footer, w, h: pg.footer } };
+  return { width: W, height: H, body: { x: body.x, y: body.y, w: body.h, h: body.w }, vert, phys,
+    turn: { X: body.x + body.w, Y: body.y, ox: body.x, oy: body.y, mode: vert } };
 }
 
-// The turn of the body of a page of 세로쓰기 (null on a horizontal page): logical (x, y) of the flow -> the page.
-function bodyTurn(page) {
-  const f = page.flow;
-  return f ? { X: f.phys.body.x + f.phys.body.w, Y: f.phys.body.y, ox: f.body.x, oy: f.body.y, mode: f.vert } : null;
+// Where the paper's top right corner (its origin for objects placed against the paper) is in the flow.
+const paperOrigin = g => [g.turn.ox - g.turn.Y, g.turn.oy - (g.width - g.turn.X)];
+
+// floatXY in the flow of a section: in 세로쓰기 everything is placed in the turned frame [관찰: 한글 뷰어], where the
+// paper is as wide as the page is high.
+function flowXY(it, w, h, paraTop, colX, colW, g) {
+  if (!g.turn) return floatXY(it, w, h, paraTop, colX, colW, g);
+  const [x0, y0] = paperOrigin(g);
+  const [x, y] = floatXY(it, w, h, paraTop, colX, colW, { width: g.height, height: g.width, body: g.body });
+  return [x + (it.pos?.horzRelTo === 'PAPER' ? x0 : 0), y + (it.pos?.vertRelTo === 'PAPER' ? y0 : 0)];
 }
 
 const NOTE_GAP_ABOVE = 850;
@@ -1672,7 +1709,15 @@ function layoutCore(doc, env, prev = null) {
     syncCols();
     regionSerial = serial;
   };
-  const bottom = () => g.body.y + g.body.h - page.notesH;
+  // [관찰: 한글 뷰어] in 세로쓰기 with columns a footnote stands at the end of its own column, which alone gets shorter
+  const perColumn = () => !!g.vert && cols.n > 1;
+  const columnNotes = () => {
+    const gaps = noteGapsHere();
+    const mine = page.notes.filter(n => n.cs === serial);
+    return mine.length ? mine.reduce((t, n) => t + n.R.height + gaps.between, gaps.above + gaps.below) - trailing(mine[mine.length - 1].R) : 0;
+  };
+  const spare = () => (g.vert && page.notes.length ? trailing(page.notes[page.notes.length - 1].R) : 0);
+  const bottom = () => g.body.y + g.body.h - (perColumn() ? columnNotes() : page.notesH - spare());
   const furniture = it => {
     if (it.kind === 'header' || it.kind === 'footer') {
       // copy on write: snapshots keep the sets as they were
@@ -1715,10 +1760,10 @@ function layoutCore(doc, env, prev = null) {
       if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
       const lst = b.item.lists?.[0];
       if (!lst) continue;
-      const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env, g.vert || '');
+      const R = placeList(`${b.item.c}:0`, lst.paragraphs, perColumn() ? cw : g.body.w, env, g.vert || '');
       h += R.height + gaps.between;
     }
-    if (h && !page.notes.length) h += gaps.above + gaps.below;
+    if (h && !(perColumn() ? page.notes.some(n => n.cs === serial) : page.notes.length)) h += gaps.above + gaps.below;
     return h;
   };
   const addNotes = line => {
@@ -1727,7 +1772,12 @@ function layoutCore(doc, env, prev = null) {
       if (b.type !== 'label' || b.item.kind !== 'footnote') continue;
       const lst = b.item.lists?.[0];
       if (!lst) continue;
-      const R = placeList(`${b.item.c}:0`, lst.paragraphs, g.body.w, env, g.vert || '');
+      const own = perColumn();
+      const R = placeList(`${b.item.c}:0`, lst.paragraphs, own ? cw : g.body.w, env, g.vert || '');
+      if (own) {
+        page.notes.push({ item: b.item, R, cs: serial, x: cx, w: cw });
+        continue;
+      }
       if (!page.notes.length) page.notesH += gaps.above + gaps.below;
       page.notes.push({ item: b.item, R });
       page.notesH += R.height + gaps.between;
@@ -1821,13 +1871,13 @@ function layoutCore(doc, env, prev = null) {
   };
   const placeObject = (a, list, pi, zone) => {
     const it = a.item;
-    // 세로쓰기: the object stays upright in a box of the turned flow (a table is not cut at the page end), at the top
-    // of its column [추정]
+    // (in 세로쓰기 the object stays upright in a box of the turned flow; a table is not cut at the page end)
     const m = marginsOf(it, g.vert);
-    const off = g.vert ? 0 : Math.max(it.pos?.vertOffset || 0, 0);
+    const off = Math.max(it.pos?.vertOffset || 0, 0);
     const h = a.obj.h + m[2] + m[3] + off;
     if (y + h > bottom() && !empty) advance();
-    const x = g.vert ? cx + m[0] : blockX(it, a.obj.w, cx, cw, g.body.x, g.body.w, g.width);
+    const paper = g.turn && it.pos?.horzRelTo === 'PAPER' ? paperOrigin(g)[0] : 0;
+    const x = paper + blockX(it, a.obj.w, cx, cw, g.body.x, g.body.w, g.turn ? g.height : g.width);
     const home = g.vert ? null : [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, a.obj.w, cx, cw, g.body.x, g.body.w, g.width),
       y + m[2]];
     y += m[2] + off;
@@ -1838,14 +1888,11 @@ function layoutCore(doc, env, prev = null) {
   const placeFloat = (a, paraTop, list, pi) => {
     const it = a.item;
     const pos = it.pos || {};
-    // [추정] a floating object of a vertical section is placed against the page's text area, as on a horizontal page
-    const obj = a.obj.kind === 'turned' ? a.obj.inner : a.obj;
-    const at = g.phys ? [g.phys.body.y, g.phys.body.x, g.phys.body.w, g.phys] : [paraTop, cx, cw, g];
-    const [fx, fy] = floatXY(it, obj.w, obj.h, ...at);
-    const entry = obj.kind === 'table'
-      ? { k: 'table', T: obj, x: fx, y: fy, r0: 0, r1: obj.rows, repeat: 0, list, pi, float: true }
-      : { k: 'object', O: obj, x: fx, y: fy, list, pi, float: true, home: homeXY(it, obj.w, obj.h, ...at) };
-    if (g.phys) entry.upright = true; // placed on the page itself, not in the turned flow
+    const [fx, fy] = flowXY(it, a.obj.w, a.obj.h, paraTop, cx, cw, g);
+    const entry = a.obj.kind === 'table'
+      ? { k: 'table', T: a.obj, x: fx, y: fy, r0: 0, r1: a.obj.rows, repeat: 0, list, pi, float: true }
+      : { k: 'object', O: a.obj, x: fx, y: fy, list, pi, float: true,
+        home: g.vert ? null : homeXY(it, a.obj.w, a.obj.h, paraTop, cx, cw, g) };
     entry.behind = pos.textWrap === 'BEHIND_TEXT';
     page.items.push(entry);
   };
@@ -1998,10 +2045,9 @@ function layoutCore(doc, env, prev = null) {
       // objects the text goes around: those of this paragraph and the ones above that still reach down here
       const mine = [];
       for (const a of L0.wraps) {
-        if (g.vert) break; // [추정] 어울림 is not followed in the turned flow
         if (L0.blocks.includes(a)) continue; // a table that fills the column is a block, not an obstacle
-        const [fx, fy] = floatXY(a.item, a.obj.w, a.obj.h, paraTop, cx, cw, g);
-        const m = a.item.outMargin || [0, 0, 0, 0];
+        const [fx, fy] = flowXY(a.item, a.obj.w, a.obj.h, paraTop, cx, cw, g);
+        const m = marginsOf(a.item, g.vert);
         mine.push({ pg: paraPage.index, serial, x0: fx - m[0], y0: fy - m[2], x1: fx + a.obj.w + m[1],
           y1: fy + (a.obj.fullH ?? a.obj.h) + m[3], flow: a.item.pos?.textFlow || 'BOTH_SIDES' });
       }
@@ -2288,13 +2334,13 @@ export function flatten(page, env) {
   const front = page.items.filter(e => !e.behind);
   zGroups = [];
   // 세로쓰기: what the flow placed is turned with the body
-  const turned = bodyTurn(page);
+  const turned = page.flow?.turn || null;
   const emitFlow = (e, at) => {
     if (turned && (e.k === 'rule' || e.k === 'colsep')) {
       out.push({ ...e, vert: { X: turned.X + turned.oy, Y: turned.Y - turned.ox } });
       return;
     }
-    turn = e.upright ? null : turned;
+    turn = turned;
     emit(e, out, env, 0, at);
     turn = null;
   };
@@ -2302,29 +2348,45 @@ export function flatten(page, env) {
   // header and footer
   curSerial = 0;
   const g = page.g;
-  for (const [ctrl, box, zone] of [[page.header, g.headerBox, 'header'], [page.footer, g.footerBox, 'footer']]) {
+  const whole = page.flow?.whole ? page.flow : null; // 세로쓰기 with header and footer turned too
+  const hg = whole || g;
+  for (const [ctrl, box, zone] of [[page.header, hg.headerBox, 'header'], [page.footer, hg.footerBox, 'footer']]) {
     if (!ctrl || !ctrl.lists?.[0] || hide[zone]) continue;
     const lst = ctrl.lists[0];
-    const R = placeList(`${ctrl.c}:0`, lst.paragraphs, box.w, env);
+    const R = placeList(`${ctrl.c}:0`, lst.paragraphs, box.w, env, whole?.vert || '');
     const free = box.h - R.height;
     const dy = lst.vAlign === 'BOTTOM' ? free : lst.vAlign === 'CENTER' ? free / 2 : 0;
+    turn = whole?.turn || null;
     emitList(R, box.x, box.y + Math.max(dy, 0), out, env, 0, zone, box.x, box.x + box.w, page);
+    turn = null;
   }
   for (const e of front) emitFlow(e, page);
   // footnotes at the bottom of the body
   curSerial = 0;
   if (page.notes.length) {
     const gaps = noteGaps(env.doc, page.si, 'footnote');
-    const body = (page.flow || g).body; // 세로쓰기: footnotes at the end of the turned body, its left side [추정]
-    const rule = noteRule(env.doc, page.si, 'footnote', body.w);
-    let y = body.y + body.h - page.notesH + gaps.above;
-    if (rule.w) emitFlow({ k: 'rule', x: body.x, y, w: rule.w, line: rule.line });
-    y += gaps.below;
+    const body = (page.flow || g).body; // 세로쓰기: footnotes at the end of the turned body, its left side
+    // one block at the end of the body; in 세로쓰기 with columns one at the end of each column that has notes
+    const blocks = new Map();
     for (const n of page.notes) {
-      turn = turned;
-      emitList(n.R, body.x, y, out, env, 0, 'footnote', body.x, body.x + body.w, page);
-      turn = null;
-      y += n.R.height + gaps.between;
+      const key = n.cs ?? 0;
+      if (!blocks.has(key)) blocks.set(key, []);
+      blocks.get(key).push(n);
+    }
+    for (const notes of blocks.values()) {
+      const x = notes[0].x ?? body.x;
+      const w = notes[0].w ?? body.w;
+      const high = notes[0].x === undefined ? page.notesH : notes.reduce((t, n) => t + n.R.height + gaps.between, gaps.above + gaps.below);
+      const rule = noteRule(env.doc, page.si, 'footnote', w);
+      let y = body.y + body.h - high + gaps.above + (page.flow ? trailing(notes[notes.length - 1].R) : 0);
+      if (rule.w) emitFlow({ k: 'rule', x, y, w: Math.min(rule.w, w), line: rule.line });
+      y += gaps.below;
+      for (const n of notes) {
+        turn = turned;
+        emitList(n.R, x, y, out, env, 0, 'footnote', x, x + w, page);
+        turn = null;
+        y += n.R.height + gaps.between;
+      }
     }
   }
   // page number
@@ -2340,7 +2402,7 @@ export function flatten(page, env) {
       const outside = pos.startsWith('OUTSIDE');
       pos = `${pos.endsWith('TOP') ? 'TOP' : 'BOTTOM'}_${odd === outside ? 'RIGHT' : 'LEFT'}`;
     }
-    const box = pos.startsWith('TOP') ? g.headerBox : g.footerBox;
+    const box = pos.startsWith('TOP') ? hg.headerBox : hg.footerBox;
     // [관찰] a page number at the bottom sits on the bottom of the footer area (한글 preview of a file with 쪽 번호
     // 가운데 아래: the digits' center is 6.8 pt above the footer's lower edge, our old place was 21 pt higher);
     // the baseline is 0.33 em above the edge. The top positions keep the old, centered place [추정].
@@ -2350,9 +2412,15 @@ export function flatten(page, env) {
       : Math.max(box.y + box.h - size * 0.33, box.y + size * 1.45);
     const anchor = pos.endsWith('LEFT') ? 'start' : pos.endsWith('RIGHT') ? 'end' : 'middle';
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
-    out.push({ k: 'text', x, y, text, cs, anchor });
+    out.push({ k: 'text', x, y, text, cs, anchor, ...(whole ? { vert: { X: whole.turn.X, Y: whole.turn.Y } } : {}) });
   }
-  if (page.ln && !page.flow) out.push(...lineNumberEntries(page, lineNumberShape(env)));
+  if (page.ln) {
+    const cs = lineNumberShape(env);
+    const numbers = lineNumberEntries(page, cs, page.flow ? env.cs(cs).size : 0);
+    // 세로쓰기: at the top of each line, turned with it
+    const v = turned && { X: turned.X + turned.oy, Y: turned.Y - turned.ox };
+    out.push(...(v ? numbers.map(n => ({ ...n, vert: v })) : numbers));
+  }
   // z-order first: it moves entries by the indices recorded while drawing; the boxes go in after
   const ordered = zOrdered(out, zGroups);
   if (masterFront.length) ordered.push(...masterFront);

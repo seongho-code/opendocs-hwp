@@ -790,7 +790,7 @@ class Hwp5Adapter:
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
                "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "textDir": "",
-               "paragraphs": paragraphs}
+               "textDirHead": False, "paragraphs": paragraphs}
         first = roots[0] if roots else None
         secd = None
         if first is not None:

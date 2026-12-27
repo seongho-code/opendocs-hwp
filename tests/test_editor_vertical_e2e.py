@@ -20,7 +20,7 @@ from test_editor_objects import new_shape, shapes_of, with_shapes
 from test_editor_vertical import table_of
 from test_editor_tables import open_doc, save
 from test_hwp5_writer import png
-from vertical_lib import table_document, with_cell_directions, with_section_direction
+from vertical_lib import geometry_document, table_document, with_cell_directions, with_section_direction
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome/Chromium not installed")
 
@@ -400,3 +400,140 @@ def test_a_full_stop_takes_a_square_and_stays_a_full_stop(server, chrome, tmp_pa
     assert width == [1, True, 1]
     assert "3.14 “가”" in chrome.js(f"""(async () => {{ const M = await import('/js/model.js');
       return M.paragraphsOf(editor.doc, '{cell}')[0].items.map(i => i.t || '').join(''); }})()""")
+
+
+# -- the geometry of a vertical section, as measured in the Hancom viewer -------------------------------------------
+
+
+def drawn(chrome) -> dict:
+    """Page 1 in millimetres: the lines of each zone, the cells, the rules and the texts (page number, line numbers)."""
+    return chrome.js("""(async () => {
+      const L = await import('/js/layout.js');
+      const mm = v => v * 25.4 / 7200;
+      const flat = L.flatten(editor.layout.pages[0], editor.env);
+      const page = (e, x, y) => (e.vert ? [mm(e.vert.X - y), mm(e.vert.Y + x)] : [mm(x), mm(y)]);
+      const box = e => ({x: mm(e.x), y: mm(e.y), w: mm(e.w), h: mm(e.h)});
+      return {
+        size: [mm(editor.layout.pages[0].width), mm(editor.layout.pages[0].height)],
+        lines: flat.filter(e => e.k === 'line').map(e => ({zone: e.zone, vert: !!e.vert, x: mm(e.x), y: mm(e.y),
+          right: mm(e.cx1), bottom: e.vert ? mm(e.y + e.bh) : mm(e.y + e.line.height), end: e.line.end - e.line.start,
+          // the characters of a vertical line: from, to (down the page)
+          glyphs: e.vert ? e.line.boxes.filter(b => b.type === 'ch' && b.ch.trim()).map(b => [mm(e.vert.Y + e.vert.x + b.x), mm(e.vert.Y + e.vert.x + b.x + b.w)]) : []})),
+        cells: flat.filter(e => e.k === 'cell').map(box),
+        rules: flat.filter(e => e.k === 'rule').map(e => ({a: page(e, e.x, e.y), b: page(e, e.x + e.w, e.y)})),
+        texts: flat.filter(e => e.k === 'text').map(e => ({text: e.text, at: page(e, e.x, e.y), turned: !!e.vert, no: !!e.lineNo})),
+      };
+    })()""")
+
+
+def about(got: float, want: float, within: float = 1.0) -> bool:
+    return abs(got - want) <= within
+
+
+def show_geometry(server, chrome, tmp_path, **kw) -> dict:
+    path = tmp_path / "g.hwpx"
+    path.write_bytes(geometry_document(**kw))
+    Page(chrome, server, path)
+    got = drawn(chrome)
+    assert chrome.errors() == []
+    assert about(got["size"][0], 200) and about(got["size"][1], 110)  # the paper keeps its shape
+    return got
+
+
+def zone(got: dict, name: str) -> list[dict]:
+    return [r for r in got["lines"] if r["zone"] == name]
+
+
+def test_the_margins_turn_with_the_text(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path)
+    body = [r for r in zone(got, "body") if r["vert"]]
+    # first column 15 mm from the right edge; from 20 + 6 mm below the top to 110 - 10 - 5
+    assert about(body[0]["right"], 185) and about(body[0]["y"], 26)
+    assert about(max(r["bottom"] for r in body), 95)
+    header, footer = zone(got, "header")[0], zone(got, "footer")[0]
+    assert not header["vert"] and about(header["x"], 12) and about(header["y"], 20)
+    assert not footer["vert"] and about(footer["x"], 12) and 95 - 1 <= footer["y"] <= 100
+    number = next(t for t in got["texts"] if "1" in t["text"])
+    assert not number["turned"] and about(number["at"][0], (12 + 185) / 2) and 95 < number["at"][1] <= 101
+    # the footnote at the left end of the body: a vertical separator of 5 cm from the body's top, the text left of it
+    rule, note = got["rules"][0], zone(got, "footnote")[0]
+    assert about(rule["a"][0], rule["b"][0], 0.1) and about(rule["a"][1], 26) and about(rule["b"][1], 76)
+    assert about(rule["a"][0], 17.1, 1.2) and about(note["x"], 12) and note["right"] < rule["a"][0]
+    assert len({round(c["x"]) for c in got["cells"]}) == 2 and about(min(c["y"] for c in got["cells"]), 26)
+
+
+def test_header_and_footer_turn_when_the_section_asks_for_it(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path, head=True)
+    header, footer = zone(got, "header")[0], zone(got, "footer")[0]
+    assert header["vert"] and about(header["right"], 185) and about(header["y"], 20)
+    assert footer["vert"] and about(footer["y"], 20) and footer["right"] <= 17 + 1
+    body = [r for r in zone(got, "body") if r["vert"]]
+    assert about(body[0]["right"], 179) and about(body[0]["y"], 20) and about(max(r["bottom"] for r in body), 100)
+    number = next(t for t in got["texts"] if "1" in t["text"])
+    assert number["turned"] and about(number["at"][0], 13, 1.5) and about(number["at"][1], 60)
+
+
+def test_columns_lie_below_each_other_and_keep_their_footnotes(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path, columns=True)
+    body = [r for r in zone(got, "body") if r["vert"]]
+    top = [r for r in body if r["y"] < 50]
+    low = [r for r in body if r["y"] > 50]
+    assert about(top[0]["right"], 185) and about(low[0]["y"], (26 + 95 + 8) / 2)
+    assert about(max(r["bottom"] for r in top), (26 + 95 - 8) / 2)
+    # the separator runs down the whole first column; only that column is shorter
+    rule = got["rules"][0]
+    assert about(rule["a"][1], 26) and about(rule["b"][1], (26 + 95 - 8) / 2)
+    assert min(r["x"] for r in top) > rule["a"][0] > min(r["x"] for r in low)
+
+
+def test_floating_objects_are_placed_in_the_turned_frame(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path, kind="float")
+    paper, para = sorted(got["cells"], key=lambda c: -c["y"])
+    # 30 mm wide tables, upright: right edge and top are where the offsets say
+    assert about(paper["w"], 30) and about(paper["x"] + paper["w"], 200 - 40) and about(paper["y"], 60)
+    assert about(para["x"] + para["w"], 163.7) and about(para["y"], 26 + 15)
+    # SQUARE: columns are cut above and below the object
+    cut = [r for r in zone(got, "body") if r["vert"] and paper["x"] < r["x"] < paper["x"] + paper["w"] - 4]
+    spans = [g for r in cut for g in r["glyphs"]]
+    assert all(b <= paper["y"] + 0.5 or a >= paper["y"] + paper["h"] - 0.5 for a, b in spans)
+    assert any(b <= paper["y"] + 0.5 for _, b in spans) and any(a >= paper["y"] + paper["h"] - 0.5 for a, _ in spans)
+
+
+def test_line_numbers_stand_at_the_top_of_the_lines(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path, numbers=True)
+    numbers = [t for t in got["texts"] if t["no"]]
+    assert [t["text"] for t in numbers[:3]] == ["1", "2", "3"]
+    assert all(t["turned"] and about(t["at"][1], 26 - 3) for t in numbers)  # the end of the digits, 3 mm above the text
+    table = next(c for c in got["cells"])
+    middle = (min(c["x"] for c in got["cells"]) + max(c["x"] + c["w"] for c in got["cells"])) / 2
+    assert table and any(about(t["at"][0], middle, 2) for t in numbers)
+
+
+def test_a_table_stands_in_the_flow(server, chrome, tmp_path):
+    got = show_geometry(server, chrome, tmp_path, kind="table")
+    left = min(c["x"] for c in got["cells"])
+    right = max(c["x"] + c["w"] for c in got["cells"])
+    assert about(right - left, 40) and about(min(c["y"] for c in got["cells"]), 26)
+    body = [r for r in zone(got, "body") if r["glyphs"]]
+    assert not any(left - 2 < r["x"] < right - 2 for r in body) and any(r["right"] <= left + 1.5 for r in body)
+
+
+def test_the_page_setup_turns_header_and_footer(server, chrome, tmp_path):
+    path = tmp_path / "g.hwpx"
+    path.write_bytes(geometry_document())
+    page = Page(chrome, server, path)
+    chrome.js("""(async () => { const P = await import('/js/pagesetup.js'); P.openPageSetupDialog(editor);
+      document.querySelector('#ps-texthead').click(); document.querySelector('#page-dialog-ok').click(); })()""")
+    assert zone(drawn(chrome), "header")[0]["vert"]
+    page.save()
+    assert b'textVerticalWidthHead="1"' in zipfile.ZipFile(path).read("Contents/section0.xml")
+    chrome.js("editor.undo()")
+    assert not zone(drawn(chrome), "header")[0]["vert"]
+
+
+def test_saving_a_vertical_section_as_hwp_says_that_the_viewer_shows_it_horizontally(server, chrome, tmp_path):
+    path = tmp_path / "g.hwp"
+    path.write_bytes(hwpx_to_hwp(geometry_document(), warnings=(said := [])))
+    assert any("구역 세로쓰기" in w for w in said)
+    doc = open_doc(server, path)
+    assert any("구역 세로쓰기" in w for w in save(server, doc, doc["model"])["warnings"])

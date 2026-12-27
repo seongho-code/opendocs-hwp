@@ -348,11 +348,18 @@ def hwpx_write_text_dir(root: ET.Element, sec: dict) -> bool:
     """Write the section's 글자 방향 into ``hp:secPr`` when it differs; True when something changed."""
     value = text_dir(sec)
     sec_pr = hwpx_sec_pr(root)
-    if (hwpx_text_dir(sec_pr) or "HORIZONTAL") == value:
+    head = None
+    if "textDirHead" in sec and sec_pr is not None:
+        head = "1" if sec["textDirHead"] else "0"
+        if head == sec_pr.get("textVerticalWidthHead", "0"):
+            head = None
+    if (hwpx_text_dir(sec_pr) or "HORIZONTAL") == value and head is None:
         return False
     if sec_pr is None:
         raise EditError("the section has no section definition")
     sec_pr.set("textDirection", value)
+    if head is not None:
+        sec_pr.set("textVerticalWidthHead", head)
     return True
 
 

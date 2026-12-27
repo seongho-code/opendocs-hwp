@@ -224,6 +224,11 @@ def fill_bytes(brush: ET.Element | None, bin_ids: dict[str, int] | None = None) 
 TEXT_DIRECTIONS = ("HORIZONTAL", "VERTICAL", "VERTICALALL")
 
 
+# [관찰: 한글 뷰어] a section is shown horizontally whatever bits 16-18 of its definition say
+VERTICAL_NOT_IN_HWP = ("구역 세로쓰기는 HWP 5.0 규격대로 적지만 한글 뷰어에서는 가로로 보입니다. "
+                       "세로로 쓰려면 HWPX로 저장하세요.")
+
+
 def text_direction(name: str | None) -> int:
     return TEXT_DIRECTIONS.index(name) if name in TEXT_DIRECTIONS else 0
 
@@ -2036,6 +2041,8 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     _carry_history(pkg, cfb)
     if warnings is not None:
         warnings += _losses(pkg, sections)
+        if any(text_direction(p.get("textDirection")) for s in sections for p in s.iter(HP + "secPr")):
+            warnings.append(VERTICAL_NOT_IN_HWP)
         if lost_scripts:
             warnings.append(f"문서 스크립트 파일 {lost_scripts}개는 읽지 못해 HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다).")
     return cfb.to_bytes()

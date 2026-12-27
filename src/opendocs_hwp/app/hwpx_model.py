@@ -564,7 +564,7 @@ class HwpxAdapter:
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
                "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "textDir": "",
-               "paragraphs": paragraphs}
+               "textDirHead": False, "paragraphs": paragraphs}
         sec_pr = root.find(f"{HP}p/{HP}run/{HP}secPr")
         if sec_pr is None:
             sec_pr = root.find(f".//{HP}secPr")
@@ -572,6 +572,7 @@ class HwpxAdapter:
             sec["tabStop"] = _int(sec_pr.get("tabStop"), 8000) or 8000
             sec["grid"] = secs.hwpx_grid(sec_pr)
             sec["textDir"] = secs.hwpx_text_dir(sec_pr)
+            sec["textDirHead"] = sec_pr.get("textVerticalWidthHead") == "1"
             sec["outline"] = _int(sec_pr.get("outlineShapeIDRef"), 1)
             lines = LN.read(sec_pr)
             if lines != LN.OFF:

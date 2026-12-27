@@ -553,7 +553,8 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
         const shape = env.cs(e.cs);
         const em = shape.size * 0.5;
         const body = e.text.split(' ').map((part, k) => k ? `<tspan dx="${r1(em)}">${esc(part)}</tspan>` : esc(part)).join('');
-        s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
+        const text = `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
+        s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${text}</g>` : text; // (세로쓰기: line numbers, a turned page number)
         break;
       }
       case 'colsep': case 'rule': {

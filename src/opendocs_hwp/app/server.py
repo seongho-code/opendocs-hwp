@@ -100,7 +100,7 @@ from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from ..hwp5.to_hwpx import convert_ex as hwp_to_hwpx_ex
 from .. import hanja
-from ..hwp5.writer import hwpx_to_hwp
+from ..hwp5.writer import VERTICAL_NOT_IN_HWP, hwpx_to_hwp
 from ..hwpx import linenumber as LN
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
@@ -676,8 +676,11 @@ class Session:
                             data = hwpx_to_hwp(data, warnings=warnings)
                         else:
                             data, warnings = hwp_to_hwpx_ex(data)
-                    elif LN.shown(model["sections"]) and doc.adapter.format == "hwp":
-                        warnings.append(LINES_NOT_IN_HWP)
+                    elif doc.adapter.format == "hwp":
+                        if LN.shown(model["sections"]):
+                            warnings.append(LINES_NOT_IN_HWP)
+                        if any(s.get("textDir") for s in model["sections"]):
+                            warnings.append(VERTICAL_NOT_IN_HWP)
                     if save_format == "hwpx" and doc.adapter.format == "hwp" and LN.shown(model["sections"]):
                         data = LN.carry(data, model["sections"])
                     if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
@@ -839,8 +842,11 @@ class Session:
                     warnings: list[str] = []
                     if doc.adapter.format != "hwp":
                         data = hwpx_to_hwp(data, warnings=warnings)
-                    elif LN.shown(model["sections"]):
-                        warnings.append(LINES_NOT_IN_HWP)
+                    else:
+                        if LN.shown(model["sections"]):
+                            warnings.append(LINES_NOT_IN_HWP)
+                        if any(s.get("textDir") for s in model["sections"]):
+                            warnings.append(VERTICAL_NOT_IN_HWP)
                     data = make_distribution(data, password=password or None, no_print=bool(no_print), no_copy=bool(no_copy))
                 except (EditError, HwpError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
