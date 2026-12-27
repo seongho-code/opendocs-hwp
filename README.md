@@ -20,7 +20,7 @@
 
 ### Windows
 
-**[OpenDocs-HWP-Setup.exe 내려받기](https://github.com/seongho-code/opendocs-hwp/releases/latest/download/OpenDocs-HWP-Setup.exe)** (약 12MB, 64비트 Windows 10 이상)
+**[OpenDocs-HWP-Setup.exe 내려받기](https://github.com/seongho-code/opendocs-hwp/releases/latest/download/OpenDocs-HWP-Setup.exe)** (약 14MB, 64비트 Windows 10 이상)
 
 실행하면 시작 메뉴에 **OpenDocs HWP**가 생깁니다. Python을 따로 설치하거나 관리자 권한을 얻을 필요가 없습니다.
 
