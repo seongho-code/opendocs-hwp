@@ -13,7 +13,7 @@
 
 - **편집**: 표·그림·도형·수식·차트, 머리말·각주·쪽 번호, 변경 추적, 메일 머지까지 한글과 비슷한 메뉴로 고칩니다
 - **양식 채우기**: 한글로 만든 양식의 누름틀과 표를 채웁니다. 건드리지 않은 부분은 원본 그대로 남습니다
-- **변환**: HWP ↔ HWPX, 그리고 DOCX·ODT·HTML·Markdown·TXT로 내보내기와 가져오기
+- **변환**: HWP ↔ HWPX, DOCX·ODT·HTML·Markdown·TXT로 내보내기와 가져오기, PDF로 저장
 - **내 컴퓨터에서만**: 문서를 인터넷으로 보내지 않습니다. 계정도 필요 없습니다
 
 ## 설치
@@ -68,10 +68,10 @@ opendocs-hwp app            # 편집기 창 열기 (Chrome·Edge·웨일이 없�
 
 | | 할 수 있는 것 |
 |---|---|
-| 글과 문단 | 글자·문단 모양, 스타일, 글머리표·번호, 탭, 다단, 찾기·바꾸기(서식·정규식) |
+| 글과 문단 | 글자·문단 모양, 스타일, 글머리표·번호, 탭, 다단, 한자 바꾸기, 찾기·바꾸기(서식·정규식) |
 | 표 | 만들기, 합치기·나누기, 테두리·배경, 계산식, 정렬, 자동 채우기, 표로 차트 만들기 |
-| 개체 | 그림(자르기·효과), 도형·글상자·글맵시, 수식, 차트, 양식 개체, 동영상 |
-| 쪽 | 편집 용지, 머리말·꼬리말, 각주·미주, 쪽 번호, 바탕쪽, 워터마크, 원고지 |
+| 개체 | 그림(자르기·효과), 도형·글상자·글맵시, 수식, 차트, 양식 개체, 동영상, 묶기, 맞춤·배분 |
+| 쪽 | 편집 용지, 머리말·꼬리말, 각주·미주, 쪽 번호, 줄 번호, 바탕쪽, 워터마크, 원고지 |
 | 검토 | 메모, 변경 추적, 문서 비교, 개인 정보 찾아 가리기 |
 | 인쇄와 PDF | 인쇄 옵션(범위·모아 찍기 등), 인쇄 창 없이 PDF로 저장 |
 | 도구 | 차례, 상호 참조, 메일 머지, 라벨, 매크로, 서식 13가지, 문서 탭, 자동 저장과 복구 |
@@ -170,6 +170,7 @@ opendocs-hwp 정보에 있습니다.) 한글, HWP, 한컴은 한글과컴퓨터�
 - 바이트 배치와 값의 뜻은 공개 구현인 [hwplib](https://github.com/neolord0/hwplib)·[hwpxlib](https://github.com/neolord0/hwpxlib)(Apache-2.0),
   [python-hwpx](https://github.com/airmang/python-hwpx)(Apache-2.0)의 문서, rhwp의 공개 설명으로 확인했습니다. 이 프로젝트들의 코드나 시험 파일은
   저장소에 넣지 않았습니다.
+- 한자 바꾸기의 사전은 [libhangul](https://github.com/libhangul/libhangul)의 `hanja.txt`(BSD 3-Clause)로 만들었습니다. 조건 글은 NOTICE에 있습니다.
 - 한글이 저장한 문서와 한컴 글꼴 파일도 저장소에 없습니다. 컴퓨터에 한컴 프로그램이 있으면 편집기가 그 글꼴을 읽어 씁니다.
 
 ## English
@@ -182,5 +183,5 @@ HWP 5.0. It is built only from Hancom's published format documents and has no ru
 - **macOS** (12 or later): `curl -fsSL https://raw.githubusercontent.com/seongho-code/opendocs-hwp/main/install.sh | bash`
 - **Linux, or anywhere with Python 3.10+**: `pip install https://github.com/seongho-code/opendocs-hwp/archive/main.zip`, then `opendocs-hwp app`
 
-It converts between HWP, HWPX, DOCX, ODT, HTML and Markdown, fills in form fields, and edits documents in a WYSIWYG editor (Korean interface).
+It converts between HWP, HWPX, DOCX, ODT, HTML and Markdown, saves PDF, fills in form fields, and edits documents in a WYSIWYG editor (Korean interface).
 Hangul, HWP and Hancom are trademarks of Hancom Inc.; this project is independent of Hancom.
