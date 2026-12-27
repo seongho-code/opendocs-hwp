@@ -179,6 +179,7 @@ class Head:
         rd = Rd(props[0].data)
         self.section_count = rd.u16()
         self.begin = [rd.u16() if rd.left() >= 2 else 1 for _ in range(6)]  # page, footnote, endnote, pic, tbl, eq
+        self.caret = tuple(rd.u32() if rd.left() >= 4 else 0 for _ in range(3))  # list, paragraph, position
         counts = [0] * 18
         if by_tag.get(R.TAG_ID_MAPPINGS):
             data = by_tag[R.TAG_ID_MAPPINGS][0].data
@@ -464,7 +465,7 @@ class Head:
         level = struct.unpack_from("<I", d, 54)[0] if len(d) >= 58 else attr1 >> 25 & 7
         kind = attr1 >> 23 & 3
         heading = pick(list(HEADING), kind, "heading kind")
-        if kind == 2 and not 1 <= number_ref <= self.n_numbering:
+        if kind == 2 and number_ref > self.n_numbering:  # 0: no numbering chosen
             raise R.HwpError(f"PARA_SHAPE {k} refers to numbering {number_ref}, which does not exist")
         if kind == 3 and not 1 <= number_ref <= self.n_bullet:
             raise R.HwpError(f"PARA_SHAPE {k} refers to bullet {number_ref}, which does not exist")
@@ -512,7 +513,7 @@ class Head:
     def _style(self, k: int, data: bytes) -> Element:
         rd = Rd(data)
         name, eng = rd.wstr(), rd.wstr()
-        attr, nxt, lang, para, char = rd.u8(), rd.u8(), rd.i16(), rd.u16(), rd.u16()
+        attr, nxt, lang, para, char = rd.u8(), rd.u8(), rd.u16(), rd.u16(), rd.u16()
         kind = "CHAR" if attr & 7 == 1 else "PARA"
         if kind == "PARA" and para >= max(self.n_para, 1):
             raise R.HwpError(f"style {name!r} refers to paragraph shape {para}, which does not exist")

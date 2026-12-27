@@ -79,7 +79,8 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
         for n, blob in H.blobs(H.wrap(hwp.cfb)):
             extra.append(ExtraPart(f"odhist{n}", f"{H.HWP_DIR}/Version{n}.bin", "application/octet-stream", blob, listed=False))
     parts = PackageParts(header_xml=to_xml_bytes(header_el), section_xmls=sections, binaries=binaries,
-                         extra_parts=extra, preview_lines=_preview(hwp), metadata=_metadata(hwp))
+                         extra_parts=extra, preview_lines=_preview(hwp), metadata=_metadata(hwp),
+                         caret=head.caret)
     return build_package(parts)
 
 

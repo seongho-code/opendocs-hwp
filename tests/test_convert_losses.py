@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import struct
 import threading
+import zipfile
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -295,3 +296,69 @@ def test_font_type_information_survives():
     back = HwpxPackage.open(convert(hwpx_to_hwp(pkg.to_bytes())))
     font = next(back.xml(back.header_name()).root.iter(hh + "font"))
     assert font.find(hh + "substFont").attrib == sub and font.find(hh + "typeInfo").attrib == info
+
+
+def with_settings(change) -> bytes:
+    """A document with a table and a tab, with ``change(header, section, settings)`` applied to its XML."""
+    d = HwpxDocument()
+    d.add_paragraph("가\t나")
+    d.add_table(1, 1)
+    pkg = HwpxPackage.open(d.to_bytes())
+    names = (pkg.header_name(), pkg.section_names()[0], "settings.xml")
+    change(*(pkg.xml(n).root for n in names))
+    for n in names:
+        pkg.mark_dirty(n)
+    buf = io.BytesIO()
+    pkg.save(buf)
+    return buf.getvalue()
+
+
+HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
+CONFIG = "{urn:oasis:names:tc:opendocument:xmlns:config:1.0}"
+
+
+def print_info(settings, method: str) -> None:
+    items = ET.SubElement(settings, CONFIG + "config-item-set", {"name": "PrintInfo"})
+    for name, value in (("PrintMethod", method), ("ZoomX", "100"), ("PrintCropMark", "0")):
+        ET.SubElement(items, CONFIG + "config-item", {"name": name, "type": "short"}).text = value
+
+
+def test_small_settings_at_their_defaults_say_nothing():
+    def change(header, section, settings):
+        print_info(settings, "0")
+        ET.SubElement(ET.SubElement(header, HH + "forbiddenWordList"), HH + "forbiddenWord").text = "IAA="  # a space
+        next(section.iter(HP + "tbl")).set("noAdjust", "0")
+
+    warnings: list[str] = []
+    hwpx_to_hwp(with_settings(change), warnings=warnings)
+    assert warnings == []
+
+
+def test_small_settings_without_a_place_in_hwp_are_said():
+    def change(header, section, settings):
+        print_info(settings, "4")
+        ET.SubElement(ET.SubElement(header, HH + "forbiddenWordList"), HH + "forbiddenWord").text = "IQA="  # "!"
+        next(header.iter(HH + "style")).set("lockForm", "1")
+        tbl = next(section.iter(HP + "tbl"))
+        tbl.set("noAdjust", "1")
+        tbl.set("lock", "1")
+        ET.SubElement(tbl, HP + "label", {"labelcols": "2"})
+        next(section.iter(HP + "tab")).set("leader", "3")
+
+    warnings: list[str] = []
+    data = hwpx_to_hwp(with_settings(change), warnings=warnings)
+    assert [str(i) for i in validate_hwp(data) if i.severity == "error"] == []
+    for words in ("금칙 문자", "인쇄 설정", "양식 모드 보호", "크기 고정", "라벨 용지", "채움 모양", "잠금"):
+        assert any(words in w for w in warnings), words
+    assert len(warnings) == 7
+
+
+def test_caret_and_anchor_hold_survive_hwp():
+    def change(header, section, settings):
+        caret = next(e for e in settings.iter() if e.tag.endswith("}CaretPosition"))
+        caret.set("listIDRef", "0"), caret.set("paraIDRef", "1"), caret.set("pos", "3")
+        next(section.iter(HP + "tbl")).find(HP + "pos").set("holdAnchorAndSO", "1")
+
+    with zipfile.ZipFile(io.BytesIO(convert(hwpx_to_hwp(with_settings(change))))) as z:
+        assert 'listIDRef="0" paraIDRef="1" pos="3"' in z.read("settings.xml").decode()
+        assert 'holdAnchorAndSO="1"' in z.read("Contents/section0.xml").decode()
