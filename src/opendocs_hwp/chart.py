@@ -13,10 +13,15 @@ point at a sheet that is not in the file and 한글 draws from the caches.
 
 The model used by the editor (JSON; every key below is always present, see :func:`normalize`)::
 
-    type        col | bar | line | area | pie | doughnut | scatter | radar | bubble | stock | other
+    type        col | bar | line | area | pie | doughnut | scatter | radar | bubble | stock | surface | other
     style       scatter: marker | lineMarker | line | smoothMarker | smooth;  radar: standard | marker | filled; else ""
-    grouping    clustered | stacked | percent          (``c:grouping`` standard / stacked / percentStacked)
-    is3d        read from a 3-D chart; it is drawn flat and its kind cannot be changed
+    grouping    clustered | stacked | percent          (``c:grouping`` standard / stacked / percentStacked);
+                3-D columns and bars also "standard" (series one behind the other, with a series axis)
+    is3d        a 3-D chart (col, bar, line, area, pie; surface charts are always 3-D)
+    view3d      None, or {rotX, rotY, rAngAx, perspective, depthPercent, hPercent (None = fit the space)}
+    shape       3-D columns and bars: box | cylinder | cone | coneToMax | pyramid | pyramidToMax; else None
+    gapDepth    3-D charts: the space between rows in percent of the depth of one (None = 150)
+    link        None, or {table, r0, c0, r1, c1, byRow}: the table (its instance id) and cells the data come from
     title, titleSize (pt | None)
     legend      "" | r | l | t | b | tr,  legendOverlay, legendSize
     labels      data labels on/off;  labelOpts {value, percent, category, series, pos}
@@ -28,10 +33,10 @@ The model used by the editor (JSON; every key below is always present, see :func
                   majorTick, minorTick, labelPos, size}        (only the axes the chart has)
     chartArea, plotArea         {fill, line, lineWidth, dash}   (fill / line: "#rrggbb" | "none" | None = automatic)
     gapWidth, overlap (bars), firstSliceAng, holeSize (pie), bubbleScale
-    readonlyType                the kind of this chart cannot be changed (3-D, "other", unusual combinations)
+    readonlyType                the kind of this chart cannot be changed (surface, "other", unusual combinations)
 
-``other`` is a chart kind we do not edit (surface, pie of pie, odd combinations): its data and formatting can still
-be changed in place, its kind cannot. ``legacy`` is set on charts read from the old ``Contents`` stream (never written
+``surface`` and ``other`` are chart kinds we do not create (pie of pie, odd combinations): their data and formatting
+can still be changed in place, their kind cannot. ``legacy`` is set on charts read from the old ``Contents`` stream (never written
 back). Combined charts (bars and lines, ...) are ``type`` of the first group with ``series[k].kind`` per series and
 ``series[k].axis == "secondary"`` for series on the second value axis.
 """
@@ -72,13 +77,20 @@ PALETTES = {
 }
 DEFAULT_TITLE = "차트 제목"  # what 한글 draws for a title element without text
 MAX_SERIES, MAX_CATEGORIES = 50, 500
+TYPES_3D = ("col", "bar", "line", "area", "pie")  # kinds that have a 3-D form we can write
+SHAPES = ("box", "cylinder", "cone", "coneToMax", "pyramid", "pyramidToMax")
+#: our own extension of a chart part (``c:chartSpace/c:extLst``): the table the data come from. Office applications
+#: keep or ignore extensions with a URI they do not know [스펙: ECMA-376 Part 1, CT_Extension].
+LINK_URI = "{6F1D0E52-3A7B-4C8E-9B4A-2D5E1C7F8A90}"
+LINK_NS = "urn:opendocs-hwp:chart"
+MAX_CELL_INDEX = 100000
 EMU_PT = 12700
 
 _GROUPS = {"barChart": "bar", "bar3DChart": "bar", "lineChart": "line", "line3DChart": "line", "areaChart": "area",
            "area3DChart": "area", "pieChart": "pie", "pie3DChart": "pie", "doughnutChart": "doughnut",
            "ofPieChart": "pie", "scatterChart": "scatter", "radarChart": "radar", "bubbleChart": "bubble",
            "stockChart": "stock"}
-_OTHER = {"surfaceChart", "surface3DChart"}
+_SURFACE = {"surfaceChart", "surface3DChart"}
 _AXES = ("catAx", "valAx", "dateAx", "serAx")
 
 
@@ -225,7 +237,7 @@ def _sp_style(sp: ET.Element | None) -> dict:
 
 
 def _groups(plot: ET.Element) -> list[ET.Element]:
-    return [g for g in plot if _local(g.tag) in _GROUPS or _local(g.tag) in _OTHER]
+    return [g for g in plot if _local(g.tag) in _GROUPS or _local(g.tag) in _SURFACE]
 
 
 def _show(d: ET.Element | None, key: str) -> bool:
@@ -242,7 +254,7 @@ def _show_any(d: ET.Element | None) -> bool:
 
 def _group_kind(g: ET.Element) -> str:
     name = _local(g.tag)
-    kind = _GROUPS.get(name, "other")
+    kind = "surface" if name in _SURFACE else _GROUPS.get(name, "other")
     if kind == "bar":
         kind = "bar" if _val(g.find(C + "barDir"), "col") == "bar" else "col"
     return kind
@@ -250,7 +262,64 @@ def _group_kind(g: ET.Element) -> str:
 
 def _grouping(g: ET.Element) -> str:
     v = _val(g.find(C + "grouping"))
+    if v == "standard" and _local(g.tag) == "bar3DChart":
+        return "standard"
     return "percent" if v == "percentStacked" else "stacked" if v == "stacked" else "clustered"
+
+
+def default_view3d(kind: str) -> dict:
+    """The view of a new 3-D chart (한글's columns: right angle axes, 15° up, 20° to the side) [관찰]."""
+    if kind == "pie":
+        return {"rotX": 30, "rotY": 0, "rAngAx": False, "perspective": 30, "depthPercent": 100, "hPercent": None}
+    if kind == "surface":
+        return {"rotX": 15, "rotY": 20, "rAngAx": False, "perspective": 30, "depthPercent": 100, "hPercent": None}
+    return {"rotX": 15, "rotY": 20, "rAngAx": True, "perspective": 30, "depthPercent": 100, "hPercent": None}
+
+
+#: limits of ``c:view3D`` [스펙: ECMA-376 Part 1, ST_RotX ST_RotY ST_Perspective ST_HPercent ST_DepthPercent]
+VIEW_LIMITS = {"rotX": (-90, 90), "rotY": (0, 360), "perspective": (0, 240), "depthPercent": (20, 2000),
+               "hPercent": (5, 500)}
+
+
+def _read_view3d(el: ET.Element | None, kind: str) -> dict:
+    """The model of ``c:view3D``; values out of range or missing become the defaults."""
+    out = default_view3d(kind)
+    if el is None:
+        return out
+    for key, (lo, hi) in VIEW_LIMITS.items():
+        v = _num(_val(el.find(C + key))) if el.find(C + key) is not None else None
+        if v is not None:
+            out[key] = _num_json(min(hi, max(lo, v)))
+    if el.find(C + "rAngAx") is not None:
+        out["rAngAx"] = _on(el.find(C + "rAngAx"), True)
+    return out
+
+
+def _read_link(root: ET.Element) -> dict | None:
+    """The table link of our extension (see ``LINK_URI``), or None; a damaged one is no link."""
+    for ext in root.iterfind(f"{C}extLst/{C}ext"):
+        if ext.get("uri") != LINK_URI:
+            continue
+        el = ext.find("{%s}tableLink" % LINK_NS)
+        if el is None:
+            return None
+        out: dict = {}
+        for key in ("table", "r0", "c0", "r1", "c1"):
+            text = el.get(key, "")
+            if not re.fullmatch(r"[0-9]{1,10}", text):
+                return None
+            out[key] = int(text)
+        out["byRow"] = el.get("byRow") == "1"
+        return out if valid_link(out) else None
+    return None
+
+
+def valid_link(v: object) -> bool:
+    if not isinstance(v, dict) or set(v) != {"table", "r0", "c0", "r1", "c1", "byRow"} or not isinstance(v["byRow"], bool):
+        return False
+    if not all(isinstance(v[k], int) and not isinstance(v[k], bool) and v[k] >= 0 for k in ("table", "r0", "c0", "r1", "c1")):
+        return False
+    return 1 <= v["table"] <= 0xFFFFFFFF and v["r0"] <= v["r1"] < MAX_CELL_INDEX and v["c0"] <= v["c1"] < MAX_CELL_INDEX
 
 
 def _on(el: ET.Element | None, default: bool = True) -> bool:
@@ -303,6 +372,13 @@ def normalize(chart: dict) -> dict:
         c["style"] = ""
     c.setdefault("grouping", "clustered")
     c.setdefault("is3d", False)
+    c.setdefault("link", None)
+    if c["is3d"]:
+        c["view3d"] = {**default_view3d(kind), **(c.get("view3d") or {})}
+        c["shape"] = (c.get("shape") or "box") if kind in ("col", "bar") else None
+        c.setdefault("gapDepth", None)
+    else:
+        c["view3d"], c["shape"], c["gapDepth"] = None, None, None
     c.setdefault("title", "")
     c.setdefault("titleSize", None)
     c.setdefault("legend", "")
@@ -549,15 +625,24 @@ def parse_chart(xml: bytes) -> dict | None:
     representable = (kind in LINE_KINDS and kinds_seen <= set(LINE_KINDS) and len(bar_dirs) <= 1
                      and not any(_local(g.tag).endswith("3DChart") for g in groups)
                      and not (kind == "bar" and kinds_seen != {"bar"})) or (len(groups) == 1 and kind in TYPES)
-    is3d = any(_local(g.tag).endswith("3DChart") for g in groups)
+    is3d = any(_local(g.tag).endswith("3DChart") or _local(g.tag) in _SURFACE for g in groups)
+    shape = None
+    if kind in ("col", "bar") and is3d:
+        found = first.find(C + "shape")
+        if found is None:
+            found = first.find(f"{C}ser/{C}shape")
+        shape = _val(found) if _val(found) in SHAPES else "box"
+    gap_depth = first.find(C + "gapDepth")
     model = {"type": kind, "style": style, "grouping": _grouping(first) if kind in LINE_KINDS or kind == "stock" else "clustered",
-             "is3d": is3d, "title": title, "titleSize": _font_size(title_el),
+             "is3d": is3d, "view3d": _read_view3d(chart.find(C + "view3D"), kind) if is3d else None, "shape": shape,
+             "gapDepth": _num_json(_num(_val(gap_depth))) if is3d and gap_depth is not None else None,
+             "link": _read_link(root), "title": title, "titleSize": _font_size(title_el),
              "legend": _val(legend.find(C + "legendPos"), "r") if legend is not None else "",
              "legendOverlay": _on(legend.find(C + "overlay"), False) if legend is not None else False,
              "legendSize": _font_size(legend.find(C + "txPr")) if legend is not None else None,
              "labels": labels, "labelOpts": label_opts, "categories": categories, "series": series,
-             "readonlyType": (kind == "other" or not representable or is3d or name == "ofPieChart"
-                              or any(_local(g.tag) in _OTHER for g in groups)),
+             "readonlyType": (kind in ("other", "surface") or not representable or name == "ofPieChart"
+                              or (is3d and (len(groups) != 1 or kind not in TYPES_3D))),
              "xTitle": val_t if horizontal else cat_t, "yTitle": cat_t if horizontal else val_t,
              "y2Title": axis_title("val2"), "axes": axes,
              "chartArea": sp_area, "plotArea": sp_plot,

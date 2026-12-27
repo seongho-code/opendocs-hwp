@@ -63,7 +63,7 @@ from .common import (
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
     EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
-    shallow, table_cells, table_struct, text_dir)
+    shallow, table_cells, table_id, table_struct, text_dir)
 
 #: Character controls shown as text in the editor, and back.
 CHAR_OF_CODE = {9: "\t", 10: "\n", 24: "­", 30: " ", 31: " "}
@@ -642,6 +642,7 @@ class Hwp5Adapter:
         self.zone_next = 0  # numbers the cell zones of an export (cellzones.py)
         self.dropped_cells: dict[str, tuple[Node, Node]] = {}  # cell key → (table, its first paragraph) taken out of it
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
+        self.legacy_kept: dict[str, tuple] = {}  # a converted old chart: (its model, stream name, the stream before)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -979,6 +980,8 @@ class Hwp5Adapter:
                 self.eq_base[key] = TX.snapshot(item)  # (the equation table also holds 덧말 / 글자 겹침 snapshots)
         elif kind == "table":
             item.update(self._table(node))
+            if len(data) >= 40 and struct.unpack_from("<I", data, 36)[0]:
+                item["tid"] = struct.unpack_from("<I", data, 36)[0]
             self.table_base[key] = table_struct(item)
             self.tprop_base[key] = T2.props_snapshot(item)
         elif cid == "gso ":
@@ -1357,6 +1360,14 @@ class Hwp5Adapter:
     def _apply_chart(self, ctrl: Node, it: dict) -> bool:
         """A known chart whose data, title, legend or kind the editor changed: its OOXMLChartContents stream is rewritten."""
         old = self.chart_base[it["c"]]
+        kept = self.legacy_kept.get(it["c"])
+        if kept is not None and it.get("chart") == kept[0]:  # undone past the conversion of an old chart
+            if old.get("legacy"):
+                return False
+            self.file.cfb.write(kept[1], kept[2])
+            self.chart_base[it["c"]] = copy.deepcopy(kept[0])
+            self._changed = True
+            return True
         new = OLEA.check_chart(it.get("chart"), old)
         if not OLEA.chart_edited(old, new):
             return False
@@ -1367,10 +1378,13 @@ class Hwp5Adapter:
         bin_id = struct.unpack_from("<H", rec.rec.data, 12)[0]
         found = self._ole_storage(bin_id)
         info = OLE.describe(found[1]) if found else None
-        if info is None or info.chart_xml is None:
+        converting = bool(old.get("legacy")) and info is not None and info.legacy_chart is not None
+        if not converting and (info is None or info.chart_xml is None):
             raise EditError("this OLE object is not a chart that can be edited")
         try:
-            xml = CH.apply_chart(info.chart_xml, old, new)
+            if converting:
+                self.legacy_kept[it["c"]] = (old, found[0], self.file.cfb.read(found[0]))
+            xml = CH.build_chart_xml(new) if converting else CH.apply_chart(info.chart_xml, old, new)
         except ValueError as exc:
             raise EditError(str(exc)) from None
         name, data = found
@@ -2173,6 +2187,11 @@ class Hwp5Adapter:
                 self._reset_lines(para)
             if it.get("kind") == "table" and table_struct(it) != self.table_base.get(it["c"], table_struct(it)):
                 self._apply_table(ctrl, it)
+            tid = table_id(it) if it.get("kind") == "table" else None
+            if tid is not None and ctrl.rec.tag == R.TAG_CTRL_HEADER and len(ctrl.rec.data) >= 40 \
+                    and struct.unpack_from("<I", ctrl.rec.data, 36)[0] != tid:
+                ctrl.rec.data = ctrl.rec.data[:36] + struct.pack("<I", tid) + ctrl.rec.data[40:]
+                self._changed = True
             if it.get("kind") == "table" and it["c"] in self.tprop_base:
                 ch = T2.props_changes(self.tprop_base[it["c"]], it)
                 if ch:

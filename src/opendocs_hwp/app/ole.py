@@ -118,6 +118,36 @@ def _axis(v: object, role: str, kind: str) -> dict:
     return out
 
 
+def _view3d(v: object, kind: str) -> dict:
+    if v is None:
+        return CH.default_view3d(kind)
+    if not isinstance(v, dict):
+        raise EditError("bad 3-D view")
+    base = CH.default_view3d(kind)
+    out = {}
+    for key, (lo, hi) in CH.VIEW_LIMITS.items():
+        value = _number(v.get(key, base[key]), f"3-D {key}", lo, hi, True)
+        out[key] = base[key] if value is None and key != "hPercent" else value
+    out["rAngAx"] = _bool(v.get("rAngAx", base["rAngAx"]), "right angle axes")
+    return out
+
+
+def _shape(v: object) -> str:
+    if v is None:
+        return "box"
+    if v not in CH.SHAPES:
+        raise EditError("bad bar shape")
+    return v
+
+
+def _link(v: object) -> dict | None:
+    if v is None:
+        return None
+    if not CH.valid_link(v):
+        raise EditError("bad table link")
+    return dict(v)
+
+
 def check_chart(chart: object, old: dict | None = None) -> dict:
     """The chart model as the editor sent it, checked and complete (``chart.normalize``); raises EditError. ``old`` is the
     exported one (a chart whose kind cannot be changed must keep it)."""
@@ -125,9 +155,11 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
         raise EditError("the chart has no data")
     kind = chart.get("type")
     if old is not None and old.get("legacy"):
-        if chart != old:
-            raise EditError("a chart in the old 한글 format cannot be edited")
-        return copy.deepcopy(old)
+        if chart == old:
+            return copy.deepcopy(old)
+        if chart.get("legacy"):
+            raise EditError("a chart in the old 한글 format is edited by converting it to the new format")
+        old = None  # converted: it becomes a new chart (the old ``Contents`` stream is dropped)
     if kind not in CH.TYPES and not (old is not None and kind == old.get("type")):
         raise EditError(f"unknown chart type {kind!r}")
     style = chart.get("style") or CH.DEFAULT_STYLE.get(kind, "")
@@ -137,8 +169,16 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
     else:
         style = ""
     grouping = chart.get("grouping", "clustered")
-    if grouping not in GROUPINGS:
+    if old is not None and old.get("is3d") and kind == old.get("type") and kind not in CH.TYPES:
+        is3d = True
+    else:
+        is3d = _bool(chart.get("is3d", False), "3-D")
+        if is3d and kind not in CH.TYPES_3D:
+            raise EditError("this kind of chart has no 3-D form")
+    if grouping not in GROUPINGS and not (grouping == "standard" and is3d and kind in ("col", "bar")):
         raise EditError("bad chart grouping")
+    if is3d and kind == "line" and grouping != "clustered":
+        raise EditError("3-D lines are not stacked")
     if grouping != "clustered" and kind not in ("col", "bar", "line", "area") and not (old is not None and old.get("type") == kind):
         raise EditError("this kind of chart has no stacking")
     legend = chart.get("legend", "")
@@ -225,6 +265,9 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
                 except ValueError:
                     raise EditError("the x values of this chart must be numbers") from None
         out_series.append(entry)
+    if is3d and kind in CH.TYPES_3D:
+        if secondary or any(s.get("kind", kind) != kind for s in out_series):
+            raise EditError("a 3-D chart has one kind of series and one value axis")
     if secondary and all(s["axis"] == "secondary" for s in out_series):
         raise EditError("at least one series stays on the first value axis")
     # label options and the position they allow
@@ -236,6 +279,8 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
     pos = lo.get("pos", "")
     if pos not in ("",) + CH.DLBL_POS:
         raise EditError("bad data label position")
+    if is3d and kind != "pie":  # 3-D columns, lines and areas have no label positions (Office refuses one)
+        pos = ""
     label_opts["pos"] = pos
     if pos and bool(chart.get("labels")):
         for s in out_series:
@@ -259,7 +304,11 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
         if kind in ("pie", "doughnut") or role not in allowed_roles:
             continue
         axes[role] = _axis(ax, role, kind)
-    out = {"type": kind, "style": style, "grouping": grouping, "is3d": bool(old.get("is3d")) if old else False,
+    out = {"type": kind, "style": style, "grouping": grouping, "is3d": is3d,
+           "view3d": _view3d(chart.get("view3d"), kind) if is3d else None,
+           "shape": _shape(chart.get("shape")) if is3d and kind in ("col", "bar") else None,
+           "gapDepth": _number(chart.get("gapDepth"), "gap depth", 0, 500, True) if is3d else None,
+           "link": _link(chart.get("link")),
            "title": _text(chart.get("title", ""), "title", MAX_TITLE),
            "titleSize": _number(chart.get("titleSize"), "title size", 1, 400),
            "legend": legend, "legendOverlay": _bool(chart.get("legendOverlay", False), "legend overlay"),
@@ -277,7 +326,11 @@ def check_chart(chart: object, old: dict | None = None) -> dict:
            "firstSliceAng": _number(chart.get("firstSliceAng"), "first slice angle", 0, 360, True),
            "holeSize": _number(chart.get("holeSize"), "hole size", 10, 90, True),
            "bubbleScale": _number(chart.get("bubbleScale"), "bubble scale", 0, 300, True)}
-    if old is not None and kind in ("col", "bar") and out["overlap"] == old.get("overlap") and out["grouping"] != old.get("grouping"):
+    if is3d:
+        out["overlap"] = None  # (bar3DChart has no overlap)
+        if kind == "pie":
+            out["firstSliceAng"] = None  # (pie3DChart has none: the view's rotY turns the pie)
+    elif old is not None and kind in ("col", "bar") and out["overlap"] == old.get("overlap") and out["grouping"] != old.get("grouping"):
         # the grouping changed and the overlap was left alone: stacked bars need 100 to sit on top of each other (with 0
         # 한글 shifts every series sideways, a staircase); back to clustered the default returns
         was = old.get("grouping") in ("stacked", "percent")

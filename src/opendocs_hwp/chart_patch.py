@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 
 from . import chart as CH
 from .chart import A, A_NS, C, C_NS, _local
-from .chart_build import _fmt, _num_or_index, build_chart_xml, txpr
+from .chart_build import _fmt, _num_or_index, build_chart_xml, link_ext, txpr
 from .hwpx import xmltree
 
 _AXIS_ORDER = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines", "title", "numFmt", "majorTickMark",
@@ -38,6 +38,7 @@ ORDER: dict[str, list[str]] = {
     "chart": ["title", "autoTitleDeleted", "pivotFmts", "view3D", "floor", "sideWall", "backWall", "plotArea", "legend",
               "plotVisOnly", "dispBlanksAs", "showDLblsOverMax", "extLst"],
     "plotArea": ["layout", "AREA_GROUPS", "AREA_AXES", "dTable", "spPr", "extLst"],
+    "view3D": ["rotX", "hPercent", "rotY", "depthPercent", "rAngAx", "perspective", "extLst"],
     "title": ["tx", "layout", "overlay", "spPr", "txPr", "extLst"],
     "legend": ["legendPos", "legendEntry", "layout", "overlay", "spPr", "txPr", "extLst"],
     "ser": _SER_ORDER,
@@ -47,6 +48,8 @@ ORDER: dict[str, list[str]] = {
     "catAx": _AXIS_ORDER, "dateAx": _AXIS_ORDER, "serAx": _AXIS_ORDER, "valAx": _VALAX_ORDER,
     "barChart": ["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth", "overlap", "serLines", "axId", "extLst"],
     "bar3DChart": ["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth", "gapDepth", "shape", "axId", "extLst"],
+    "line3DChart": ["grouping", "varyColors", "ser", "dLbls", "dropLines", "gapDepth", "axId", "extLst"],
+    "area3DChart": ["grouping", "varyColors", "ser", "dLbls", "dropLines", "gapDepth", "axId", "extLst"],
     "lineChart": ["grouping", "varyColors", "ser", "dLbls", "dropLines", "hiLowLines", "upDownBars", "marker", "smooth", "axId",
                   "extLst"],
     "areaChart": ["grouping", "varyColors", "ser", "dLbls", "dropLines", "axId", "extLst"],
@@ -62,7 +65,7 @@ ORDER: dict[str, list[str]] = {
     "numCache": ["formatCode", "ptCount", "pt", "extLst"], "strCache": ["ptCount", "pt", "extLst"],
 }
 _FILL_TAGS = ("noFill", "solidFill", "gradFill", "pattFill", "blipFill", "grpFill")
-_GROUP_NAMES = set(CH._GROUPS) | CH._OTHER
+_GROUP_NAMES = set(CH._GROUPS) | CH._SURFACE
 
 
 class _Tree:
@@ -331,12 +334,12 @@ def _is_lineish(kind: str, style: str) -> bool:
     return kind in ("line", "scatter", "stock") or (kind == "radar" and style != "filled")
 
 
-def _patch_series_style(t: _Tree, ser: ET.Element, o: dict, n: dict, kind: str, style: str) -> None:
+def _patch_series_style(t: _Tree, ser: ET.Element, o: dict, n: dict, kind: str, style: str, solid: bool = False) -> None:
     keys = ("color", "line", "lineWidth", "dash")
     if all(o.get(k) == n.get(k) for k in keys):
         return
     sp = _sp(t, ser)
-    if _is_lineish(kind, style):
+    if _is_lineish(kind, style) and not solid:
         ln = _ln(t, sp)
         if o.get("color") != n.get("color") or (o.get("lineWidth") == 0 and n.get("lineWidth") != 0):
             if n.get("lineWidth") != 0 and not (kind == "stock"):
@@ -474,6 +477,9 @@ def needs_rebuild(old: dict, new: dict) -> bool:
         return True
     if old["style"] != new["style"] or old["is3d"] != new["is3d"]:
         return True
+    if new["is3d"] and old["grouping"] != new["grouping"]:  # the series axis comes and goes with the grouping
+        if new["type"] in ("line", "area") or "standard" in (old["grouping"], new["grouping"]):
+            return True
     ko = [(s.get("kind"), s.get("axis")) for s in old["series"]]
     kn = [(s.get("kind"), s.get("axis")) for s in new["series"]]
     if flip:
@@ -586,8 +592,8 @@ def apply_chart(xml: bytes, old: dict, new: dict) -> bytes:
                 sz = t.new(s, "bubbleSize")
             _set_points(t, sz, nw["sizes"], True)
         # formatting
-        _patch_series_style(t, s, o, nw, kind, style if kind == CH._group_kind(groups[0]) else "")
-        if kind in ("line", "scatter", "radar", "stock"):
+        _patch_series_style(t, s, o, nw, kind, style if kind == CH._group_kind(groups[0]) else "", new["is3d"])
+        if kind in ("line", "scatter", "radar", "stock") and not new["is3d"]:
             _patch_marker(t, s, o, nw)
         if o.get("smooth") != nw.get("smooth") and kind in ("line", "scatter", "stock"):
             _set_val(t, s, "smooth", None if nw.get("smooth") is None else int(bool(nw["smooth"])))
@@ -614,26 +620,37 @@ def apply_chart(xml: bytes, old: dict, new: dict) -> bytes:
         if old["grouping"] != new["grouping"] and name in ("barChart", "bar3DChart", "areaChart", "lineChart", "area3DChart", "line3DChart"):
             if name not in ("lineChart", "line3DChart") or new["type"] == "line":
                 bar = name.startswith("bar")
-                v = {"stacked": "stacked", "percent": "percentStacked"}.get(new["grouping"], "clustered" if bar else "standard")
+                v = {"stacked": "stacked", "percent": "percentStacked", "standard": "standard"}.get(
+                    new["grouping"], "clustered" if bar else "standard")
                 _set_val(t, g, "grouping", v)
         if name in ("barChart", "bar3DChart"):
             if old["gapWidth"] != new["gapWidth"]:
                 _set_val(t, g, "gapWidth", new["gapWidth"] if new["gapWidth"] is None else _fmt(new["gapWidth"]))
-            if old["overlap"] != new["overlap"]:
+            if old["overlap"] != new["overlap"] and name == "barChart":
                 _set_val(t, g, "overlap", new["overlap"] if new["overlap"] is None else _fmt(new["overlap"]))
         if name in ("pieChart", "doughnutChart", "pie3DChart"):
             if old["firstSliceAng"] != new["firstSliceAng"]:
                 _set_val(t, g, "firstSliceAng", None if new["firstSliceAng"] is None else _fmt(new["firstSliceAng"]))
             if old["holeSize"] != new["holeSize"] and name == "doughnutChart":
                 _set_val(t, g, "holeSize", None if new["holeSize"] is None else _fmt(new["holeSize"]))
+        if name in ("bar3DChart", "line3DChart", "area3DChart") and old["gapDepth"] != new["gapDepth"]:
+            _set_val(t, g, "gapDepth", None if new["gapDepth"] is None else _fmt(new["gapDepth"]))
+        if name == "bar3DChart" and old["shape"] != new["shape"]:
+            _set_val(t, g, "shape", new["shape"])
+            for ser in g.findall(C + "ser"):
+                _remove(ser, "shape")
         if name == "bubbleChart" and old["bubbleScale"] != new["bubbleScale"]:
             _set_val(t, g, "bubbleScale", None if new["bubbleScale"] is None else _fmt(new["bubbleScale"]))
     if flip:  # columns <-> bars: the axes swap sides
         swap = {"l": "b", "b": "l", "r": "t", "t": "r"}
         for ax in plot:
-            if _local(ax.tag) in CH._AXES and _child(ax, "axPos") is not None:
+            if _local(ax.tag) in CH._AXES and _local(ax.tag) != "serAx" and _child(ax, "axPos") is not None:
                 pos = _child(ax, "axPos")
                 pos.set("val", swap.get(pos.get("val"), pos.get("val")))
+    if new["is3d"] and old["view3d"] != new["view3d"]:
+        _patch_view3d(t, chart, old["view3d"] or {}, new["view3d"])
+    if old["link"] != new["link"]:
+        _patch_link(t, root, new["link"])
     # -- title, legend
     _patch_title(t, chart, old, new)
     _patch_legend(t, chart, old, new)
@@ -661,6 +678,37 @@ def _fill_has_color(sp: ET.Element) -> bool:
 
 def _auto_color(ser: ET.Element) -> str | None:
     return None
+
+
+def _patch_view3d(t: _Tree, chart: ET.Element, old: dict, new: dict) -> None:
+    view = _child(chart, "view3D")
+    if view is None:
+        view = t.new(chart, "view3D")
+        old = {}
+    for key in ("rotX", "hPercent", "rotY", "depthPercent", "rAngAx", "perspective"):
+        if old.get(key) != new.get(key) or (not old and new.get(key) is not None):
+            v = new.get(key)
+            _set_val(t, view, key, None if v is None else int(v) if isinstance(v, bool) else _fmt(v))
+
+
+def _patch_link(t: _Tree, root: ET.Element, link: dict | None) -> None:
+    """Our table link extension set, replaced or removed; the other extensions stay."""
+    holder = _child(root, "extLst")
+    if holder is not None:
+        for ext in holder.findall(C + "ext"):
+            if ext.get("uri") == CH.LINK_URI:
+                holder.remove(ext)
+        if link is None and len(holder) == 0:
+            root.remove(holder)
+    if link is None:
+        return
+    holder = _child(root, "extLst")
+    if holder is None:
+        holder = t.new(root, "extLst")
+    ext = ET.fromstring(f'<x xmlns:c="{C_NS}">{link_ext(link)}</x>')[0]
+    t.part.prefix_for(C_NS)
+    t.part.nested_namespaces[ext[0]] = [("od", CH.LINK_NS)]
+    holder.append(ext)
 
 
 def _patch_title(t: _Tree, chart: ET.Element, old: dict, new: dict) -> None:

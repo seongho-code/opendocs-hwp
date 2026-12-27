@@ -23,7 +23,7 @@ from . import lineends as LE
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, field_guide, line_list, merged_items, new_border_fills, new_shapes, new_tab_defs, check_tab_refs, shallow, table_cells,
-    table_struct, text_dir)
+    table_id, table_struct, text_dir)
 from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
 from . import grouping as GRP
 from . import shapes3 as S3
@@ -196,7 +196,7 @@ def table_shell(item: dict) -> ET.Element:
         if not isinstance(pos.get(k, 0), int):
             raise EditError(f"bad table position field {k}")
     tbl = ET.Element(HP + "tbl", {
-        "id": str(secrets.randbelow(2 ** 31 - 2) + 1), "zOrder": str(int(item.get("zOrder") or 0)),
+        "id": str(table_id(item) or secrets.randbelow(2 ** 31 - 2) + 1), "zOrder": str(int(item.get("zOrder") or 0)),
         "numberingType": "TABLE", "textWrap": pos.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": "BOTH_SIDES",
         "lock": "0", "dropcapstyle": "None", "pageBreak": item.get("pageBreak", "CELL"),
         "repeatHeader": "1" if item.get("repeatHeader") else "0", "rowCnt": str(item["rows"]),
@@ -237,6 +237,7 @@ class HwpxAdapter:
         self.eq_base: dict[str, tuple] = {}  # equation control key → equations.snapshot at export
         self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
+        self.legacy_kept: dict[str, tuple] = {}  # a converted old chart: (its model, part name, the OLE bytes before)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -1011,7 +1012,9 @@ class HwpxAdapter:
         zones = [(*(_int(z.get(k), -1) for k in ZONE_ATTRS), _int(z.get("borderFillIDRef"), 1))
                  for z in tbl.findall(HP + "cellzoneList/" + HP + "cellzone")]
         self.zone_next = CZ.mark(cells, zones, self.zone_next)
-        return {"rows": _int(tbl.get("rowCnt")), "cols": _int(tbl.get("colCnt")),
+        tid = _int(tbl.get("id"))
+        return {**({"tid": tid} if 1 <= tid <= 0xFFFFFFFF else {}),
+                "rows": _int(tbl.get("rowCnt")), "cols": _int(tbl.get("colCnt")),
                 "cellSpacing": _int(tbl.get("cellSpacing")),
                 "inMargin": [_int(inner.get(k)) if inner is not None else 0 for k in ("left", "right", "top", "bottom")],
                 "borderFill": _int(tbl.get("borderFillIDRef"), 1), "pageBreak": tbl.get("pageBreak", "CELL"),
@@ -1601,6 +1604,11 @@ class HwpxAdapter:
                 changed = True
             if it.get("kind") == "table" and it["c"] in self.tprop_base:
                 changed |= self._apply_table_props(it)
+            if it.get("kind") == "table" and table_id(it) is not None:
+                tbl = self.reg.get(it["c"])
+                if isinstance(tbl, ET.Element) and tbl.tag == HP + "tbl" and _int(tbl.get("id")) != table_id(it):
+                    tbl.set("id", str(table_id(it)))
+                    changed = True
             if it["c"] in self.cap_base:
                 changed |= self._apply_caption(it)
             if it.get("kind") in ("picture", "shape", "ole") and it["c"] in self.obj_base:
@@ -2274,6 +2282,12 @@ class HwpxAdapter:
         """A known chart whose data, title, legend or kind the editor changed: the chart part is rewritten."""
         key = it["c"]
         old = self.chart_base[key]
+        kept = self.legacy_kept.get(key)
+        if kept is not None and it.get("chart") == kept[0]:  # undone past the conversion of an old chart
+            if old.get("legacy"):
+                return False
+            self.file.package.write(kept[1], kept[2])
+            return self._chart_done(key, kept[0])
         new = OLEA.check_chart(it.get("chart"), old)
         if not OLEA.chart_edited(old, new):
             return False
@@ -2289,9 +2303,13 @@ class HwpxAdapter:
             elif ole_el is not None:  # an OLE storage that holds the chart stream
                 m = next((m for m in pkg.manifest() if m.id == ole_el.get("binaryItemIDRef")), None)
                 info = OLE.describe(pkg.read(m.href)) if m is not None else None
-                if info is None or info.chart_xml is None:
+                if old.get("legacy") and info is not None and info.legacy_chart is not None:
+                    self.legacy_kept[key] = (old, m.href, pkg.read(m.href))
+                    xml = CH.build_chart_xml(new)
+                elif info is None or info.chart_xml is None:
                     raise EditError("this OLE object is not a chart that can be edited")
-                xml = CH.apply_chart(info.chart_xml, old, new)
+                else:
+                    xml = CH.apply_chart(info.chart_xml, old, new)
                 pkg.write(m.href, OLE.chart_storage(xml, pkg.read(m.href)))
                 return self._chart_done(key, new)
             else:

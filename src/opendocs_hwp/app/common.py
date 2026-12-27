@@ -712,6 +712,16 @@ def table_cells(item: dict) -> list[dict]:
     return [lst for lst in item.get("lists", ()) if not lst.get("caption")]
 
 
+def table_id(item: dict) -> int | None:
+    """The instance id the editor gave or kept for a table (``tid``; charts linked to the table refer to it)."""
+    v = item.get("tid")
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 0xFFFFFFFF:
+        raise EditError("bad table id")
+    return v
+
+
 def table_struct(item: dict) -> dict:
     """What a table's records/elements hold about its structure; compared with
     the same summary taken at export to tell whether a table changed."""

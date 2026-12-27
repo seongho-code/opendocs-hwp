@@ -109,7 +109,8 @@ def _ser_xml(chart: dict, k: int, kind: str, n: int, nser_total: int, stock_n: i
     tx = f'<c:tx><c:strRef><c:f>Sheet1!{_cell(k + 1, 1)}</c:f>{_str_cache([s["name"]])}</c:strRef></c:tx>'
     col = _col(k + 1)
     cat_vals = chart["categories"]
-    lineish = kind in ("line", "scatter", "stock") or (kind == "radar" and style != "filled")
+    solid = chart["is3d"]  # 3-D lines are ribbons: a fill, not a stroke, and no markers
+    lineish = not solid and (kind in ("line", "scatter", "stock") or (kind == "radar" and style != "filled"))
     width = s.get("lineWidth")
     dash = s.get("dash")
     if lineish:
@@ -130,7 +131,7 @@ def _ser_xml(chart: dict, k: int, kind: str, n: int, nser_total: int, stock_n: i
         else:
             sp = f'<c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill>{border}</c:spPr>'
     mk = ""
-    if kind in ("line", "scatter", "radar", "stock"):
+    if kind in ("line", "scatter", "radar", "stock") and not solid:
         if kind == "stock":
             sym = "dash" if stock_n == 3 and k == 2 else "none"
             mk = _marker(sym, 7, color)
@@ -220,6 +221,62 @@ def _grouping_val(grouping: str, kind: str) -> str:
     return "clustered" if kind in ("col", "bar") else "standard"
 
 
+def view3d_xml(chart: dict) -> str:
+    """``c:view3D`` and the floor and walls of a 3-D chart, in the order of the schema."""
+    v = chart["view3d"]
+    out = f'<c:view3D><c:rotX val="{_fmt(v["rotX"])}"/>'
+    if v.get("hPercent") is not None:
+        out += f'<c:hPercent val="{_fmt(v["hPercent"])}"/>'
+    out += (f'<c:rotY val="{_fmt(v["rotY"])}"/><c:depthPercent val="{_fmt(v["depthPercent"])}"/>'
+            f'<c:rAngAx val="{int(bool(v["rAngAx"]))}"/><c:perspective val="{_fmt(v["perspective"])}"/></c:view3D>')
+    if chart["type"] != "pie":
+        out += "".join(f'<c:{tag}><c:thickness val="0"/></c:{tag}>' for tag in ("floor", "sideWall", "backWall"))
+    return out
+
+
+def link_ext(link: dict) -> str:
+    """Our ``c:ext`` that remembers the table the data of the chart come from (see ``chart.LINK_URI``)."""
+    attrs = " ".join(f'{k}="{int(link[k])}"' for k in ("table", "r0", "c0", "r1", "c1", "byRow"))
+    return f'<c:ext uri="{CH.LINK_URI}"><od:tableLink xmlns:od="{CH.LINK_NS}" {attrs}/></c:ext>'
+
+
+SER_AXIS_ID = "518202747"
+
+
+def _series_axis() -> str:
+    return (f'<c:serAx><c:axId val="{SER_AXIS_ID}"/><c:scaling><c:orientation val="minMax"/></c:scaling>'
+            f'<c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
+            f'<c:tickLblPos val="nextTo"/><c:crossAx val="481900647"/><c:crosses val="autoZero"/></c:serAx>')
+
+
+def has_series_axis(chart: dict) -> bool:
+    """A 3-D chart whose series stand one behind the other (lines always; areas and "standard" bars)."""
+    if not chart["is3d"]:
+        return False
+    kind, grouping = chart["type"], chart["grouping"]
+    return kind == "line" or (kind == "area" and grouping == "clustered") or (kind in ("col", "bar") and grouping == "standard")
+
+
+def _group_3d(chart: dict, sers: str, ids: tuple[str, str]) -> str:
+    """The one chart group of a 3-D chart."""
+    kind, grouping = chart["type"], chart["grouping"]
+    if kind == "pie":
+        return f'<c:pie3DChart><c:varyColors val="1"/>{sers}</c:pie3DChart>'
+    axids = "".join(f'<c:axId val="{i}"/>' for i in ids)
+    if has_series_axis(chart):
+        axids += f'<c:axId val="{SER_AXIS_ID}"/>'
+    gap = chart["gapDepth"] if chart["gapDepth"] is not None else 150
+    depth = f'<c:gapDepth val="{_fmt(gap)}"/>'
+    value = "standard" if grouping == "standard" else _grouping_val(grouping, "col" if kind in ("col", "bar") else kind)
+    if kind in ("col", "bar"):
+        width = chart["gapWidth"] if chart["gapWidth"] is not None else 150
+        return (f'<c:bar3DChart><c:barDir val="{"bar" if kind == "bar" else "col"}"/><c:grouping val="{value}"/>'
+                f'<c:varyColors val="0"/>{sers}<c:gapWidth val="{_fmt(width)}"/>{depth}'
+                f'<c:shape val="{chart["shape"]}"/>{axids}</c:bar3DChart>')
+    tag = "line3DChart" if kind == "line" else "area3DChart"
+    return f'<c:{tag}><c:grouping val="{value}"/><c:varyColors val="0"/>{sers}{depth}{axids}</c:{tag}>'
+
+
 def build_chart_xml(chart: dict) -> bytes:
     """A complete chart part for the model, in the form 한글 writes."""
     chart = CH.normalize(chart)
@@ -244,6 +301,12 @@ def build_chart_xml(chart: dict) -> bytes:
     ids = {False: ("209644262", "481900647"), True: ("317406589", "620331254")}
     groups = ""
     stacked = chart["grouping"] in ("stacked", "percent")
+    if chart["is3d"]:
+        if kind not in CH.TYPES_3D or len(order) != 1 or secondary:
+            raise ValueError(f"a 3-D {kind} chart of this form cannot be written")
+        sers = "".join(_ser_xml(chart, k, kind, n, nser) for k in range(nser))
+        groups = _group_3d(chart, sers, ids[False])
+        order = []
     for gk, sec in order:
         ks = members[(gk, sec)]
         sers = "".join(_ser_xml(chart, k, gk, n, nser, nser if kind == "stock" else 0) for k in ks)
@@ -297,7 +360,7 @@ def build_chart_xml(chart: dict) -> bytes:
         val_ax = {**dflt["val"], **a.get("val", {})}
         horizontal = kind == "bar"
         xy = kind in ("scatter", "bubble")
-        all_area = all(g == "area" for g, _ in order)
+        all_area = bool(order) and all(g == "area" for g, _ in order) or (chart["is3d"] and kind == "area")
         between = "midCat" if (xy or all_area) else "between"
         cat_title, val_title = (chart["yTitle"], chart["xTitle"]) if horizontal else (chart["xTitle"], chart["yTitle"])
         if xy:
@@ -311,6 +374,8 @@ def build_chart_xml(chart: dict) -> bytes:
             axes += _axis("catAx", ids[True][0], ids[True][1], "t" if horizontal else "b", cat_ax, "", delete=True)
             axes += _axis("valAx", ids[True][1], ids[True][0], "t" if horizontal else "r", v2, chart["y2Title"],
                           crosses="max", between=between)
+        if has_series_axis(chart):
+            axes += _series_axis()
     title_xml = ""
     if chart["title"]:
         title_xml = f'<c:title>{_rich(chart["title"], chart["titleSize"], True)}<c:overlay val="0"/></c:title>'
@@ -325,7 +390,8 @@ def build_chart_xml(chart: dict) -> bytes:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>'
         f'<c:chartSpace xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
         f'xmlns:a="{CH.A_NS}" xmlns:c="{CH.C_NS}"><c:date1904 val="0"/><c:roundedCorners val="0"/>'
-        f'<c:chart>{title_xml}<c:autoTitleDeleted val="{0 if title_xml else 1}"/><c:plotArea><c:layout/>{groups}{axes}'
+        f'<c:chart>{title_xml}<c:autoTitleDeleted val="{0 if title_xml else 1}"/>'
+        f'{view3d_xml(chart) if chart["is3d"] else ""}<c:plotArea><c:layout/>{groups}{axes}'
         f'{plot_sp}</c:plotArea>{legend_xml}'
         f'<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>{area_sp}'
         f'<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1000" b="0" i="0" u="none"><a:latin typeface="함초롬돋움"/>'
@@ -333,7 +399,7 @@ def build_chart_xml(chart: dict) -> bytes:
         f'<a:endParaRPr/></a:p></c:txPr>'
         f'<c:extLst><c:ext uri="CC8EB2C9-7E31-499d-B8F2-F6CE61031016"><ho:hncChartStyle '
         f'xmlns:ho="http://schemas.haansoft.com/office/8.0" layoutIndex="-1" colorIndex="0" styleIndex="0"/></c:ext>'
-        f'</c:extLst></c:chartSpace>')
+        f'{link_ext(chart["link"]) if chart["link"] else ""}</c:extLst></c:chartSpace>')
     return xml.encode("utf-8")
 
 
