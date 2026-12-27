@@ -3,7 +3,8 @@
 
 import * as M from './model.js';
 import { isMark, finalItems, deletedBefore } from './trackmodel.js';
-import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
+import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt, chainFlow } from './layout.js';
+import { installLinkBox, repairChains, unlinkedCopies } from './linkbox.js';
 import { alongOf, lineRect, localPoint, thickOf } from './vertical.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
@@ -118,6 +119,7 @@ export class Editor {
   // ------------------------------------------------------------ document --
 
   load(model) {
+    this.endLink?.();
     this.endMergePreview?.({ restore: false });
     M.stampLines(model);
     this.doc = model;
@@ -157,6 +159,8 @@ export class Editor {
   commit(doc, sel, { merge = null, noTrack = false } = {}) {
     if (this.previewing) return; // 메일 머지 미리 보기 is read-only
     if (this.recording && !noTrack) ({ doc, sel } = this.recordEdit(doc, sel)); // 변경 내용 기록 (js/track.js)
+    this.endLink?.(); // 글상자 연결: an edit ends the picking of a box
+    doc = repairChains(this.doc, doc); // boxes of a chain that were removed (js/linkbox.js)
     this.trackDir = null;
     const linked = syncCharts(this.doc, doc); // charts that follow a table (js/chartlink.js)
     doc = linked.doc;
@@ -179,6 +183,7 @@ export class Editor {
     if (this.previewing) return;
     const step = this.undoStack.pop();
     if (!step) return;
+    this.endLink?.();
     this.redoStack.push({ doc: this.doc, sel: this.sel });
     this.doc = step.doc;
     this.sel = step.sel;
@@ -191,6 +196,7 @@ export class Editor {
     if (this.previewing) return;
     const step = this.redoStack.pop();
     if (!step) return;
+    this.endLink?.();
     this.undoStack.push({ doc: this.doc, sel: this.sel });
     this.doc = step.doc;
     this.sel = step.sel;
@@ -509,10 +515,12 @@ export class Editor {
       if (box) {
         let bestD = Infinity;
         for (const e of lines) {
-          if (!e.list.startsWith(`${box.item.c}:`)) continue;
+          if (box.flow ? e.chain !== box.item.c : !e.list.startsWith(`${box.item.c}:`)) continue;
           const d = distance(e, x, y);
           if (d < bestD) { bestD = d; pick = e; }
         }
+        // a linked box the text does not reach yet: the caret goes to the end of the text
+        if (!pick && box.flow) return this.lastPos(box.flow);
       }
     }
     if (!pick) {
@@ -594,7 +602,7 @@ export class Editor {
     // (how far along the line the caret wants to be; in vertical text, down the column)
     const along = r => r.vert || r; // a line's place measured along and across the lines
     if (this.goalX === null) this.goalX = along(cur).x + xAt(cur.line, f.off);
-    const gx = this.goalX;
+    let gx = this.goalX;
     const { byPara, all, cells } = indexLines(this.layout);
     const inBody = /^s\d+$/.test(f.list);
     let target = null;
@@ -658,6 +666,8 @@ export class Editor {
       this.move(edge, extend);
       return;
     }
+    // from one linked box to the next the caret keeps its place within the box
+    if (target.chain && cur.chain && target.chain !== cur.chain && !cur.vert) this.goalX = gx += target.cx0 - cur.cx0;
     // (a vertical column reached from horizontal text is entered at its top)
     this.move(target.vert ? this.posInLine(target, 0, target.vert.Y + (cur.vert ? gx : 0)) : this.posInLine(target, gx), extend);
   }
@@ -1131,6 +1141,7 @@ export class Editor {
     if (M.collapsed(this.sel)) return;
     e.preventDefault();
     const frag = this.selectedFragment();
+    frag.chunks = unlinkedCopies(this.doc, frag.chunks, cut);
     e.clipboardData.setData('text/plain', frag.text);
     const raw = JSON.stringify({ doc: this.docId, shapes: this.doc.charShapes.length, chunks: frag.chunks, paraShapes: frag.shapes });
     e.clipboardData.setData(MIME, raw);
@@ -1191,6 +1202,7 @@ export class Editor {
   }
 
   onMouseDown(e) {
+    if (this.linkPick) { this.focus(); this.linkClick(e); return; }
     if (e.button !== 0) return;
     const pos = this.hit(e.clientX, e.clientY);
     e.preventDefault();
@@ -1236,6 +1248,7 @@ export class Editor {
     if (this.trackKey?.(e)) return;
     if (this.marksKey(e)) return;
     if (this.furnitureKey(e)) return;
+    if (this.linkKey?.(e)) return;
     if (this.objectKey(e)) return;
     if (e.isComposing || e.keyCode === 229) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
@@ -1407,6 +1420,18 @@ export class Editor {
 
   // --------------------------------------------------------------- status --
 
+  // The line record the caret is in (js/linkbox.js asks which linked box shows it).
+  caretBoxRecord() {
+    return lineFor(this.layout, this.sel.focus);
+  }
+
+  // {k, n, over} when the caret is in a chain of linked text boxes: the box that shows it, how many there are, and
+  // whether the last one holds more than fits.
+  linkStatus(rec = this.caretBoxRecord()) {
+    const c = rec?.chain && this.env.chains.byCtrl.get(rec.chain);
+    return c ? { k: c.k + 1, n: c.chain.length, over: chainFlow(this.env, c.chain).over } : null;
+  }
+
   status() {
     const f = this.sel.focus;
     const box = caretRect(this.layout, f);
@@ -1426,6 +1451,7 @@ export class Editor {
       charShape: this.env.cs(this.currentCharShape()),
       paraShape: this.env.ps(p.ps),
       style: p.st,
+      link: this.linkStatus(box?.rec),
     };
   }
 }
@@ -1450,6 +1476,7 @@ installTextObj(Editor);
 installBoilerplate(Editor);
 installEditConv(Editor);
 installDropCap(Editor);
+installLinkBox(Editor);
 installAutoCorrect(Editor);
 installTableProps(Editor);
 installTextDir(Editor);

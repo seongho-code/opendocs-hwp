@@ -113,6 +113,12 @@ export function menuItems(editor, { toast = () => {} } = {}) {
       if (editor.canCrop(object.item)) add('crop', editor.cropMode ? '그림 자르기 끝내기' : '그림 자르기', () => editor.setCropMode());
     }
   }
+  const link = editor.linkState?.(); // 글상자 연결 (js/linkbox.js)
+  if (link && (link.canLink || link.canUnlink)) {
+    sep();
+    if (link.canLink) addCmd('textbox-link', 'format.textbox.link');
+    if (link.canUnlink) addCmd('textbox-unlink', 'format.textbox.unlink');
+  }
   const group = editor.groupState?.(); // 개체 묶기 / 풀기 (js/draw3.js)
   if (group) {
     sep();

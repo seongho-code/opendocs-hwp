@@ -163,7 +163,8 @@ function refreshStatus() {
   $('#st-next').disabled = st.page >= st.pages;
   const slider = $('#st-zoomslider');
   if (document.activeElement !== slider) slider.value = String(Math.round(editor.activeZoom() * 100));
-  $('#st-pos').textContent = `${st.section}구역 · ${st.para}문단 · ${st.line}줄 · ${st.col}칸${zones[st.zone] ? ` · ${zones[st.zone]}` : ''}`;
+  const linked = st.link ? ` · 글상자 연결 ${st.link.k}/${st.link.n}${st.link.over ? ' (마지막 상자 넘침)' : ''}` : '';
+  $('#st-pos').textContent = `${st.section}구역 · ${st.para}문단 · ${st.line}줄 · ${st.col}칸${zones[st.zone] ? ` · ${zones[st.zone]}` : ''}${linked}`;
   $('#st-font').textContent = `${st.face} ${Number(st.size.toFixed(1))}pt`;
   $('#st-format').textContent = state.info.saveFormat === 'hwp' ? 'HWP 5.0' : 'HWPX';
   const dirty = editor.dirty;
@@ -633,6 +634,7 @@ async function save(path = null, opts = {}) {
       }
     }
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
+    editor.fileFormat = res.saveFormat;
     hostRecent(res.path);
     editor.filePath = res.path || '';
     editor.fileName = res.name || '';

@@ -36,7 +36,7 @@ GOOD = [
     # right words that look like the mistakes of rules.py
     "주민들께 알려 드립니다. 학생들께서는 아드님들께 전해 주세요. 가을께 마을께",
     "불을 꺼야 합니다. 전원을 꺼 주세요. 제작년도를 확인하세요. 몇 일자리가 늘었나",
-    "돼지고기 되도록 되게 마련이다. 사슴 햇살 햇빛 엇갈린 타겟",
+    "돼지고기 되도록 되게 마련이다. 사슴 햇살 햇빛 엇갈린 타깃",
 ]
 
 # (as written, what it is replaced with)
@@ -144,3 +144,25 @@ def test_size_and_notice():
         assert "mecab-ko-dic" in path.read_text(encoding="utf-8")
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert '"opendocs_hwp.spell" = ["*.xz", "*.txt"]' in project and "spell/LICENSE.txt" in project
+
+
+@pytest.mark.parametrize("wrong, right", [
+    ("않됩니다", "안 됩니다"), ("않된다", "안 된다"), ("않 됐다", "안 됐다"), ("김치찌게를", "김치찌개를"), ("부숴진", "부서진"),
+    ("모자르다", "모자라다"), ("어떻하지", "어떡하지"), ("인삿말", "인사말"), ("건들이지", "건드리지"), ("넉넉치 않다", "넉넉지 않다"),
+    ("바꼈다", "바뀌었다"), ("헛점이", "허점이"), ("절대절명의", "절체절명의"), ("홍보컨텐츠", "홍보콘텐츠"), ("메세지를", "메시지를"),
+    ("워크샵에서", "워크숍에서"), ("컨셉이", "콘셉트가"), ("컨셉", "콘셉트"), ("케익을", "케이크를"), ("로보트가", "로봇이"), ("콜센타", "콜센터"),
+])
+def test_wrong_spellings_the_word_data_holds(wrong, right):
+    """mecab-ko-dic was made to read real text, so it lists common misspellings too: the rules come first."""
+    text, shift = wrong, 0
+    for issue in spell.check(wrong):
+        assert issue.kind == "rule"
+        text = text[:issue.start + shift] + issue.fix + text[issue.end + shift:]
+        shift += len(issue.fix) - (issue.end - issue.start)
+    assert text == right
+
+
+@pytest.mark.parametrize("text", ["부숴서 버렸다", "벽을 부숴 버렸다", "생각지 못한 일", "루마니아", "콘센트", "찌개", "김치 케이크와 로봇",
+                                  "수수료의 일부로 쓴다", "규정에 상치되는", "실증이 필요하다", "안쪽과 바깥", "모자랐다", "가던지 물었다"])
+def test_right_words_near_the_spelling_rules(text):
+    assert spell.check(text) == []

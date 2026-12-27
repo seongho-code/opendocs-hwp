@@ -332,7 +332,11 @@ def shape_element(self, node, top: bool, common: Common | None, cap: Element | N
             last = struct.unpack_from("<I", d, 16)[0] if len(d) >= 20 else 0
             editable = int(d[28:32] == b"\1\0\0\0")
             draw = Element("hp:drawText", {"lastWidth": last, "name": self.list_name(d, 32), "editable": editable})
-            draw.append(self.sub_list(header, paras))
+            sub = self.sub_list(header, paras)
+            own, nxt = struct.unpack_from("<II", d, 20) if len(d) >= 28 else (0, 0)
+            if own or nxt:  # 글상자 연결 [관찰: 한글 뷰어, docs/hwp5-notes.md]
+                sub.attrs.update({"id": str(own) if own else "", "linkListIDRef": own, "linkListNextIDRef": nxt})
+            draw.append(sub)
             draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), margins)))
             el.append(draw)
         geometry(self, el, kind, node, geo)

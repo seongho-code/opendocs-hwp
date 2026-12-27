@@ -1234,6 +1234,9 @@ class Hwp5Adapter:
             prop = struct.unpack_from("<I", ld, 4)[0] if len(ld) >= 8 else 0
             margin = list(struct.unpack_from("<4H", ld, 8)) if len(ld) >= 16 else [283] * 4
             shape["text"] = {"list": len(lists), "margin": margin}
+            link, nxt = struct.unpack_from("<II", ld, OBJ.HWP5_LINK_AT) if len(ld) >= OBJ.HWP5_LINK_AT + 8 else (0, 0)
+            if link or nxt:  # a linked text box (글상자 연결) [관찰: 한글 뷰어, docs/hwp5-notes.md]
+                shape["text"]["link"] = {"id": link, "next": nxt}
             lists.append({"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
                           **_text_dir(prop), "paragraphs": [self._paragraph(p) for p in paragraphs]})
             break
@@ -2975,6 +2978,8 @@ class Hwp5Adapter:
                 self.created[str(lst["tmp"])] = lst["key"]
             paras = self._apply_list(lst["paragraphs"], level + 2, lh)
             lh.rec.data = struct.pack("<H", len(paras)) + lh.rec.data[2:]
+            if "link" in spec["text"]:
+                lh.rec.data = OBJ.hwp5_apply_link(lh.rec.data, spec["text"]["link"])
             comp.children += [lh] + paras
         if spec["type"] not in S3.NEW_TYPES:
             tag, data = OBJ.hwp5_geometry(spec)
@@ -3001,6 +3006,12 @@ class Hwp5Adapter:
             return False
         if "textDir" in ch:
             self._turn_text_boxes(ctrl, it, ch["textDir"])
+        if "link" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            lh = comp.child(R.TAG_LIST_HEADER) if comp is not None else None
+            if lh is None:
+                raise EditError("only a text box can be linked")
+            lh.rec.data = OBJ.hwp5_apply_link(lh.rec.data, ch["link"])
         if "size" in ch:
             self._resize_picture(ctrl, it, ch["size"])
         if {"inline", "pos", "outMargin"} & set(ch):
