@@ -156,3 +156,89 @@ def test_the_print_pages_are_drawn_the_same(server, chrome, tmp_path):
       const n = document.querySelectorAll('#print-root .vline').length; document.querySelector('#print-root').remove();
       return n; })()""")
     assert on_screen > 0 and printed == on_screen
+
+
+# -- caret, keys, mouse, selection, composition ------------------------------------
+
+THREE = "가나다라\n마바사아\n자차카타"
+
+
+def focus(chrome) -> list:
+    return chrome.js("[editor.sel.focus.list, editor.sel.focus.para, editor.sel.focus.off]")
+
+
+def set_caret(chrome, list_id: str, para: int, off: int) -> None:
+    chrome.js(f"(() => {{ const p = {{list: '{list_id}', para: {para}, off: {off}}}; editor.setSel(p, p); }})()")
+
+
+def caret(chrome) -> dict:
+    return chrome.js("""(() => { const r = editor.caretEl.getBoundingClientRect();
+      return {x: r.left, y: r.top, w: r.width, h: r.height}; })()""")
+
+
+def client_point(chrome, list_id: str, para: int, off: int) -> tuple[float, float]:
+    """The middle of the character after ``off`` on the screen."""
+    return tuple(chrome.js(f"""(async () => {{ const L = await import('/js/layout.js');
+      const r = L.indexLines(editor.layout).byPara.get('{list_id}#{para}')[0];
+      const b = r.line.boxes[{off}]; const s = editor.scale();
+      const el = editor.pageEls[r.pageIndex].getBoundingClientRect();
+      return [el.left + (r.x + r.bh * 0 + (r.cx1 - r.cx0) / 2) * s, el.top + (r.y + b.x - r.vert.cx0 + b.w / 4) * s]; }})()"""))
+
+
+def open_vertical(server, chrome, tmp_path, hwp=False) -> tuple[Page, str]:
+    path = tmp_path / name(hwp)
+    table_document(path, hwp, ("VERTICAL", "HORIZONTAL"), text=THREE)
+    page = Page(chrome, server, path)
+    return page, cells(chrome)[0]["list"]
+
+
+@FORMATS
+def test_the_arrows_follow_what_is_seen(server, chrome, tmp_path, hwp):
+    page, cell = open_vertical(server, chrome, tmp_path, hwp)
+    set_caret(chrome, cell, 0, 1)
+    before = caret(chrome)
+    assert before["w"] > 4 * before["h"]  # a flat caret across the column
+    page.key("ArrowDown")
+    assert focus(chrome) == [cell, 0, 2]
+    assert caret(chrome)["y"] > before["y"] and caret(chrome)["x"] == pytest.approx(before["x"], abs=1)
+    page.key("ArrowLeft")
+    assert focus(chrome) == [cell, 1, 2]
+    assert caret(chrome)["x"] < before["x"]
+    page.key("ArrowRight")
+    page.key("ArrowUp")
+    assert focus(chrome) == [cell, 0, 1]
+    # past the last column: nothing lies left of the first cell
+    set_caret(chrome, cell, 2, 0)
+    page.key("ArrowLeft")
+    assert focus(chrome) == [cell, 2, 4]
+    # right of the first column is the next cell
+    set_caret(chrome, cell, 0, 0)
+    page.key("ArrowRight")
+    assert focus(chrome)[0] == cells(chrome)[1]["list"]
+
+
+def test_clicking_selecting_and_composing(server, chrome, tmp_path):
+    page, cell = open_vertical(server, chrome, tmp_path)
+    x, y = client_point(chrome, cell, 1, 2)
+    chrome.click(x, y)
+    assert focus(chrome) == [cell, 1, 2]
+    x2, y2 = client_point(chrome, cell, 2, 3)
+    chrome.drag(x, y, x2, y2)
+    assert focus(chrome) == [cell, 2, 3]
+    rects = chrome.js("editor.selectionRects().map(r => [r.x, r.y, r.w, r.h])")
+    assert len(rects) == 2 and rects[1][0] < rects[0][0]  # the second column is further left
+    assert all(h > w for _, _, w, h in rects)
+    # the empty part of the cell, left of its columns, is still the cell
+    box = chrome.js("""(async () => { const L = await import('/js/layout.js');
+      const c = [...L.indexLines(editor.layout).cells.values()][0][0]; const s = editor.scale();
+      const el = editor.pageEls[c.pageIndex].getBoundingClientRect();
+      return [el.left + (c.x + 1500) * s, el.top + (c.y + 2000) * s]; })()""")
+    chrome.click(*box)
+    assert focus(chrome)[0] == cell and focus(chrome)[1] == 2
+    set_caret(chrome, cell, 0, 4)
+    chrome.js("editor.compositionStart(); editor.compositionUpdate('한')")
+    line = chrome.js("""(() => { const l = document.querySelector('svg.overlay line.composing');
+      return ['x1', 'y1', 'x2', 'y2'].map(k => +l.getAttribute(k)); })()""")
+    assert line[0] == line[2] and line[3] > line[1]  # down the side of the column
+    chrome.js("editor.compositionEnd('한')")
+    assert page.texts(cell)[0] == "가나다라한"

@@ -181,7 +181,7 @@ const methods = {
     const cols = Math.max(...rows.map(r => r.length), 1);
     const p = M.paragraphsOf(doc, pos.list)[pos.para];
     const box = caretRect(this.layout, pos);
-    const avail = box ? box.rec.cx1 - box.rec.cx0 : 42520;
+    const avail = box && !box.vert ? box.rec.cx1 - box.rec.cx0 : 42520;
     const width = Math.max(Math.floor(avail) - 566, cols * 600);
     const st = (doc.styles || [])[0];
     const okShape = id => doc.charShapes[id] && !doc.charShapes[id].gap;

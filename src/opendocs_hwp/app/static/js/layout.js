@@ -2464,7 +2464,7 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
 
 function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, ptop = null) {
   const line = L.lines[li];
-  const rec = { k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial, ptop };
+  const rec = { k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial, ptop: turn ? null : ptop };
   if (turn) { // x, y, cx0, cx1 and the height bh become the box of the line on the page
     rec.vert = { X: turn.X, Y: turn.Y, x, y, cx0, cx1, mode: turn.mode };
     const thick = thickOf(line);
