@@ -141,8 +141,12 @@ def check_textart(ta: object) -> dict:
     font = ta.get("fontName", "함초롬돋움")
     if not (isinstance(font, str) and 1 <= len(font) <= 60):
         raise EditError("bad text art font")
-    out = {"text": text, "fontName": font}
-    for key, allowed, default in (("fontStyle", TEXTART_STYLES, "REGULAR"), ("fontType", TEXTART_TYPES, "TTF"),
+    style = ta.get("fontStyle", "REGULAR")
+    # besides ours, the font's own style name of a file ("진하게") stays
+    if not (style in TEXTART_STYLES or isinstance(style, str) and len(style) <= 60 and any("가" <= c <= "힣" for c in style)):
+        raise EditError("bad text art fontStyle")
+    out = {"text": text, "fontName": font, "fontStyle": style}
+    for key, allowed, default in (("fontType", TEXTART_TYPES, "TTF"),
                                   ("textShape", TEXTART_SHAPES, "PLAIN"), ("align", TEXTART_ALIGNS, "CENTER")):
         out[key] = ta.get(key, default)
         if out[key] not in allowed:

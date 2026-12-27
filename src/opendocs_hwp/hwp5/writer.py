@@ -108,6 +108,20 @@ def _s32(value: str | None, default: int = 0) -> int:
     return (n + 0x80000000) % 0x100000000 - 0x80000000
 
 
+def _u16(value: str | None, default: int = 0) -> int:
+    """A 16-bit field (margins, language id): signed or unsigned, and 한글's -1 written as 4294967295."""
+    n = _s32(value, default)
+    if not -0x8000 <= n <= 0xFFFF:
+        raise R.HwpError(f"값 {value}은(는) HWP 5.0 파일에 담을 수 없습니다. HWPX로 저장하세요.")
+    return n & 0xFFFF
+
+
+def _paragraphs(sub: ET.Element | None) -> list[ET.Element]:
+    """The paragraphs of an ``hp:subList``. A HWP 5.0 list has at least one, so an empty one gets an empty paragraph."""
+    paragraphs = sub.findall(HP + "p") if sub is not None else []
+    return paragraphs or [ET.Element(HP + "p", {"paraPrIDRef": "0", "styleIDRef": "0"})]
+
+
 def color(value: str | None) -> int:
     """"#RRGGBB" → COLORREF (0x00BBGGRR); "none" → 0xFFFFFFFF."""
     if not value or value.lower() == "none":
@@ -545,10 +559,10 @@ class DocInfoWriter:
             attr1 |= (1 if border.get("connect") == "1" else 0) << 28
             attr1 |= (1 if border.get("ignoreMargin") == "1" else 0) << 29
         number_ref = 0
-        if kind == HEADING["NUMBER"]:
-            number_ref = self.numbering_id(heading.get("idRef"))
-        elif kind == HEADING["BULLET"]:
-            number_ref = self.bullet_id(heading.get("idRef"))
+        if kind in (HEADING["NUMBER"], HEADING["BULLET"]):
+            ids = self.numbering_id if kind == HEADING["NUMBER"] else self.bullet_id
+            ref = heading.get("idRef")
+            number_ref = ids(ref, 0 if ref == "0" else None)  # [관찰] 한글 writes idRef="0": no numbering chosen
         line_type = LINE_SPACING.get(spacing.get("type", "PERCENT"), 0) if spacing is not None else 0
         line_value = _int(spacing.get("value"), 160) if spacing is not None else 160
         attr1 |= min(line_type, 2)  # the 한글 2007 field knows three kinds
@@ -567,7 +581,8 @@ class DocInfoWriter:
     def _style(self, st: ET.Element) -> bytes:
         kind = 0 if st.get("type", "PARA") == "PARA" else 1
         data = _wstr(st.get("name", "")) + _wstr(st.get("engName", ""))
-        data += struct.pack("<BBhHH", kind, self.style_id(st.get("nextStyleIDRef"), 0), _int(st.get("langID"), 1042),
+        # [관찰] 한글 writes any 16-bit value here (44284 ...), unsigned
+        data += struct.pack("<BBHHH", kind, self.style_id(st.get("nextStyleIDRef"), 0), _u16(st.get("langID"), 1042),
                             self.para_pr_id(st.get("paraPrIDRef"), 0), self.char_pr_id(st.get("charPrIDRef"), 0))
         return data + b"\x00\x00"
 
@@ -654,6 +669,8 @@ class SectionWriter:
 
     def records(self, sec: ET.Element) -> list[R.Record]:
         paragraphs = sec.findall(HP + "p")
+        if not paragraphs or paragraphs[0].find(f"{HP}run/{HP}secPr") is None:
+            raise R.HwpError("구역 정의로 시작하는 문단이 없는 구역은 HWP 5.0 파일에 저장할 수 없습니다.")
         return self.paragraph_list(paragraphs, 0)
 
     def paragraph_list(self, paragraphs: list[ET.Element], level: int) -> list[R.Record]:
@@ -704,6 +721,9 @@ class SectionWriter:
         tag = el.tag
         if tag == HP + "t":
             self.text(para, el)
+        elif tag in (HP + "markpenBegin", HP + "markpenEnd"):  # 한글 also puts them around controls
+            if not self.hidden():
+                self.markpen(para, el)
         elif tag == HP + "secPr":
             para.control(2, _cid("secd"), self.section_def(el))
         elif tag == HP + "ctrl":
@@ -767,16 +787,22 @@ class SectionWriter:
                 para.code(24)
             elif name == "titleMark":
                 para.control(8, b"", info=b"\x00" * 12)  # inline control 8; its 12 info bytes are not documented
-            elif name == "markpenBegin":
-                para.open_marks.append((para.pos, color(c.get("color", "#FFFF00")) & 0xFFFFFF))
-            elif name == "markpenEnd":
-                if para.open_marks:
-                    start, colour = para.open_marks.pop()
-                    para.ranges.append((start, para.pos, 2 << 24 | colour))
+            elif name in ("markpenBegin", "markpenEnd"):
+                self.markpen(para, c)
             else:
                 raise R.HwpError(f"cannot write hp:t/{name} to HWP 5.0 yet")
             if c.tail and not self.hidden():
                 para.chars(c.tail)
+
+    @staticmethod
+    def markpen(para: _Para, el: ET.Element) -> None:
+        """형광펜: a range of the text in PARA_RANGE_TAG, not a character of it."""
+        if el.tag == HP + "markpenBegin":
+            para.open_marks.append((para.pos, color(el.get("color", "#FFFF00")) & 0xFFFFFF))
+        elif para.open_marks:
+            start, colour = para.open_marks.pop()
+            if para.pos > start:
+                para.ranges.append((start, para.pos, 2 << 24 | colour))
 
     def ctrl(self, para: _Para, c: ET.Element, level: int) -> None:
         name = c.tag.split("}")[-1]
@@ -887,9 +913,7 @@ class SectionWriter:
             raise R.HwpError("cannot write this memo author to HWP 5.0 (it has a slash, backslash or semicolon)")
         number = len(self.memos) + 1
         sub = c.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
-        if not paragraphs:
-            paragraphs = [ET.Element(HP + "p", {"paraPrIDRef": "0", "styleIDRef": "0"})]
+        paragraphs = _paragraphs(sub)
         self.memos.append((number, []))  # the number is taken before the paragraphs are written
         recs = [R.Record(r.tag, r.level, r.data[:22] if r.tag == R.TAG_PARA_HEADER and r.level == 1 else r.data,
                          r.long_size) for r in self.paragraph_list(paragraphs, 1)]  # [관찰] headers of 22 bytes
@@ -922,7 +946,7 @@ class SectionWriter:
     def hidden_comment(self, c: ET.Element) -> list[R.Record]:
         """숨은 설명: a 4-byte CTRL_HEADER and a note-style list (list header + 8 bytes)."""
         sub = c.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         head = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub)) + b"\x00" * 8
         return ([_rec(R.TAG_CTRL_HEADER, 0, _cid("tcmt")), _rec(R.TAG_LIST_HEADER, 1, head)]
                 + self.shifted(self.paragraph_list(paragraphs, 0), 1))
@@ -959,7 +983,7 @@ class SectionWriter:
         self.serials[kind] = self.serials.get(kind, 0) + 1
         page = {"BOTH": 0, "EVEN": 1, "ODD": 2}.get(c.get("applyPageType", "BOTH"), 0)
         sub = c.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         get = (lambda k: _int(sub.get(k)) if sub is not None else 0)
         data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
         data += struct.pack("<IIBB", get("textWidth"), get("textHeight"), get("hasTextRef"), get("hasNumRef"))
@@ -972,7 +996,7 @@ class SectionWriter:
     def note(self, c: ET.Element) -> list[R.Record]:
         """각주/미주: number, decoration characters, number shape and instance id, then the list."""
         sub = c.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         fmt = c.find(".//" + HP + "autoNumFormat")
         shape = fmt.get("type", "DIGIT") if fmt is not None else "DIGIT"
         prefix = _char(fmt.get("prefixChar")) if fmt is not None else 0
@@ -1041,9 +1065,9 @@ class SectionWriter:
         comment = el.find(HP + "shapeComment")
         text = (comment.text or "") if comment is not None else ""
         data = ctrl_id + struct.pack(
-            "<IiiIIi4HIi", attr, _int(g(pos, "vertOffset")), _int(g(pos, "horzOffset")), _int(g(sz, "width")),
-            _int(g(sz, "height")), _int(el.get("zOrder")),
-            *(_int(g(out, k)) for k in ("left", "right", "top", "bottom")),
+            "<IiiIIi4HIi", attr, _s32(g(pos, "vertOffset")), _s32(g(pos, "horzOffset")), _int(g(sz, "width")),
+            _int(g(sz, "height")), _s32(el.get("zOrder")),
+            *(_u16(g(out, k)) for k in ("left", "right", "top", "bottom")),
             _int(el.get("id")) & 0xFFFFFFFF, 1 if el.get("lock") == "1" else 0)
         return data + _wstr(text)
 
@@ -1074,8 +1098,8 @@ class SectionWriter:
             "<iiHHIIIII", _s32(offset.get("x")) if offset is not None else 0,
             _s32(offset.get("y")) if offset is not None else 0, _int(el.get("groupLevel")), 1, *org, *cur, attr)
         data += struct.pack("<hii", _int(rot.get("angle")) if rot is not None else 0,
-                            _int(rot.get("centerX")) if rot is not None else cur[0] // 2,
-                            _int(rot.get("centerY")) if rot is not None else cur[1] // 2)
+                            _s32(rot.get("centerX")) if rot is not None else cur[0] // 2,
+                            _s32(rot.get("centerY")) if rot is not None else cur[1] // 2)
         render = el.find(HP + "renderingInfo")
         matrices = list(render) if render is not None else []
         trans = next((m for m in matrices if m.tag == HC + "transMatrix"), None)
@@ -1127,7 +1151,7 @@ class SectionWriter:
         data += struct.pack("<8i", *coords)
         data += struct.pack("<4i", *(_int(clip.get(k)) if clip is not None else d
                                      for k, d in (("left", 0), ("top", 0), ("right", dim_w), ("bottom", dim_h))))
-        data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
+        data += struct.pack("<4H", *(_u16(margin.get(k)) if margin is not None else 0
                                      for k in ("left", "right", "top", "bottom")))
         data += struct.pack("<bbBH", _int(img.get("contrast")), _int(img.get("bright")),
                             effects.get(img.get("effect", "REAL_PIC"), 0), self.bin_index[img.get("binaryItemIDRef")])
@@ -1292,7 +1316,7 @@ class SectionWriter:
         if cap is None:
             return []
         sub = cap.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         side = {"LEFT": 0, "RIGHT": 1, "TOP": 2, "BOTTOM": 3}.get(cap.get("side", "BOTTOM"), 3)
         attr = side | (4 if cap.get("fullSz") == "1" else 0)
         data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
@@ -1308,7 +1332,7 @@ class SectionWriter:
     @staticmethod
     def point(el: ET.Element, tag: str) -> tuple[int, int]:
         e = el.find(HC + tag)
-        return (_int(e.get("x")), _int(e.get("y"))) if e is not None else (0, 0)
+        return (_s32(e.get("x")), _s32(e.get("y"))) if e is not None else (0, 0)
 
     def shape_records(self, el: ET.Element, top: bool) -> list[R.Record]:
         """SHAPE_COMPONENT (level 0) with its text box and geometry records (level 1); a container nests its children."""
@@ -1345,10 +1369,10 @@ class SectionWriter:
         """글상자 글: a LIST_HEADER (8 bytes, four margins, text width, 8 zero bytes, editable
         in forms, the field name) and the paragraphs (spec table 89)."""
         sub = draw.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         margin = draw.find(HP + "textMargin")
         data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
-        data += struct.pack("<4H", *(_int(margin.get(k), 283) if margin is not None else 283
+        data += struct.pack("<4H", *(_u16(margin.get(k), 283) if margin is not None else 283
                                      for k in ("left", "right", "top", "bottom")))
         data += struct.pack("<I", _int(draw.get("lastWidth"))) + b"\x00" * 8
         data += struct.pack("<i", draw.get("editable") == "1") + self.list_name(draw.get("name", ""))
@@ -1375,14 +1399,14 @@ class SectionWriter:
             return struct.pack("<I14i", attr, *common, *pt(el, "start1"), *pt(el, "end1"), *pt(el, "start2"),
                                *pt(el, "end2"))
         if name == "polygon":
-            points = [(_int(p.get("x")), _int(p.get("y"))) for p in el.findall(HC + "pt")]
+            points = [(_s32(p.get("x")), _s32(p.get("y"))) for p in el.findall(HC + "pt")]
             return struct.pack("<i", len(points)) + b"".join(struct.pack("<ii", *p) for p in points)
         if name == "curve":
             points, kinds = [], []
             for k, seg in enumerate(el.findall(HP + "seg")):
                 if k == 0:
-                    points.append((_int(seg.get("x1")), _int(seg.get("y1"))))
-                points.append((_int(seg.get("x2")), _int(seg.get("y2"))))
+                    points.append((_s32(seg.get("x1")), _s32(seg.get("y1"))))
+                points.append((_s32(seg.get("x2")), _s32(seg.get("y2"))))
                 kinds.append(1 if seg.get("type", "CURVE") == "CURVE" else 0)
             data = struct.pack("<i", len(points)) + b"".join(struct.pack("<ii", *p) for p in points)
             return data + bytes(kinds) + b"\x00" * 4
@@ -1392,8 +1416,8 @@ class SectionWriter:
             cur = el.find(HP + "curSz")
             size = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
             ta = SX.textart_from_element(el)
-            if not ta["text"] or ta["fontStyle"] not in SX.TEXTART_STYLES:
-                raise R.HwpError("cannot write this text art to HWP 5.0")
+            if not ta["text"]:
+                raise R.HwpError("내용이 없는 글맵시는 HWP 5.0 파일에 저장할 수 없습니다.")
             return SX.textart_record(ta, size)
         raise R.HwpError(f"cannot write {name} to HWP 5.0 yet")
 
@@ -1497,7 +1521,7 @@ class SectionWriter:
         rows = tbl.findall(HP + "tr")
         n_rows, n_cols = _int(tbl.get("rowCnt"), len(rows)), _int(tbl.get("colCnt"))
         inner = tbl.find(HP + "inMargin")
-        margins = [_int(inner.get(k)) if inner is not None else 0 for k in ("left", "right", "top", "bottom")]
+        margins = [_u16(inner.get(k)) if inner is not None else 0 for k in ("left", "right", "top", "bottom")]
         attr = {"NONE": 0, "TABLE": 1, "CELL": 2}.get(tbl.get("pageBreak", "CELL"), 2)
         attr |= (1 if tbl.get("repeatHeader") == "1" else 0) << 2
         table_data = struct.pack("<IHHH4H", attr, n_rows, n_cols, _int(tbl.get("cellSpacing")), *margins)
@@ -1511,12 +1535,12 @@ class SectionWriter:
                + [_rec(R.TAG_TABLE, 1, table_data)])
         for tr in rows:
             for tc in tr.findall(HP + "tc"):
-                out += self.cell(tc)
+                out += self.cell(tc, inner)
         return out
 
-    def cell(self, tc: ET.Element) -> list[R.Record]:
+    def cell(self, tc: ET.Element, table_margin: ET.Element | None = None) -> list[R.Record]:
         sub = tc.find(HP + "subList")
-        paragraphs = sub.findall(HP + "p") if sub is not None else []
+        paragraphs = _paragraphs(sub)
         addr, span, size, margin = (tc.find(HP + k) for k in ("cellAddr", "cellSpan", "cellSz", "cellMargin"))
         prop = self.list_property(sub)
         prop |= (1 if tc.get("hasMargin") == "1" else 0) << 16
@@ -1530,8 +1554,14 @@ class SectionWriter:
                             _int(span.get("colSpan"), 1) if span is not None else 1,
                             _int(span.get("rowSpan"), 1) if span is not None else 1)
         data += struct.pack("<II", width, _int(size.get("height")) if size is not None else 0)
-        data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
-                                     for k in ("left", "right", "top", "bottom")))
+        sides = []
+        for k in ("left", "right", "top", "bottom"):
+            value = margin.get(k) if margin is not None else None
+            # [관찰] 한글 writes -1 (4294967295) for a cell that uses the table's margin (hasMargin="0")
+            if _s32(value) == -1:
+                value = table_margin.get(k) if table_margin is not None else None
+            sides.append(_u16(value))
+        data += struct.pack("<4H", *sides)
         data += struct.pack("<HI", self.info.border_fill_id(tc.get("borderFillIDRef"), 1), width)
         data += self.list_name(tc.get("name", "")) + b"\x00" * 8
         return [_rec(R.TAG_LIST_HEADER, 1, data)] + self.shifted(self.paragraph_list(paragraphs, 0), 1)
@@ -1578,7 +1608,7 @@ class SectionWriter:
         data = _cid("secd") + struct.pack(
             "<IHHHIHHHHHH", attr, _int(sp.get("spaceColumns"), 1134),
             _int(grid.get("lineGrid")) if grid is not None else 0, _int(grid.get("charGrid")) if grid is not None else 0,
-            _int(sp.get("tabStop"), 8000), self.info.numbering_id(outline, 1) if outline else 0,
+            _int(sp.get("tabStop"), 8000), self.outline_numbering(outline),
             s("page"), s("pic"), s("tbl"), s("equation"), 0)
         data += b"\x00" * 17  # 한글 writes 47 bytes
         out = [_rec(R.TAG_CTRL_HEADER, 0, data)]
@@ -1590,6 +1620,13 @@ class SectionWriter:
             out.append(_rec(R.TAG_PAGE_BORDER_FILL, 1, self.page_border_fill(fills.get(kind))))
         out += self.master_pages(sp)
         return out
+
+    def outline_numbering(self, ref: str | None) -> int:
+        """``outlineShapeIDRef`` → the 1-based numbering id of the section, 0 for none [관찰: 한글 writes "0" in
+        documents with and without numberings]. A reference to a missing numbering takes the first one."""
+        if ref in (None, "", "0"):
+            return self.info.numbering_id(ref, 0) if ref == "0" else 0
+        return self.info.numbering_id(ref, 1 if self.info.numberings else 0)
 
     def _master_type(self, ref: ET.Element) -> str:
         if self.package is None:
@@ -1617,7 +1654,9 @@ class SectionWriter:
             root = self.package.xml(href).root
             kind = root.get("type", "BOTH")
             if kind not in ("BOTH", "ODD", "EVEN"):
-                raise R.HwpError(f"cannot write a {kind} master page (확장 바탕쪽) to HWP 5.0")
+                name = {"LAST_PAGE": "마지막 쪽", "OPTIONAL_PAGE": "임의 쪽"}.get(kind, kind)
+                raise R.HwpError(f"{name} 바탕쪽(확장 바탕쪽, {kind})은 HWP 5.0 파일에서의 저장 위치를 알 수 없어 저장할 수 "
+                                 "없습니다. HWPX로 저장하세요.")
             by_type[kind] = root
         out: list[R.Record] = []
         for kind in ("BOTH", "EVEN", "ODD"):  # only the present types, in this order [관찰]
@@ -1625,7 +1664,7 @@ class SectionWriter:
             if root is None:
                 continue
             sub = root.find(HP + "subList") if root is not None else None
-            paragraphs = sub.findall(HP + "p") if sub is not None else []
+            paragraphs = _paragraphs(sub)
             data = struct.pack("<hHI", max(len(paragraphs), 1), 0, 0)
             data += struct.pack("<IIBB", _int(sub.get("textWidth")) if sub is not None else 0,
                                 _int(sub.get("textHeight")) if sub is not None else 0,
@@ -1866,7 +1905,10 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     writer.package = pkg
     writer.ole_hrefs = {m.id: m.href for m, (_, ext) in zip(binaries, bin_items) if ext == "ole"}
     texts = []
-    bodies = [writer.records(sec) for sec in sections]
+    try:
+        bodies = [writer.records(sec) for sec in sections]
+    except struct.error as e:  # a number beyond the field it goes into
+        raise R.HwpError(f"HWP 5.0 파일에 담을 수 없는 크기의 값이 있습니다. HWPX로 저장하세요. ({e})") from None
     if bodies:
         bodies[-1] += writer.memo_tail()  # 한글 keeps the memo paragraphs behind the last paragraph of the last section
     for k, (sec, recs) in enumerate(zip(sections, bodies)):

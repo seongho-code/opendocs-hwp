@@ -202,9 +202,9 @@ def _check_header(root: ET.Element, section_count: int, report: _Report) -> _Hea
         for heading in el.iter(HH + "heading"):
             kind = heading.get("type")
             ref = _int(heading.get("idRef"))
-            if kind == "NUMBER" and ref not in index.numbering:
+            if kind == "NUMBER" and ref and ref not in index.numbering:  # [관찰] 한글 writes 0: none chosen
                 report.error(part, f"paraPr {pid} heading numbering idRef={ref} does not exist")
-            if kind == "BULLET" and ref not in index.bullet:
+            if kind == "BULLET" and ref and ref not in index.bullet:
                 report.error(part, f"paraPr {pid} heading bullet idRef={ref} does not exist")
 
     for el in ref_list.iter(HH + "style"):
@@ -399,8 +399,8 @@ def validate_hwpx(source: Source) -> list[Issue]:
                 elif idref.startswith("masterpage") and idref != "header":
                     masters.append(items[idref])
                     masterpage_ids.add(idref)
-                elif idref != "header" and "xml" in media[idref]:
-                    # The spine can also list scripts (Scripts/headerScripts, JavaScript).
+                elif idref != "header" and "xml" in media[idref] and not str(items[idref]).startswith("Custom/"):
+                    # The spine can also list scripts (Scripts/headerScripts, JavaScript) and 한글's Custom/ parts.
                     sections.append(items[idref])
             if not sections:
                 report.error("Contents/content.hpf", "spine lists no section")
