@@ -45,6 +45,7 @@ from . import sections as secs
 from . import masterpage as MP
 from . import notes as NOTES
 from . import columns as COLS
+from . import cellzones as CZ
 from . import styles
 from . import track as TRK
 from . import docinfo
@@ -166,6 +167,9 @@ POS_ENUMS = {"vertRelTo": ("PAPER", "PAGE", "PARA"), "horzRelTo": ("PAPER", "PAG
              "textWrap": ("SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT", "TIGHT", "THROUGH")}
 
 
+ZONE_ATTRS = ("startRowAddr", "startColAddr", "endRowAddr", "endColAddr")
+
+
 def table_shell(item: dict) -> ET.Element:
     """An ``hp:tbl`` for a table made in the editor: attributes, size, position,
     margins; no rows (the adapters add rows/cells or records themselves)."""
@@ -229,6 +233,8 @@ class HwpxAdapter:
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
         self.upload_items: dict[str, str] = {}  # upload id → manifest item id once stored in the package
+        self.zone_next = 0  # numbers the cell zones of an export (cellzones.py)
+        self.dropped_cells: dict[str, tuple[ET.Element, ET.Element]] = {}  # cell key → (table, hp:tc) taken out of it
 
     # -- header --
 
@@ -517,6 +523,7 @@ class HwpxAdapter:
         self.form_base = {}
         self.chart_base = {}
         self.cap_base = {}
+        self.zone_next = 0
         self.master_new = []
         self.master_gone = []
         model = {"format": "hwpx", "charShapes": self.char_shapes(), "paraShapes": self.para_shapes(),
@@ -957,6 +964,9 @@ class HwpxAdapter:
                     "header": tc.get("header") == "1", "protect": tc.get("protect") == "1",
                     "oneLine": sub.get("lineWrap") == "SQUEEZE", "name": tc.get("name", ""),
                     "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
+        zones = [(*(_int(z.get(k), -1) for k in ZONE_ATTRS), _int(z.get("borderFillIDRef"), 1))
+                 for z in tbl.findall(HP + "cellzoneList/" + HP + "cellzone")]
+        self.zone_next = CZ.mark(cells, zones, self.zone_next)
         return {"rows": _int(tbl.get("rowCnt")), "cols": _int(tbl.get("colCnt")),
                 "cellSpacing": _int(tbl.get("cellSpacing")),
                 "inMargin": [_int(inner.get(k)) if inner is not None else 0 for k in ("left", "right", "top", "bottom")],
@@ -1672,8 +1682,6 @@ class HwpxAdapter:
             for cell, tc in sorted((x for x in cells if x[0]["row"] == r), key=lambda x: x[0]["col"]):
                 tr.append(tc)
             tbl.insert(at + r, tr)
-        for zones in tbl.findall(HP + "cellzoneList"):  # the border fills of zones are for the old cells (HWP 5.0 drops them too)
-            tbl.remove(zones)
         tbl.set("rowCnt", str(rows))
         tbl.set("colCnt", str(it["cols"]))
         tbl.set("repeatHeader", "1" if it.get("repeatHeader") else "0")
@@ -1693,14 +1701,23 @@ class HwpxAdapter:
         check_table(it)
         owner = {id(tc.find(HP + "subList")): tc for tr in tbl.findall(HP + "tr") for tc in tr.findall(HP + "tc")
                  if tc.find(HP + "subList") is not None}
+        old = {(self.reg.peek(tc.find(HP + "subList")), *(
+            _int(tc.find(HP + tag).get(k), d) if tc.find(HP + tag) is not None else d
+            for tag, k, d in (("cellAddr", "rowAddr", 0), ("cellAddr", "colAddr", 0),
+                              ("cellSpan", "rowSpan", 1), ("cellSpan", "colSpan", 1)))) for tc in owner.values()}
         cells = []
+        new: set[int] = set()
         for lst in table_cells(it):
             if lst.get("key"):
                 tc = owner.get(id(self.reg.get(lst["key"])))
+                if tc is None:  # deleted by an earlier save, and undone in the editor
+                    home, tc = self.dropped_cells.get(lst["key"], (None, None))
+                    tc = tc if home is tbl else None
                 if tc is None:
                     raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
             else:
                 tc = self._new_tc()
+                new.add(id(lst))
                 lst["key"] = self.reg.key(tc.find(HP + "subList"))
                 if lst.get("tmp"):
                     self.created[str(lst["tmp"])] = lst["key"]
@@ -1709,7 +1726,28 @@ class HwpxAdapter:
                     for cache in para.findall(HP + "linesegarray"):
                         para.remove(cache)
             cells.append((lst, tc))
+        kept = {id(tc) for _, tc in cells}
+        for tc in owner.values():
+            if id(tc) not in kept:
+                self.dropped_cells[self.reg.key(tc.find(HP + "subList"))] = (tbl, tc)
         self._fill_table(tbl, it, cells)
+        if old != {(lst["key"], *CZ.layout(lst)) for lst, _ in cells}:  # an unchanged layout keeps its zones
+            self._write_zones(tbl, table_cells(it), new)
+
+    def _write_zones(self, tbl: ET.Element, cells: list[dict], new: set[int]) -> None:
+        """hp:cellzoneList (before the rows) made again from the cells' zones (cellzones.py)."""
+        zones = CZ.zones_of(cells, new, self.border_ids.__contains__)
+        lists = tbl.findall(HP + "cellzoneList")
+        first_tr = tbl.find(HP + "tr")
+        at = list(tbl).index(lists[0] if lists else first_tr) if lists or first_tr is not None else len(tbl)
+        for el in lists:
+            tbl.remove(el)
+        if zones:
+            el = ET.Element(HP + "cellzoneList")
+            for *rect, fill in zones:
+                ET.SubElement(el, HP + "cellzone", {**{k: str(v) for k, v in zip(ZONE_ATTRS, rect)},
+                                                    "borderFillIDRef": str(fill)})
+            tbl.insert(at, el)
 
     def _apply_table_props(self, it: dict) -> bool:
         """Placement, outer/inner margins and page break of a known table, only what the editor changed."""
@@ -1761,6 +1799,7 @@ class HwpxAdapter:
             self._apply_container(sub, lst["paragraphs"])
             cells.append((lst, tc))
         self._fill_table(tbl, it, cells)
+        self._write_zones(tbl, table_cells(it), set())  # (a table split off another one, or a copy, brings its zones)
         self.created[str(it["tmp"])] = self.reg.key(tbl)
         self._new_caption(it, self.reg.key(tbl))
         return tbl

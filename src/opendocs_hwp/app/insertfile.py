@@ -506,6 +506,8 @@ class Converter:
             for lst in it.get("lists") or ():
                 if lst.get("borderFill"):
                     lst["borderFill"] = d.border(int(lst["borderFill"]))
+                if lst.get("zones"):  # cell zones (cellzones.py) refer to border fills too
+                    lst["zones"] = [[n, d.border(int(fill))] for n, fill in lst["zones"]]
 
     def scrub_shape(self, it: dict) -> bool:
         """False when the shape holds something that needs the other document's binary data."""

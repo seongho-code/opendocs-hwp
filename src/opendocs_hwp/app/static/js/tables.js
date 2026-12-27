@@ -115,6 +115,30 @@ function newCell(ref, row, col, rowSpan, colSpan, width, height, header = false)
     borderFill: ref?.borderFill ?? 1, vAlign: ref?.vAlign ?? 'CENTER', header, paragraphs: blankParas(ref) };
 }
 
+// Cell zones (셀 영역) ride on the cells as `zones: [[zone, borderFill], ...]` (app/cellzones.py), so they follow them
+// through every edit. A cell inserted inside a zone's rectangle joins it; a new cell of a table with zones always
+// says which ones it is in, [] included.
+const hasZones = t => cellList(t).some(c => c.zones);
+
+function stampZones(cells, added) {
+  const boxes = new Map();
+  for (const c of cells) {
+    for (const z of c.zones || []) {
+      const b = boxes.get(`${z}`) || { z, r0: Infinity, c0: Infinity, r1: 0, c1: 0 };
+      boxes.set(`${z}`, b);
+      b.r0 = Math.min(b.r0, c.row);
+      b.c0 = Math.min(b.c0, c.col);
+      b.r1 = Math.max(b.r1, c.row + c.rowSpan);
+      b.c1 = Math.max(b.c1, c.col + c.colSpan);
+    }
+  }
+  if (!boxes.size) return;
+  for (const c of added) {
+    c.zones = [...boxes.values()].filter(b => c.row >= b.r0 && c.row + c.rowSpan <= b.r1 && c.col >= b.c0 && c.col + c.colSpan <= b.c1)
+      .map(b => b.z);
+  }
+}
+
 // Insert a row before row `at` (0..rows), its cells formatted like those of row `ref`.
 export function insertRow(t, at, ref) {
   const g = gridOf(t);
@@ -128,9 +152,12 @@ export function insertRow(t, at, ref) {
     }
     return c;
   });
+  const added = [];
   for (let q = 0; q < t.cols; q++) {
-    if (!covered[q]) cells.push(newCell(g.owner[ref][q], at, q, 1, 1, g.colW[q], h));
+    if (!covered[q]) added.push(newCell(g.owner[ref][q], at, q, 1, 1, g.colW[q], h));
   }
+  stampZones(cells, added);
+  cells.push(...added);
   const rowH = g.rowH.slice();
   rowH.splice(at, 0, h);
   return finish(t, cells, g.colW, rowH);
@@ -155,11 +182,14 @@ export function insertCol(t, at, ref) {
     }
     return c;
   });
+  const added = [];
   for (let r = 0; r < t.rows; r++) {
     if (covered[r]) continue;
     const refCell = g.owner[r][ref];
-    cells.push(newCell(refCell, r, at, 1, 1, colW[at], g.rowH[r], !!refCell?.header));
+    added.push(newCell(refCell, r, at, 1, 1, colW[at], g.rowH[r], !!refCell?.header));
   }
+  stampZones(cells, added);
+  cells.push(...added);
   return finish(t, cells, colW, g.rowH);
 }
 
@@ -307,7 +337,9 @@ export function splitCell(t, cell, rows, cols) {
         first = { ...target, rowSpan: rs, colSpan: cs };
         keep.push(first);
       } else {
-        keep.push(newCell(target, row, col, rs, cs, sum(colW, col, cs), sum(rowH, row, rs)));
+        const piece = newCell(target, row, col, rs, cs, sum(colW, col, cs), sum(rowH, row, rs));
+        if (hasZones(t)) piece.zones = target.zones || []; // the pieces are where the cell was
+        keep.push(piece);
       }
     });
   });
