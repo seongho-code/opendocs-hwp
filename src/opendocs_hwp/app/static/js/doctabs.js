@@ -17,7 +17,7 @@ import { dirName } from './paths.js';
 // What belongs to one document and is swapped with the tab.
 export const TAB_FIELDS = [
   'doc', 'saved', 'keyOfTmp', 'dirtyFields', 'trackKnown', 'trackNoted', 'undoStack', 'redoStack', 'lastEdit', 'cellSel', 'sel', 'goalX',
-  'zoom', 'readOnly', 'noCopy', 'noPrint', 'docId', 'fileFormat', 'filePath', 'fileName', 'compareInfo',
+  'zoom', 'readOnly', 'noCopy', 'noPrint', 'docId', 'origin', 'fileFormat', 'filePath', 'fileName', 'compareInfo',
   'masterEdit', 'masterReturn', 'mergeSource', 'recording', 'trackView', 'activeMemo', 'multi',
 ];
 

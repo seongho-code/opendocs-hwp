@@ -6,19 +6,15 @@
 //   * the last paragraph of the page, when it goes on to the next page, is taken whole (its spill goes with it).
 // Cases that cannot be done cleanly are refused with a message (nothing changes): nothing starts on the page, the page
 // has more than one section, a field that is not closed inside the block, or, for a copy, controls that cannot be made
-// again (footnotes, forms, OLE, auto numbers ...) or pictures whose bytes cannot be fetched again.
+// again (an unknown control, 홀짝 조정). The copy is made with js/clone.js, like a pasted one.
 
 import * as M from './model.js';
 import { currentPageIndex } from './print.js';
-import { newOid } from './objects.js';
+import { COPYABLE, formNamesOf, makeCloner } from './clone.js';
 
 const SECTION_LIST = /^s\d+$/;
-const CLONABLE = new Set(['table', 'picture', 'shape', 'equation', 'dutmal', 'compose', 'comment', 'fieldBegin', 'fieldEnd']);
-const DROPPED = new Set(['bookmark', 'indexMark', 'marker']); // (names must stay unique; marks stay with the original)
-const KIND_NAMES = {
-  footnote: '각주', endnote: '미주', form: '양식 개체', ole: 'OLE 개체', autoNum: '자동 번호', pageOddEven: '홀짝 조정',
-  other: '알 수 없는 컨트롤',
-};
+const MARKS = new Set(['fieldBegin', 'fieldEnd', 'bookmark', 'indexMark', 'marker']);
+const KIND_NAMES = { pageOddEven: '홀짝 조정', other: '알 수 없는 컨트롤' };
 
 const isSticky = it => !('t' in it) && M.STICKY.has(it.kind);
 
@@ -109,72 +105,18 @@ export function deleteBlock(editor, block) {
 function copyProblem(block) {
   if (!fieldsClosed(block.paragraphs, true)) return '여러 문단에 걸친 필드가 있어 복제할 수 없습니다.';
   for (const it of controls(block.paragraphs)) {
-    if (DROPPED.has(it.kind) || M.STICKY.has(it.kind)) continue;
-    if (!CLONABLE.has(it.kind)) return `${KIND_NAMES[it.kind] || it.kind}이(가) 있는 쪽은 복제할 수 없습니다.`;
-    if (it.kind === 'shape' && /connect/i.test(it.shape?.type || '')) return '연결선이 있는 쪽은 복제할 수 없습니다.';
+    if (MARKS.has(it.kind) || M.STICKY.has(it.kind)) continue;
+    if (!COPYABLE.has(it.kind)) return `${KIND_NAMES[it.kind] || it.kind}이(가) 있는 쪽은 복제할 수 없습니다.`;
   }
   return null;
-}
-
-function renewOids(shape) {
-  if (!shape || typeof shape !== 'object') return;
-  if ('oid' in shape) shape.oid = newOid();
-  for (const c of shape.children || []) renewOids(c);
-}
-
-// A copy of a list of paragraphs with new identities. `uploads` maps picture sources to the re-uploaded ones.
-function cloneParagraphs(paragraphs, uploads) {
-  return paragraphs.map(p => {
-    const out = { ...p, tmp: M.newTmp(), items: [] };
-    delete out.key;
-    delete out.lines;
-    const open = [];
-    for (const it of p.items) {
-      if ('t' in it) { out.items.push({ ...it }); continue; }
-      if (DROPPED.has(it.kind) || M.STICKY.has(it.kind)) continue;
-      const c = structuredClone(it);
-      delete c.key;
-      const tmp = M.newTmp();
-      c.tmp = tmp;
-      c.c = `~${tmp}`;
-      if (c.kind === 'fieldBegin') open.push(tmp);
-      if (c.kind === 'fieldEnd') c.begin = open.pop();
-      if (c.kind === 'picture') c.src = uploads.get(c.src);
-      if (c.kind === 'shape') renewOids(c.shape);
-      if (c.lists) {
-        c.lists = c.lists.map(l => {
-          const nl = { ...l, tmp: M.newTmp() };
-          delete nl.key;
-          nl.paragraphs = cloneParagraphs(l.paragraphs, uploads);
-          return nl;
-        });
-      }
-      out.items.push(c);
-    }
-    return out;
-  });
-}
-
-async function fetchAgain(editor, src) {
-  const res = await fetch(editor.binUrl(src));
-  if (!res.ok) throw new Error('그림을 다시 가져오지 못했습니다.');
-  const blob = await res.blob();
-  const info = await editor.uploadImage(blob);
-  return info.id;
 }
 
 export async function copyBlock(editor, block) {
   const problem = copyProblem(block);
   if (problem) return problem;
-  const uploads = new Map();
-  for (const it of controls(block.paragraphs)) {
-    if (it.kind !== 'picture' || uploads.has(it.src)) continue;
-    try { uploads.set(it.src, await fetchAgain(editor, it.src)); } catch (err) { return `그림을 복제하지 못했습니다. (${err.message})`; }
-  }
-  if (editor.doc !== block.doc) { // the document changed while the pictures were fetched
-    return '복제하는 동안 문서가 바뀌었습니다. 다시 해 보세요.';
-  }
-  const copy = cloneParagraphs(block.paragraphs, uploads);
+  const cloner = makeCloner({ keyOfTmp: editor.keyOfTmp, formNames: formNamesOf(editor.doc) });
+  const copy = cloner.paragraphs(block.paragraphs, { nested: false });
+  cloner.finish();
   copy[0].pageBreak = true;
   const all = M.paragraphsOf(editor.doc, block.list);
   const next = [...all.slice(0, block.to + 1), ...copy, ...all.slice(block.to + 1)];

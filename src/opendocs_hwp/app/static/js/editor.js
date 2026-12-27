@@ -5,6 +5,7 @@ import * as M from './model.js';
 import { isMark, finalItems, deletedBefore } from './trackmodel.js';
 import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt, chainFlow } from './layout.js';
 import { installLinkBox, repairChains, unlinkedCopies } from './linkbox.js';
+import { clipParagraphs, newClipName } from './clone.js';
 import { alongOf, lineRect, localPoint, thickOf } from './vertical.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
@@ -1143,7 +1144,11 @@ export class Editor {
     const frag = this.selectedFragment();
     frag.chunks = unlinkedCopies(this.doc, frag.chunks, cut);
     e.clipboardData.setData('text/plain', frag.text);
-    const raw = JSON.stringify({ doc: this.docId, shapes: this.doc.charShapes.length, chunks: frag.chunks, paraShapes: frag.shapes });
+    const clip = this.storeClip ? newClipName() : null;
+    const raw = JSON.stringify({ doc: this.docId, origin: this.origin ?? null, cut, clip, shapes: this.doc.charShapes.length,
+      chunks: frag.chunks, paraShapes: frag.shapes });
+    // kept by the server too, for a paste into another document (app/clip.py)
+    if (clip) this.storeClip(clip, clipParagraphs(frag.chunks, frag.shapes));
     e.clipboardData.setData(MIME, raw);
     this.lastCopy = { text: frag.text, raw }; // 골라 붙이기 (js/editconv.js) when the system clipboard cannot be read
     if (cut) {

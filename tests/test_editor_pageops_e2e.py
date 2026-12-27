@@ -105,13 +105,13 @@ def test_duplicate_page_with_table_is_one_undo_step_and_saves(server, chrome, tm
 
 
 @FORMATS
-def test_duplicate_page_with_picture_uploads_it_again(server, chrome, tmp_path, hwp):
+def test_duplicate_page_with_picture(server, chrome, tmp_path, hwp):
     page = open_page(chrome, server, build(tmp_path / ("p.hwp" if hwp else "p.hwpx"), hwp, picture=True))
     c = chrome
     go_to_page(c, 2)
     assert run_async(c, "editor.duplicatePageContent()") is True
     srcs = c.js("editor.doc.sections[0].paragraphs.flatMap(p => p.items).filter(i => i.kind === 'picture').map(i => i.src)")
-    assert len(srcs) == 2 and srcs[0] != srcs[1]
+    assert len(srcs) == 2 and srcs[0] == srcs[1]  # the server copies the control: nothing is uploaded again
     path = tmp_path / ("pic.hwp" if hwp else "pic.hwpx")
     status, out, _ = request(server, "POST", f"/api/doc/{c.js('editor.docId')}/save", {"model": c.js("editor.serialize()"), "path": str(path)})
     assert status == 200, out
@@ -192,13 +192,13 @@ def test_copy_refuses_what_cannot_be_made_again(server, chrome, tmp_path):
     page = open_page(chrome, server, build(tmp_path / "p.hwpx", False))
     c = chrome
     go_to_page(c, 1)
-    # a footnote in the block (not creatable again): the copy is refused and says why
+    # a control the editor does not know in the block: the copy is refused and says why
     c.js("""(() => { const p = editor.doc.sections[0].paragraphs[0];
-      const doc = {...editor.doc, sections: [{...editor.doc.sections[0], paragraphs: [{...p, items: [...p.items, {c: 'x1', kind: 'footnote', cs: 0, lists: []}]},
+      const doc = {...editor.doc, sections: [{...editor.doc.sections[0], paragraphs: [{...p, items: [...p.items, {c: 'x1', kind: 'other', cs: 0}]},
         ...editor.doc.sections[0].paragraphs.slice(1)]}]}; editor.doc = doc; editor.update(); })()""")
     go_to_page(c, 1)
     r = run_async(c, "editor.duplicatePageContent()")
-    assert isinstance(r, str) and "각주" in r  # noqa: E712
+    assert isinstance(r, str) and "알 수 없는" in r
     # the document is unchanged (still 3 pages)
     assert page_count(c) == 3 and c.errors() == []
 

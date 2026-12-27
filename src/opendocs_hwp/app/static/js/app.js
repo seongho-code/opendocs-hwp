@@ -492,6 +492,7 @@ function applyPayload(payload, tab) {
   editor.noPrint = !!lock && !lock.printAllowed;
   showBanner([payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy), securityNotice(payload)].filter(Boolean).join(' '));
   editor.docId = payload.id;
+  editor.origin = payload.origin ?? null;
   editor.fileFormat = payload.saveFormat;
   editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
   editor.fileName = payload.name || '';
@@ -984,6 +985,19 @@ editor.fetchObjectFile = async src => {
   const res = await fetch(`/api/doc/${state.info.id}/olefile/${encodeURIComponent(src)}`, { headers: { 'X-OpenDocs-Token': token || '' } });
   if (!res.ok) throw new Error(res.status === 404 ? '이 개체에는 꺼낼 파일이 없습니다.' : `${res.status} ${res.statusText}`);
   return res.blob();
+};
+// 붙여넣기 in another document (app/clip.py): a copy is kept by the server, and given back in that document's terms
+let storing = Promise.resolve();
+editor.storeClip = (clip, paragraphs) => {
+  const d = editor.doc;
+  const defs = Object.fromEntries(['charShapes', 'paraShapes', 'tabDefs', 'borderFills', 'numberings', 'bullets', 'styles'].map(k => [k, d[k]]));
+  const request = call('POST', `/api/doc/${state.info.id}/clip`, { clip, paragraphs, defs });
+  storing = request.catch(err => console.warn('clip', err)); // (a paste then says it is gone)
+};
+editor.fetchClip = async (clip, at, bookmarks) => {
+  await storing;
+  const defs = Object.fromEntries(['charShapes', 'paraShapes', 'tabDefs', 'borderFills', 'numberings', 'bullets', 'styles'].map(k => [k, editor.doc[k]]));
+  return call('POST', `/api/doc/${state.info.id}/paste`, { clip, at, defs, bookmarks });
 };
 editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
