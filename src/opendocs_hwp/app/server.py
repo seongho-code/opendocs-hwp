@@ -104,6 +104,7 @@ from .localfonts import LocalFonts
 from . import formats as FM
 from . import merge as MG
 from . import officeio as OFFICE
+from . import savecheck as SC
 from . import styleio as SIO
 from . import track as TRK
 from . import templates as TPL
@@ -565,7 +566,7 @@ class Session:
             raise ApiError(str(exc)) from None
         data = self.scratch_bytes(doc, model)
         fmt = "hwpx" if data[:4] == b"PK\x03\x04" else "hwp"
-        errors = [str(i) for i in (validate_hwpx(data) if fmt == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        errors = SC.refusals(data, doc.base)
         if errors:
             raise ApiError("the template would be invalid: " + "; ".join(errors[:5]))
         try:
@@ -632,10 +633,9 @@ class Session:
                         data = PV.set_flag_bytes(data, want_private)
                 except (EditError, HwpError, H.HistoryError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
-                issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
-                errors = [str(i) for i in issues if i.severity == "error"]
+                errors = SC.refusals(data, doc.base)
                 if errors:
-                    raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                    raise ApiError("편집한 결과가 올바르지 않아 저장하지 않았습니다: " + "; ".join(errors[:5]))
                 self._backup(target)
                 _write_atomically(target, data)
             except BaseException:
@@ -740,9 +740,7 @@ class Session:
                 return scratch
 
             def validate(scratch) -> list[str]:
-                data = scratch.to_bytes()
-                issues = validate_hwpx(data) if scratch.format == "hwpx" else validate_hwp(data)
-                return [str(i) for i in issues if i.severity == "error"]
+                return SC.refusals(scratch.to_bytes(), base)
 
             try:
                 return insertcheck.build(raw, req, load=load, uploads=adapter.uploads, make_scratch=make_scratch,
@@ -793,9 +791,9 @@ class Session:
                     data = make_distribution(data, password=password or None, no_print=bool(no_print), no_copy=bool(no_copy))
                 except (EditError, HwpError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
-                errors = [str(i) for i in validate_hwp(data) if i.severity == "error"]
+                errors = SC.refusals(data, doc.base)
                 if errors:
-                    raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                    raise ApiError("편집한 결과가 올바르지 않아 저장하지 않았습니다: " + "; ".join(errors[:5]))
                 _write_atomically(target, data)
             finally:
                 self._roll_back(doc, state)  # the editor keeps its unsaved edits: nothing was saved as this document
@@ -907,8 +905,7 @@ class Session:
         return self.payload(new) | {"labels": facts}
 
     def _merged_document(self, doc, merged: bytes, count: int, warnings, missing, names, fields) -> dict:
-        errors = [str(i) for i in (validate_hwpx(merged) if merged[:4] == b"PK\x03\x04" else validate_hwp(merged))
-                  if i.severity == "error"]
+        errors = SC.refusals(merged, doc.base)
         if errors:
             raise ApiError("the merged document would be invalid: " + "; ".join(errors[:5]))
         adapter = load(merged)
@@ -952,8 +949,7 @@ class Session:
                     lost += [w for w in said if w not in lost]
                 except (HwpError, KeyError, TypeError, ValueError) as exc:
                     raise ApiError(f"cannot convert record {n + 1} to {out_format}: {exc}") from None
-            issues = validate_hwpx(out) if out_format == "hwpx" else validate_hwp(out)
-            errors = [str(i) for i in issues if i.severity == "error"]
+            errors = SC.refusals(out, template)
             if errors:
                 raise ApiError(f"record {n + 1} would be invalid: " + "; ".join(errors[:3]))
             stem = MG.file_name(row[index] if index is not None and index < len(row) else "", n, used)
@@ -1003,7 +999,7 @@ class Session:
         except Exception as exc:  # noqa: BLE001 - whatever a damaged file does to the parsers
             raise ApiError(f"cannot compare: {type(exc).__name__}: {exc}") from None
         data = res["data"]
-        errors = [str(i) for i in (validate_hwpx(data) if res["format"] == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        errors = SC.refusals(data, old, new)
         if errors:
             raise ApiError("the comparison would be invalid: " + "; ".join(errors[:5]))
         adapter = load(data)
@@ -1192,14 +1188,13 @@ class Session:
                 m.update(copy.deepcopy(result["defs"]))
                 m["styles"] = copy.deepcopy(result["styles"])
                 scratch.apply(m)
-                issues = validate_hwpx(scratch.to_bytes()) if scratch.format == "hwpx" else validate_hwp(scratch.to_bytes())
+                errors = SC.refusals(scratch.to_bytes(), base)
             except ApiError:
                 raise
             except (EditError, HwpError, KeyError, TypeError, ValueError, IndexError) as exc:
                 raise ApiError(f"cannot import the styles: {exc}") from None
             except Exception as exc:  # noqa: BLE001
                 raise ApiError(f"cannot read {target.name}: {type(exc).__name__}: {exc}") from None
-            errors = [str(i) for i in issues if i.severity == "error"]
             if errors:
                 raise ApiError("the styles would make the document invalid: " + "; ".join(errors[:3]))
         return result | {"name": target.name}
@@ -1217,7 +1212,7 @@ class Session:
             source = load(current).export()
             if path in (None, ""):
                 result = SIO.export_styles(source, HwpxDocument().to_bytes(), ids, mode, load=load)
-                errors = [str(i) for i in validate_hwpx(result["data"]) if i.severity == "error"]
+                errors = SC.refusals(result["data"], current)
                 if errors:
                     raise ApiError("the styles document would be invalid: " + "; ".join(errors[:3]))
                 label = f"스타일 ({doc.name})".replace("/", "_")
@@ -1233,7 +1228,7 @@ class Session:
                     raise ApiError("그 파일은 편집기에 열려 있습니다. 닫은 뒤 내보내세요.")
             result = SIO.export_styles(source, raw, ids, mode, load=load)
             data = result["data"]
-            errors = [str(i) for i in (validate_hwpx(data) if data[:4] == b"PK\x03\x04" else validate_hwp(data)) if i.severity == "error"]
+            errors = SC.refusals(data, raw)
             if errors:
                 raise ApiError("not written, the result would be invalid: " + "; ".join(errors[:3]))
             if body.get("confirm") is not True:

@@ -321,7 +321,7 @@ class Definitions:
             return self.m_style[i]
         new_id = len(self.styles)
         self.m_style[i] = new_id
-        entry = {"id": new_id, "name": src["name"], "engName": src.get("engName") or "", "type": src["type"], "next": new_id,
+        entry = {"id": new_id, "name": self._free_style_name(src["name"]), "engName": src.get("engName") or "", "type": src["type"], "next": new_id,
                  "paraShape": self.para_idx(int(src.get("paraShape") or 0)),
                  "charShape": self.char_idx(int(src.get("charShape") or 0))}
         self.styles.append(entry)
@@ -330,6 +330,16 @@ class Definitions:
             entry["next"] = self.style_idx(nxt)
         self.added["styles"] += 1
         return new_id
+
+    def _free_style_name(self, name: str) -> str:
+        """``name``, or ``name (2)`` ... when a style of the other kind has it: 한글 files may give a paragraph style
+        and a character style one name [관찰: hwpxlib error_20250808], the editor does not make such a pair."""
+        used = {t.get("name") for t in self.styles if not t.get("deleted")}
+        new, n = name, 1
+        while new in used:
+            n += 1
+            new = f"{name} ({n})"
+        return new
 
     def result(self) -> dict:
         return {"charShapes": self.char, "paraShapes": self.para, "tabDefs": self.tabs, "borderFills": self.borders,

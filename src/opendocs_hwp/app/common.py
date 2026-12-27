@@ -518,8 +518,8 @@ def check_border_refs(added: list[tuple[int, int, dict]], valid: set[int], kind:
 #
 # ``model["tabDefs"]`` is a list indexed by id (a paragraph shape's ``tabDef``). Like the shapes it only grows: the
 # editor appends ``{"id", "autoLeft", "autoRight", "tabs": [{"pos", "type", "leader"}]}`` (pos in HWPUNIT from the
-# paragraph's left margin, type one of TAB_TYPES, leader a border line type; NONE = no fill) and saving adds every
-# entry past the document's own, in order.
+# paragraph's left margin (한글 files can hold negative ones), type one of TAB_TYPES, leader a border line type;
+# NONE = no fill) and saving adds every entry past the document's own, in order.
 
 MAX_TABS = 64
 
@@ -543,7 +543,7 @@ def new_tab_defs(entries: Any, count: int) -> list[tuple[int, dict]]:
         seen = set()
         clean = []
         for t in tabs:
-            if (not isinstance(t, dict) or not _int_in(t.get("pos"), 0, 2_000_000) or t.get("type") not in TAB_TYPES
+            if (not isinstance(t, dict) or not _int_in(t.get("pos"), -2_000_000, 2_000_000) or t.get("type") not in TAB_TYPES
                     or t.get("leader") not in BORDER_TYPES):
                 raise EditError(f"bad tab stop in tab definition {i}: {t!r}")
             if t["pos"] in seen:

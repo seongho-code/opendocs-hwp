@@ -1455,7 +1455,7 @@ class Hwp5Adapter:
         check_unique_keys(model)
         check_furniture(model)
         marks.check_model(model, self.mark_names)
-        secs.check_model(model, self.page_base)
+        secs.check_model(model, self.page_base, getattr(self, "bare_sections", frozenset()))
         MP.check_model(model, "hwp")
         NOTES.check_model(model, self.note_base)
         secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
