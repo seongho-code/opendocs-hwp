@@ -1,7 +1,7 @@
 // 검토 > 문서 비교: another HWPX / HWP file compared with this document, the differences shown as tracked changes in a new
 // unsaved document (the server does the comparison, app/compare.py), and the 변경 내용 list of the side pane: every
 // tracked change of the document (click to go there) and, for a comparison result, the formatting changes the file
-// format cannot track (글자·문단 모양, 표 크기 ...).
+// marks do not hold (글자·문단 모양, 표 크기 ...).
 
 import * as M from './model.js';
 import * as T from './trackmodel.js';
