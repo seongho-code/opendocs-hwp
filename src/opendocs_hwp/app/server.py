@@ -16,7 +16,8 @@ API (JSON):
     GET  /api/localfonts/<id>                         → the font file (font/ttf), cached by the browser for a day
     POST /api/prefs       {"backup"?, "recent"?}      → the settings after the change (400 for a bad value)
     GET  /api/doc/<id>                                → document
-    POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
+    POST /api/doc/<id>/save {"model", "path"?, "overwrite"?} → {"created", "path", "name", "format"}; 409 with "code":
+                                                        "file-changed" when another program wrote the file since
     POST /api/doc/<id>/pdf  {"path", "root", "css", "fonts", "title"} → {"path", "name", "size"}: the print pages the page
                                                         built (js/print.js), saved as PDF by a headless browser
                                                         (app/headless.py); 501 with "code": "no-browser" without one
@@ -136,6 +137,8 @@ from .pictures import MAX_IMAGE_BYTES
 STATIC = Path(__file__).with_name("static")
 NO_BROWSER = ("PDF를 만들 브라우저(Edge, Chrome, Whale, Brave, Chromium)를 찾을 수 없습니다. 하나를 설치하거나, 인쇄에서 "
               "\"PDF로 저장\"을 고르세요.")
+FILE_CHANGED = ("이 문서를 연 뒤에 다른 프로그램이 파일을 바꾸었습니다. 그대로 저장하면 그 내용이 없어집니다. "
+                "덮어쓸지 정하거나 다른 이름으로 저장하세요.")
 SIGNATURE_CHOICE = ("이 문서에는 전자 서명 정보가 있습니다. 바뀐 내용을 저장하면 서명이 더는 맞지 않으므로 서명을 지우고 저장해야 합니다. "
                     "원본을 남기려면 다른 이름으로 저장하세요. [signature-choice]")
 SIGNATURE_DROPPED = "전자 서명 정보를 지우고 저장했습니다(문서가 바뀌어 서명이 더는 맞지 않습니다)."
@@ -187,6 +190,7 @@ class OpenDocument:
         self.distribution = getattr(getattr(adapter, "file", None), "distribution", None)  # 배포용 문서: read-only
         self.stale = False  # the adapter's baseline still has to be re-read after a save (see Session.save)
         self.base: bytes | None = None  # the bytes the adapter holds right now (as opened, or as last saved)
+        self.on_disk: bytes | None = None  # SHA-256 of the file at ``path`` as this session last read or wrote it
         self.digest: str | None = None  # fingerprint of the model last exported (what the editor holds)
         self.restore_failures = 0  # refused saves whose rollback could not give the editor its keys back
         self.compare: dict | None = None  # a 문서 비교 result: the formatting changes and the summary (see Session.compare)
@@ -194,6 +198,16 @@ class OpenDocument:
         self.hancom_track = adapter.format == "hwp" and bool(adapter.file.header.flags & R.FLAG_TRACK_CHANGES)
         self.signed = signed_state(adapter)  # the document carries 전자 서명 information (signature.py)
         self.privacy = privacy_state(adapter)  # 개인 정보 보안 문서 flag (HWP 5.0 header bit 13) and the %cpr fields: shown, see privacy.py
+
+    def changed_outside(self) -> bool:
+        """Has another program written the file since it was read or saved here? The content is compared: a cloud
+        folder may touch the times of a file it leaves alone. A file that is gone has nothing to lose."""
+        if self.on_disk is None or self.path is None:
+            return False
+        try:
+            return hashlib.sha256(self.path.read_bytes()).digest() != self.on_disk
+        except OSError:
+            return False
 
     def rebaseline(self) -> dict:
         """Read the adapter's model again: the baseline the next save compares with."""
@@ -360,6 +374,8 @@ class Session:
             self._counter += 1
             doc = OpenDocument(f"d{self._counter}", adapter, path, name, save_format)
             doc.base = base
+            if path is not None and base is not None:
+                doc.on_disk = hashlib.sha256(base).digest()
             self.docs[doc.id] = doc
             return doc
 
@@ -672,8 +688,9 @@ class Session:
             return doc.info() | {"model": doc.rebaseline()}
 
     def save(self, doc: OpenDocument, model: dict, path: str | None, *, version: dict | None = None,
-             privacy: bool | None = None, track_changes: str | None = None, signature: str | None = None) -> dict:
-        """Save the document. ``version`` = {"author", "desc"}: also keep this state as a new version of the document
+             privacy: bool | None = None, track_changes: str | None = None, signature: str | None = None,
+             overwrite: bool = False) -> dict:
+        """Save the document. ``overwrite``: also over a file another program changed since it was read. ``version`` = {"author", "desc"}: also keep this state as a new version of the document
         history (history.py); ``privacy``: write (True) or clear (False) the 개인 정보 보안 문서 bit of an HWP 5.0 file,
         None keeps what the document has."""
         with doc.lock:
@@ -691,6 +708,8 @@ class Session:
                 if doc.path is not None and target.resolve() == doc.path:
                     raise ApiError("배포용 문서 원본에는 저장할 수 없습니다. 다른 이름으로 저장하세요.")
                 doc.adapter.file.allow_restricted_save()
+            if not overwrite and doc.path is not None and target.resolve() == doc.path and doc.changed_outside():
+                raise ApiError(FILE_CHANGED, HTTPStatus.CONFLICT, code="file-changed")
             if privacy and save_format != "hwp":
                 raise ApiError("개인 정보 보안 문서 표시는 HWP 5.0(.hwp) 파일에만 쓸 수 있습니다.")
             want_private = (doc.privacy["flag"] if privacy is None else privacy) and save_format == "hwp"
@@ -752,6 +771,7 @@ class Session:
             except BaseException:
                 self._roll_back(doc, state)
                 raise
+            doc.on_disk = hashlib.sha256(data).digest()
             created = dict(doc.adapter.created)
             style_map = {str(k): v for k, v in getattr(doc.adapter, "style_map", {}).items()}
             doc.base = adapter_bytes
@@ -1261,7 +1281,7 @@ class Session:
             raise ApiError("trackChanges must be 'final' or 'original'")
         return self.save(doc, model, path if isinstance(path, str) and path else None,
                          version={"author": author.strip() or "사용자", "desc": desc.strip()}, track_changes=choice,
-                         signature=body.get("signature"))
+                         signature=body.get("signature"), overwrite=body.get("overwrite") is True)
 
     def history_edit(self, doc: OpenDocument, remove: int | None) -> dict:
         """Delete version ``remove``, or (None) all of them. The open adapter, the bytes the editor can fall back to and the
@@ -1304,9 +1324,13 @@ class Session:
                     doc.base = H.to_bytes(base)
                 if doc.path is not None and doc.path.is_file():
                     try:
+                        outside = doc.changed_outside()
                         disk = H.open_bytes(doc.path.read_bytes())
                         edit(disk)
-                        _write_atomically(doc.path, H.to_bytes(disk))
+                        data = H.to_bytes(disk)
+                        _write_atomically(doc.path, data)
+                        if not outside:  # (else the next save still asks)
+                            doc.on_disk = hashlib.sha256(data).digest()
                     except (H.HistoryError, OSError):
                         pass  # the file on disk is not (or no longer) the document: nothing to change there
             except H.HistoryError as exc:
@@ -1744,6 +1768,8 @@ class Handler(BaseHTTPRequestHandler):
                 if doc.id not in known:
                     session.docs.pop(doc.id, None)
                 raise ApiError(f"cannot open {doc.name}: {exc}") from None
+            if doc.id in known and doc.changed_outside():
+                payload["changedOutside"] = True  # the answer is the open document, not what the file holds now
             self._json(payload)
         elif method == "POST" and parts == ["new"]:
             body = self._body()
@@ -1842,7 +1868,8 @@ class Handler(BaseHTTPRequestHandler):
                 if choice is not None and not isinstance(choice, str):
                     raise ApiError("trackChanges must be 'final' or 'original'")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy,
-                                        track_changes=choice, signature=body.get("signature")))
+                                        track_changes=choice, signature=body.get("signature"),
+                                        overwrite=body.get("overwrite") is True))
             elif method == "POST" and rest == ["security"]:
                 self._json(session.security(doc))
             elif method == "POST" and rest == ["scripts"]:

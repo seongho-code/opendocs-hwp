@@ -558,7 +558,8 @@ async function openPath(path) {
     const known = tabsUi.find(payload.id);
     if (known) { // the file is open already: its tab is shown, with the changes made in it
       if (known !== tabsUi.active) await tabsUi.switchTo(known.id);
-      toast(`${known.info.name}은(는) 이미 열려 있습니다.`);
+      if (payload.changedOutside) toast(`${known.info.name}은(는) 이미 열려 있습니다. 그 뒤에 다른 프로그램이 파일을 바꾸었습니다. 바뀐 내용을 보려면 이 탭을 닫고 다시 여세요.`, 'warn');
+      else toast(`${known.info.name}은(는) 이미 열려 있습니다.`);
       return;
     }
     if (!confirmDiscard()) { call('POST', `/api/doc/${payload.id}/close`, {}).catch(() => {}); return; }
@@ -598,6 +599,30 @@ function askTrackChoice() {
   });
 }
 
+// Another program wrote the file after it was opened here (the server's 'file-changed'): resolves to 'overwrite', 'copy'
+// (save under another name) or null.
+function askFileChanged(name) {
+  return new Promise(resolve => {
+    document.getElementById('file-changed-dialog')?.remove();
+    const dlg = el('dialog', { id: 'file-changed-dialog', class: 'fmt-dialog' });
+    let answer = null;
+    const button = (id, text, value) => {
+      const b = el('button', { type: 'button', id: `file-changed-${id}`, text });
+      b.addEventListener('click', () => { answer = value; dlg.close(); });
+      return b;
+    };
+    const copy = button('copy', '다른 이름으로 저장', 'copy');
+    copy.classList.add('primary');
+    dlg.append(el('form', { method: 'dialog' }, el('h2', { text: '바깥에서 바뀐 파일' }),
+      el('p', { text: `이 문서를 연 뒤에 다른 프로그램이 ${name} 파일을 바꾸었습니다. 덮어쓰면 그 프로그램이 저장한 내용이 없어집니다.` }),
+      el('div', { class: 'buttons' }, button('cancel', '취소', null), button('overwrite', '덮어쓰기', 'overwrite'), copy)));
+    document.body.append(dlg);
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(answer); });
+    dlg.showModal();
+    copy.focus();
+  });
+}
+
 async function save(path = null, opts = {}) {
   if (!state.info) return;
   if (editor.previewing) { toast('메일 머지 미리 보기를 끝낸 뒤에 저장하세요.', 'error'); return; }
@@ -613,13 +638,18 @@ async function save(path = null, opts = {}) {
       ? call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
       : call('POST', `/api/doc/${state.info.id}/save`, body));
     let res;
-    for (;;) { // the server may ask two things first: what to do with tracked changes, and with a signature
+    for (;;) { // the server may ask first: what to do with a file changed outside, with tracked changes, and with a signature
       try {
         res = await send();
         break;
       } catch (err) {
         const message = String(err.message);
-        if (message.includes(SIGNATURE_CHOICE) && !body.signature) {
+        if (err.code === 'file-changed' && !body.overwrite) {
+          const choice = await askFileChanged(state.info.name);
+          if (choice === 'copy') setTimeout(saveAs); // (when this save is over)
+          if (choice !== 'overwrite') return null;
+          body.overwrite = true;
+        } else if (message.includes(SIGNATURE_CHOICE) && !body.signature) {
           if (!await askRemoveSignature()) return null;
           body.signature = 'remove';
         } else if (message.includes(TRACK_CHOICE) && !body.trackChanges) {
