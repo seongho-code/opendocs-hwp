@@ -776,7 +776,7 @@ class HwpxAdapter:
             self.obj_base[key] = OBJ.snapshot(item)
             if item["shape"]["type"] in OBJ.DRAWN:
                 item["oid"] = _int(el.get("id"))  # connect lines refer to it
-        cap = el.find(HP + "caption")
+        cap = target.find(HP + "caption")  # (of a chart: inside its hp:switch)
         sub = cap.find(HP + "subList") if cap is not None else None
         if sub is not None:
             lists = item.setdefault("lists", [])
@@ -1563,21 +1563,51 @@ class HwpxAdapter:
                 if not isinstance(sub, ET.Element) or sub.tag != HP + "subList":
                     raise EditError(f"{lst['key']} is not a paragraph list")
                 changed |= self._apply_container(sub, lst["paragraphs"])
+            if changed and it.get("kind") == "ole":
+                self._mirror_caption(it["c"])
         return changed
+
+    def _caption_holder(self, key: str) -> ET.Element:
+        """The element that has the caption of an object: itself, or the chart of an hp:switch (else its OLE object)."""
+        el = self.reg.get(key)
+        if not isinstance(el, ET.Element):
+            raise EditError(f"{key} is not an object")
+        if _local(el.tag) != "switch":
+            return el
+        return next(iter(sorted(self._object_els(key), key=lambda c: _local(c.tag) != "chart")), el)
+
+    def _mirror_caption(self, key: str) -> None:
+        """The OLE branch of a chart's hp:switch (for older readers) gets the caption of the chart."""
+        if _local(self.reg.get(key).tag) != "switch":
+            return
+        first = self._caption_holder(key)
+        cap = first.find(HP + "caption")
+        for el in self._object_els(key):
+            if el is first:
+                continue
+            for old in el.findall(HP + "caption"):
+                el.remove(old)
+            if cap is not None:
+                self._insert_caption(el, copy.deepcopy(cap))
+
+    @staticmethod
+    def _insert_caption(el: ET.Element, cap: ET.Element) -> None:
+        at = next((i + 1 for i, c in enumerate(el) if c.tag == HP + "outMargin"), None)
+        if at is None:
+            at = next((i for i, c in enumerate(el) if c.tag in (HP + "inMargin", HP + "shapeComment", HP + "tr")), len(el))
+        el.insert(at, cap)
 
     def _new_caption(self, it: dict, key: str) -> None:
         """The caption of an object made in the editor (it comes with its paragraph list)."""
         if it.get("caption"):
             self.cap_base[key] = None
             self._apply_caption({**it, "c": key})
-        elif it.get("kind") in ("picture", "shape", "table"):
+        elif it.get("kind") in ("picture", "shape", "table", "ole"):
             self.cap_base[key] = None
 
     def _apply_caption(self, it: dict) -> bool:
         """Add, remove or change the caption of a known picture, shape or table (side, width, gap)."""
-        el = self.reg.get(it["c"])
-        if not isinstance(el, ET.Element):
-            raise EditError(f"{it['c']} is not an object")
+        el = self._caption_holder(it["c"])
         now = OBJ.check_caption(it)
         base = self.cap_base[it["c"]]
         sig = OBJ.caption_sig(it) if now else None
@@ -1594,10 +1624,7 @@ class HwpxAdapter:
             if old is not None:
                 el.remove(old)
             cap = _to_et(OBJ.hwpx_caption_element(now, it.get("width") or 0))
-            at = next((i + 1 for i, c in enumerate(el) if c.tag == HP + "outMargin"), None)
-            if at is None:
-                at = next((i for i, c in enumerate(el) if c.tag in (HP + "inMargin", HP + "shapeComment", HP + "tr")), len(el))
-            el.insert(at, cap)
+            self._insert_caption(el, cap)
             sub = cap.find(HP + "subList")
             lst["key"] = self.reg.key(sub)
             if lst.get("tmp"):
@@ -2165,6 +2192,7 @@ class HwpxAdapter:
         if not it["inline"]:
             self._apply_object({**it, "c": key})
         self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(it, key)
         return switch
 
     def _rebuild(self, p: ET.Element, pj: dict) -> None:

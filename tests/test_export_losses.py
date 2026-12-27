@@ -183,8 +183,8 @@ def test_every_object_keeps_its_caption_in_office_files(kind):
 def test_every_object_keeps_its_caption_in_text_files(kind):
     out, _ = FORMATS[kind][4](objects_with_captions(), headers=True)
     text = out.decode()
-    # not yet: captions of grouped children and of a chart in hp:switch never reach the editor model (app/hwpx_model.py)
-    for word in [w for w in CAPTIONS if w != "capchart"] + ["caphead", "inside", "grouped"]:
+    # not yet: captions of grouped children never reach the editor model (app/hwpx_model.py)
+    for word in list(CAPTIONS) + ["caphead", "inside", "grouped"]:
         assert text.count(word) == 1, word
 
 

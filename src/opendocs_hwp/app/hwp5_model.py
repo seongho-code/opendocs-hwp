@@ -1413,6 +1413,7 @@ class Hwp5Adapter:
         if not it["inline"]:
             self._apply_object(ctrl, {**it, "c": key})
         self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(ctrl, it, key)
         return raw, ctrl
 
     def binary(self, key: str) -> tuple[bytes, str]:

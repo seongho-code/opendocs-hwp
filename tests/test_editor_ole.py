@@ -8,6 +8,7 @@ import copy
 import io
 import os
 import threading
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from test_editor_pictures import FORMATS, check, make_file
 from test_editor_server import request
 from test_editor_tables import known, open_doc, para, save
 
+HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 SAMPLES = os.environ.get("OPENDOCS_HWP_SAMPLES")
 needs_samples = pytest.mark.skipif(not SAMPLES, reason="OPENDOCS_HWP_SAMPLES not set")
 
@@ -313,6 +315,55 @@ def test_untouched_charts_are_saved_byte_identical(server, tmp_path, hwp):
     before = path.read_bytes()
     save(server, doc, doc["model"])
     assert path.read_bytes() == before
+
+
+@FORMATS
+def test_a_chart_caption_is_added_edited_and_removed(server, tmp_path, hwp):
+    path, doc = saved_chart(server, tmp_path, hwp)
+    if not hwp:  # 한글's form: an OLE branch beside the chart, for older readers
+        both = tmp_path / "both.hwpx"  # (a new name: the server keeps the document it has open)
+        both.write_bytes(convert_ex(hwpx_to_hwp(path.read_bytes()))[0])
+        path = both
+
+    def captions() -> list[str]:
+        if hwp:
+            return ["".join(i.get("t", "") for i in lst["paragraphs"][0]["items"])
+                    for it in oles_of(load(path.read_bytes()).export()) for lst in it.get("lists", [])]
+        with zipfile.ZipFile(path) as zf:
+            root = ET.fromstring(zf.read("Contents/section0.xml"))
+        assert not [c for s in root.iter(HP + "switch") for c in s if c.tag == HP + "caption"]
+        return ["".join(t.text or "" for t in c.iter(HP + "t")) for c in root.iter(HP + "caption")]
+
+    def edit(change) -> None:
+        model = copy.deepcopy(open_doc(server, path)["model"])
+        change(oles_of(model)[0])
+        save(server, open_doc(server, path), model)
+        assert [str(i) for i in (validate_hwp if hwp else validate_hwpx)(path.read_bytes()) if i.severity == "error"] == []
+
+    def add(it):
+        it["lists"] = [{"tmp": "cap", "caption": True, "vAlign": "TOP", "paragraphs": [para("매출", "cp")]}]
+        it["caption"] = {"side": "BOTTOM", "width": 8504, "gap": 850, "list": 0}
+
+    branches = 1 if hwp else 2
+    edit(add)
+    assert captions() == ["매출"] * branches
+    edit(lambda it: it["lists"][0]["paragraphs"].__setitem__(0, it["lists"][0]["paragraphs"][0] | {"items": [{"t": "매출과 비용", "cs": 0}]}))
+    assert captions() == ["매출과 비용"] * branches
+    edit(lambda it: it["caption"].update(side="TOP"))
+    (it,) = oles_of(load(path.read_bytes()).export())
+    assert it["caption"]["side"] == "TOP"
+
+    def remove(it):
+        del it["caption"], it["lists"]
+
+    edit(remove)
+    assert captions() == []
+
+    new = new_chart(tmp="ch2")  # a new chart that comes with a caption (a copy, 문서 끼워 넣기)
+    add(new)
+    doc = open_doc(server, path)
+    save(server, doc, with_items(doc, new))
+    assert captions() == ["매출"]
 
 
 @FORMATS
