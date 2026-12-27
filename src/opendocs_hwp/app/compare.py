@@ -23,8 +23,8 @@ How the two are aligned
    paragraphs of footnotes and endnotes. Anything else that differs (a table with another grid, a picture with other
    bytes or properties, a shape, an equation ...) is a deletion of the old object and an insertion of the new one.
 4. **Formatting.** Text that is the same on both sides but has other character shapes, paragraphs with other
-   paragraph shapes or styles, tables with another size are *not* tracked changes (the format has no change kind for
-   them): they are returned in ``formats``, a list for the editor's changes pane (each with the place to jump to).
+   paragraph shapes or styles, tables with another size are *not* tracked changes (HWPX names change kinds for
+   shapes, but how 한글 reads them is not known, so they are not written): they are returned in ``formats``, a list for the editor's changes pane (each with the place to jump to).
 
 What the result holds
 ---------------------

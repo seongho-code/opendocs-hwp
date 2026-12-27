@@ -36,6 +36,7 @@ from typing import Any, Callable
 from .common import CHAR_EDITABLE, PARA_EDITABLE, BORDER_TYPES, BORDER_WIDTHS, EditError, _CHAR_CHECKS, _PARA_CHECKS, _is_color
 from .common import TAB_TYPES
 from . import marks as MARKS
+from . import track as TRK
 from .styles import MAX_STYLES
 
 OPTIONS = ("char", "para", "style", "page")
@@ -569,6 +570,9 @@ def convert_document(other_adapter, other_model: dict, uploads, *, options: dict
                      new_tmp: Callable[[], str], fmt: str = "hwpx") -> dict:
     """The insert payload for ``other_model`` (the export of ``other_adapter``): see the module docstring."""
     report = Report()
+    if TRK.has_changes(other_model):  # the marks cannot be carried, so the text the file finally has goes in
+        other_model = TRK.resolve_all(other_model, "final")
+        report.drop("변경 추적 표시", "변경 내용을 모두 적용한 최종본을 끼워 넣었습니다")
     d = Definitions(defs, other_model, options, at, report)
     conv = Converter(d, other_adapter, uploads, options, at, names, report, new_tmp, fmt)
     conv.prepare(other_model["sections"])

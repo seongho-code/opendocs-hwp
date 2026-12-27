@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import re
+import copy
 import struct
 import xml.etree.ElementTree as ET
 from os import PathLike
@@ -274,7 +275,9 @@ class DocInfoWriter:
         self.para_pr_id = _Ids(self.para_prs, 0)
         self.style_id = _Ids(self.styles, 0)
         # tracked changes (see hwp5/track.py): only written when they are kept
-        self.changes = self._all("trackChanges", "trackChange") if track_changes == "keep" else []
+        # (a change of another type has no record here; its mark is an attribute that is not carried either)
+        self.changes = [c for c in self._all("trackChanges", "trackChange")
+                        if c.get("type") in TRACK.TYPES] if track_changes == "keep" else []
         self.authors = self._all("trackChangeAuthors", "trackChangeAuthor") if track_changes == "keep" else []
 
     def memo_shapes(self) -> list[bytes]:
@@ -1959,6 +1962,12 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     pkg = HwpxPackage.open(source)
     head = pkg.xml(pkg.header_name()).root
     sections = [pkg.xml(name).root for name in pkg.section_names()]
+    if track_changes != "keep":  # resolved here: deleted paragraph marks and objects go with their ranges
+        from ..office.from_hwpx import drop_deleted
+
+        sections = [copy.deepcopy(sec) for sec in sections]
+        for sec in sections:
+            drop_deleted(sec, "delete" if track_changes == "final" else "insert")
     # embedded files, and linked ones (isEmbeded="0", the href a path outside the package: 한글 writes a linked
     # video this way); a link becomes a LINK record that takes its place in the numbering but has no stream
     binaries = [m for m in pkg.manifest()

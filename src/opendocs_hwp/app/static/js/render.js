@@ -12,6 +12,7 @@ import { renderTextObj } from './textobj-draw.js';
 import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 import { decoratePicture, fillImage } from './picfx.js';
+import { hasMarks, paraMarkState, displayFor } from './trackmodel.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -273,7 +274,8 @@ function renderLine(e, env, page, ctx) {
       fill: textFill(shape, b.lang, size) });
     k = m;
   }
-  if (ctx.view?.paraMarks) s += paragraphMarks(e, line, ox, baseline);
+  const tracked = line.last ? trackedBreak(e.L.p, env) : null;
+  if (ctx.view?.paraMarks || tracked) s += paragraphMarks(e, line, ox, baseline, ctx.view?.paraMarks, tracked);
   if (line.hyphen) {
     const last = [...boxes].reverse().find(b => b.type === 'ch');
     if (last) {
@@ -284,17 +286,27 @@ function renderLine(e, env, page, ctx) {
   return s;
 }
 
+// An inserted or deleted paragraph mark in the view that shows changes: {kind: 'i' | 'd', color} or null.
+function trackedBreak(p, env) {
+  if (env.trackView !== 'all' || !hasMarks(p)) return null;
+  const { ins, del } = paraMarkState(p);
+  return ins.length || del.length ? displayFor(env.doc, { ins, del }, 'all') : null;
+}
+
 // 문단 부호: ↵ at a forced line break and ¶ at the end of a paragraph. Screen only (`view.paraMarks`); they take no room.
-function paragraphMarks(e, line, ox, baseline) {
+// The ¶ of a tracked change is part of the change: it is drawn (struck or underlined) on paper too.
+function paragraphMarks(e, line, ox, baseline, all, tracked) {
   let out = '';
   const size = Math.max(line.ascent * 0.8, 300);
   const mark = (x, ch, cls) => `<text class="pmark ${cls}" x="${r1(x)}" y="${r1(baseline)}" font-size="${r1(size)}" fill="#4a78d0" pointer-events="none" style="font-family:${esc(fontStack(''))}">${ch}</text>`;
   const boxes = line.boxes;
-  for (const b of boxes) if (b.type === 'br') out += mark(ox + b.x, '↵', 'br');
+  if (all) for (const b of boxes) if (b.type === 'br') out += mark(ox + b.x, '↵', 'br');
   if (line.last) {
     const last = boxes[boxes.length - 1];
     const x = last ? (last.type === 'br' ? last.x + size * 0.9 : last.x + last.w) : (line.x0 ?? 0);
-    out += mark(ox + x + size * 0.1, '¶', 'para');
+    if (tracked) {
+      out += `<text class="pmark para trk" x="${r1(ox + x + size * 0.1)}" y="${r1(baseline)}" font-size="${r1(size)}" fill="${tracked.color}" text-decoration="${tracked.kind === 'd' ? 'line-through' : 'underline'}" pointer-events="none" style="font-family:${esc(fontStack(''))}">¶</text>`;
+    } else out += mark(ox + x + size * 0.1, '¶', 'para');
   }
   return out;
 }

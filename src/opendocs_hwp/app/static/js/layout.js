@@ -7,7 +7,7 @@
 import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth, spaceEm } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
-import { hasMarks, itemStates, displayFor, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
+import { hasMarks, itemStates, displayFor, hidesParaMark, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
 
 // Text left out of the view of the tracked changes (변경 내용 표시: 최종본 / 원본) is laid out as zero-width
 // hidden atoms (`trk`), see atomsOf.
@@ -880,6 +880,9 @@ export function layoutParagraph(p, width, env, obs = null) {
   const hit = byKey.get(key);
   if (hit && hit.env === env.shapesKey) return hit.L;
   const { lines, atoms, ps, stored, lead } = layoutLines(p, width, env, prefix, obs);
+  // a paragraph the view shows nothing of, its mark included, takes no room (최종본 / 원본 of tracked changes)
+  const gone = !prefix && hasMarks(p) && hidesParaMark(p, env.trackView) && atoms.every(a => a.type === 'hidden');
+  if (gone) for (const line of lines) { line.height = 0; line.ascent = 0; line.descent = 0; }
   const blocks = [];
   const floats = [];
   const wraps = []; // objects the text of this paragraph (and the next ones) goes around
@@ -904,7 +907,7 @@ export function layoutParagraph(p, width, env, obs = null) {
   // 문단 테두리: the box gap above/below the text is room of its own (a file's stored layout already has it)
   const gap = !stored && visibleBorderFill(env.bf(ps.borderFill)) ? ps.borderOffset || [0, 0, 0, 0] : [0, 0, 0, 0];
   const gl = env.grid && ps.snapToGrid !== false ? env.grid.line : 0;
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: snapUp((ps.before || 0) + (lead || 0) + gap[2], gl), after: snapUp((ps.after || 0) + gap[3], gl),
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: gone ? 0 : snapUp((ps.before || 0) + (lead || 0) + gap[2], gl), after: gone ? 0 : snapUp((ps.after || 0) + gap[3], gl),
     blocks, floats, wraps, stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });

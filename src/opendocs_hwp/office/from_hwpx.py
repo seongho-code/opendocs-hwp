@@ -203,38 +203,73 @@ _SHAPES = ("rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", 
 _TRACK_MARKS = ("insertBegin", "insertEnd", "deleteBegin", "deleteEnd")
 
 
-def drop_deleted(root: ET.Element) -> bool:
-    """Make ``root`` (a section) read as its final version: everything inside a tracked deletion is removed.
+def drop_deleted(root: ET.Element, word: str = "delete") -> bool:
+    """Make ``root`` (a section) read as its final version: everything inside a tracked deletion is removed (with
+    ``word`` "insert": as its original version, the inserted content removed).
     True when the section had tracked changes at all (the reader says so in its warnings)."""
     if not any(local(e.tag) in _TRACK_MARKS for e in root.iter()):
         return False
     for holder in [e for e in root.iter() if e.find("{%s}p" % HP) is not None]:
-        _final_list(holder)
+        _final_list(holder, word)
     return True
 
 
-def _marks(p: ET.Element) -> list[ET.Element]:
+def _marks(p: ET.Element, word: str) -> list[ET.Element]:
     return [m for run in p.findall("{%s}run" % HP) for t in run.findall("{%s}t" % HP) for m in t
-            if local(m.tag) in ("deleteBegin", "deleteEnd")]
+            if local(m.tag) in (word + "Begin", word + "End")]
 
 
-def _final_list(holder: ET.Element) -> None:
+def _ends_with_break(p: ET.Element, word: str) -> bool:
+    """Is the paragraph mark part of a ``word`` range: its end mark has ``paraend`` and no text or object follows it."""
+    for run in reversed(p.findall("{%s}run" % HP)):
+        for child in reversed(run):
+            if local(child.tag) != "t":
+                if local(child.tag) in _TRACKED_OBJECTS:
+                    return False
+                continue
+            for el in reversed(child):
+                if el.tail or local(el.tag) not in _TRACK_MARKS:
+                    return False
+                if local(el.tag) == word + "End" and el.get("paraend") == "1":
+                    return True
+            if child.text:
+                return False
+    return False
+
+
+def _join(holder: ET.Element, p: ET.Element) -> None:
+    """A paragraph whose mark was removed: what is left of it starts the next one, which takes its shape."""
+    paragraphs = holder.findall("{%s}p" % HP)
+    at = paragraphs.index(p)
+    if at + 1 >= len(paragraphs):
+        return
+    nxt = paragraphs[at + 1]
+    for k, run in enumerate(p.findall("{%s}run" % HP)):
+        nxt.insert(k, run)
+    for name in ("paraPrIDRef", "styleIDRef"):
+        if p.get(name) is not None:
+            nxt.set(name, p.get(name))
+    holder.remove(p)
+
+
+def _final_list(holder: ET.Element, word: str) -> None:
     """The paragraphs of one list. A deletion that runs over several paragraphs is carried on only while its end is
     still to come, so a stray begin mark takes no more than the rest of its own paragraph."""
     paragraphs = holder.findall("{%s}p" % HP)
     ends: dict[str, int] = {}
     for i, p in enumerate(paragraphs):
-        for m in _marks(p):
-            if local(m.tag) == "deleteEnd":
+        for m in _marks(p, word):
+            if local(m.tag) == word + "End":
                 ends[m.get("TcId", "")] = i
     carried: list[str] = []
     left = len(paragraphs)
+    joins: list[ET.Element] = []
     for i, p in enumerate(paragraphs):
         state = list(carried)
         begun = list(carried)
-        for m in _marks(p):  # an end without a begin: deleted from the start of the paragraph
+        for m in _marks(p, word):  # an end without a begin: deleted from the start of the paragraph
             tc = m.get("TcId", "")
-            if local(m.tag) == "deleteBegin":
+            if local(m.tag) == word + "Begin":
                 begun.append(tc)
             elif tc in begun:
                 begun.remove(tc)
@@ -252,10 +287,10 @@ def _final_list(holder: ET.Element) -> None:
                     child.text = None
                 for el in list(child):
                     name = local(el.tag)
-                    if name == "deleteBegin":
+                    if name == word + "Begin":
                         state.append(el.get("TcId", ""))
                         touched = True
-                    elif name == "deleteEnd":
+                    elif name == word + "End":
                         if el.get("TcId", "") in state:
                             state.remove(el.get("TcId", ""))
                         took_end = took_end or el.get("paraend") == "1"
@@ -268,6 +303,10 @@ def _final_list(holder: ET.Element) -> None:
         if touched and (took_end or carried) and left > 1 and _is_bare(p):
             holder.remove(p)
             left -= 1
+        elif touched and (carried or _ends_with_break(p, word)):
+            joins.append(p)
+    for p in reversed(joins):
+        _join(holder, p)
 
 
 def _is_bare(p: ET.Element) -> bool:
