@@ -70,8 +70,9 @@ export function installNoteShapes(Editor) {
 const chk = (id, label, on) => h('label', { class: 'inline' }, h('input', { id, type: 'checkbox', checked: !!on }), ` ${label}`);
 
 function rowsFor(p, kind, s) {
-  // 한글 writes a huge number (the longest line) for 'whole width'
-  const lenMode = s.lineLength <= 0 ? 'preset' : s.lineLength >= FULL_LENGTH / 2 ? 'full' : 'custom';
+  // 한글 writes -4 or a huge number (the longest line) for 'whole width'; the others see noteRule in layout.js
+  const n = s.lineLength;
+  const lenMode = n < 0 && n > -4 ? String(n) : n === 0 ? '0' : n < 0 || n >= FULL_LENGTH / 2 ? 'full' : 'custom';
   return [
     row('번호 모양', select(`${p}-format`, NOTE_FORMATS.some(f => f[0] === s.format) ? NOTE_FORMATS : [...NOTE_FORMATS, [s.format, s.format]], s.format)),
     row('사용자 문자', h('input', { id: `${p}-userChar`, type: 'text', maxlength: '1', value: s.userChar, class: 'num' })),
@@ -85,7 +86,8 @@ function rowsFor(p, kind, s) {
     row('구분선 종류', select(`${p}-lineType`, LINE_TYPES, s.lineType)),
     row('구분선 굵기', select(`${p}-lineWidth`, WIDTHS.map(w => [`${w} mm`, `${w} mm`]), s.lineWidth)),
     row('구분선 색', h('input', { id: `${p}-lineColor`, type: 'color', value: s.lineColor })),
-    row('구분선 길이', select(`${p}-lineMode`, [['preset', '기본 (단 너비의 1/3)'], ['full', '단 전체 너비'], ['custom', U.tr('길이 지정 (mm)')]], lenMode),
+    row('구분선 길이', select(`${p}-lineMode`, [['-1', '5 cm'], ['-2', '2 cm'], ['-3', '단 너비의 1/3'], ['full', '단 너비'],
+      ['custom', U.tr('길이 지정 (mm)')], ['0', '없음']], lenMode),
       number(`${p}-lineMm`, lenMode === 'custom' ? mm(s.lineLength) : U.fromMm(40), { min: 0, max: U.fromMm(400), step: U.step() })),
     row(U.tr('구분선 위 간격 (mm)'), number(`${p}-above`, mm(s.above), { min: 0, max: U.fromMm(100), step: U.step() })),
     row(U.tr('구분선 아래 간격 (mm)'), number(`${p}-below`, mm(s.below), { min: 0, max: U.fromMm(100), step: U.step() })),
@@ -107,7 +109,7 @@ function readShape(d, p, old) {
   const format = q('format').value;
   if (format === 'USER_CHAR' && !q('userChar').value) throw new Error('사용자 문자를 넣으세요.');
   const mode = q('lineMode').value;
-  const lineLength = mode === 'custom' ? toUnits(Number(q('lineMm').value)) : mode === 'full' ? FULL_LENGTH : -1;
+  const lineLength = mode === 'custom' ? toUnits(Number(q('lineMm').value)) : mode !== 'full' ? Number(mode) : old.lineLength === -4 ? -4 : FULL_LENGTH;
   if (!Number.isFinite(lineLength)) throw new Error('구분선 길이를 숫자로 쓰세요.');
   return {
     format, userChar: q('userChar').value, prefix: q('prefix').value, suffix: q('suffix').value, sup: q('sup').checked,

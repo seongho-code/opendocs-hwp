@@ -197,7 +197,7 @@ def test_footnote_and_endnote_with_the_keyboard(server, chrome, tmp_path, hwp):
     chrome.type("앞 각주")
     nums = chrome.js(f"{KINDS}('footnote').map(n => n.number)")
     assert nums == [1, 1] or nums == [1, 2]
-    assert chrome.js("[...editor.env.labels.values()].filter(v => v === '2)').length") == 1
+    assert chrome.js("[...editor.env.labels.values()].filter(v => v === '2)').length") == 2  # in the text and in the note
 
     # an endnote: Ctrl+N, E
     end_of(chrome, 3)

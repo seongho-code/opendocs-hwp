@@ -2817,7 +2817,7 @@ class Hwp5Adapter:
         if spec["text"]:
             lst = it["lists"][0]
             lh = Node(R.Record(R.TAG_LIST_HEADER, level + 2, OBJ.hwp5_list_header(
-                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"], spec["text"]["textDir"])))
+                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"], spec["text"].get("textDir", "HORIZONTAL"))))
             lst["key"] = self.reg.key(lh)
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]

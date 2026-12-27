@@ -507,7 +507,7 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     if spec.get("text"):
         m_ = spec["text"]["margin"]
         draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
-        draw.sub("hp:subList", {"id": "", "textDirection": spec["text"]["textDir"], "lineWrap": "BREAK",
+        draw.sub("hp:subList", {"id": "", "textDirection": spec["text"].get("textDir", "HORIZONTAL"), "lineWrap": "BREAK",
                                 "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
                                 "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
         draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m_)))

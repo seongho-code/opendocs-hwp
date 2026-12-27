@@ -77,7 +77,7 @@ export function formatNumber(n, fmt) {
 // ----------------------------------------------------------- note shapes --
 
 // 각주/미주 모양 of a section (`sections[k].noteShapes.footnote|endnote`, app/notes.py); null: the file has none.
-const NOTE_RULE_USUAL = 14173;
+const NOTE_RULES = { [-1]: 14173, [-2]: 5669 }; // see noteRule
 export const noteShapeOf = (doc, si, kind) => doc.sections[si]?.noteShapes?.[kind] || null;
 
 const NOTE_SYMBOLS = ['*', '†', '‡', '§']; // [추정] 한글's four symbols, repeated after the fourth
@@ -90,30 +90,30 @@ export function noteNumber(n, shape) {
   return formatNumber(n, shape.format);
 }
 
+// The number with its 앞/뒤 장식 문자 ("1)"): in the note and at its place in the text. [관찰: 한글 뷰어]
+export const noteMark = (n, shape) => `${shape?.prefix || ''}${noteNumber(n, shape)}${shape?.suffix || ''}`;
+
 // The spaces of the note area (above the separator, below it, between notes); the old constants without a shape.
 export function noteGaps(doc, si, kind) {
   const s = noteShapeOf(doc, si, kind);
   return { above: s?.above ?? NOTE_GAP_ABOVE, below: s?.below ?? NOTE_GAP_BELOW, between: s?.between ?? NOTE_BETWEEN };
 }
 
-// The separator line above the notes: {w, line}; line null draws the default black one. A negative length is a
-// preset of 한글, taken as a third of the width like its default [추정]; 0 draws none.
-// The space under the last line of a list that its line spacing adds. [관찰: 한글 뷰어] in a section of 세로쓰기 it does
-// not count for the footnotes: the last note ends at the edge of the body. (Horizontal pages still count it.)
+// The space under the last line of a list that its line spacing adds. [관찰: 한글 뷰어] it does not count for the
+// footnotes: the last note ends at the edge of the body.
 function trailing(R) {
   const lines = R.entries[R.entries.length - 1]?.L.lines;
   const last = lines?.[lines.length - 1];
   return last ? Math.max(last.height - last.ascent - last.descent, 0) : 0;
 }
 
+// The separator line above the notes: {w, line}; line null draws the default black one. The negative lengths are
+// 한글's choices [관찰: 한글 뷰어]: -1 = 5 cm, -2 = 2 cm, -3 = a third of the column, -4 = the column; 0 draws none.
 export function noteRule(doc, si, kind, bodyW) {
   const s = noteShapeOf(doc, si, kind);
-  // [관찰: 한글 뷰어] the usual length (-1) is 5 cm: applied to 세로쓰기, where the third of the body is far off
-  if (s?.lineLength === -1 && isVertical(doc.sections[si]?.textDir)) {
-    return { w: Math.min(NOTE_RULE_USUAL, bodyW), line: { type: s.lineType, width: Number.parseFloat(s.lineWidth) || 0.12, color: s.lineColor } };
-  }
-  if (!s) return { w: bodyW / 3, line: null };
-  const len = s.lineLength > 0 ? Math.min(s.lineLength, bodyW) : s.lineLength === 0 ? 0 : bodyW / 3;
+  if (!s) return { w: Math.min(NOTE_RULES[-1], bodyW), line: null };
+  const n = s.lineLength;
+  const len = Math.min(n >= 0 ? n : n === -3 ? bodyW / 3 : NOTE_RULES[n] ?? bodyW, bodyW);
   return { w: len, line: len ? { type: s.lineType, width: Number.parseFloat(s.lineWidth) || 0.12, color: s.lineColor } : null };
 }
 
@@ -129,6 +129,7 @@ export function makeEnv(doc, { binUrl = () => '', trackView = 'all' } = {}) {
     prefixes: new Map(), // paragraph object → {text, cs}
     labels: new Map(), // control key → text shown for it (note numbers, auto numbers)
     noteNo: new Map(), // note control key → its number
+    noteText: new Map(), // note control key → the number as text, without 장식 문자
     autoSup: new Map(), // auto number control key → superscript by the note shape
     pageNotes: false, // some section numbers its footnotes per page (labels follow the layout)
     sectionEndnotes: false, // some section puts its endnotes at its end
@@ -221,11 +222,13 @@ function numberingPass(doc, env) {
         } else if (it.kind === 'footnote') {
           footnotes += 1;
           env.noteNo.set(it.c, footnotes);
-          env.labels.set(it.c, noteNumber(footnotes, sec.noteShapes?.footnote));
+          env.labels.set(it.c, noteMark(footnotes, sec.noteShapes?.footnote));
+          env.noteText.set(it.c, noteNumber(footnotes, sec.noteShapes?.footnote));
         } else if (it.kind === 'endnote') {
           endnotes += 1;
           env.noteNo.set(it.c, endnotes);
-          env.labels.set(it.c, noteNumber(endnotes, sec.noteShapes?.endnote));
+          env.labels.set(it.c, noteMark(endnotes, sec.noteShapes?.endnote));
+          env.noteText.set(it.c, noteNumber(endnotes, sec.noteShapes?.endnote));
         } else if (it.kind === 'autoNum') {
           let n = it.number || 1;
           const inNote = (it.numType === 'FOOTNOTE' || it.numType === 'ENDNOTE') && note;
@@ -233,7 +236,7 @@ function numberingPass(doc, env) {
           else if (it.numType in objects) { objects[it.numType] += 1; n = objects[it.numType]; }
           const shape = inNote ? sec.noteShapes?.[it.numType === 'FOOTNOTE' ? 'footnote' : 'endnote'] : null;
           if (shape) {
-            env.labels.set(it.c, `${shape.prefix || ''}${noteNumber(n, shape)}${shape.suffix || ''}`);
+            env.labels.set(it.c, noteMark(n, shape));
             env.autoSup.set(it.c, !!shape.sup);
           } else {
             const label = it.numType === 'PAGE' ? '1' : formatNumber(n, it.format);
@@ -1505,10 +1508,11 @@ function relabelPageNotes(L) {
     for (const note of page.notes) {
       n += 1;
       env.noteNo.set(note.item.c, n);
-      set(note.item.c, noteNumber(n, shape));
+      set(note.item.c, noteMark(n, shape));
+      env.noteText.set(note.item.c, noteNumber(n, shape));
       for (const p of note.item.lists?.[0]?.paragraphs || []) {
         for (const it of p.items) {
-          if (!('t' in it) && it.kind === 'autoNum' && it.numType === 'FOOTNOTE') set(it.c, `${shape.prefix || ''}${noteNumber(n, shape)}${shape.suffix || ''}`);
+          if (!('t' in it) && it.kind === 'autoNum' && it.numType === 'FOOTNOTE') set(it.c, noteMark(n, shape));
         }
       }
     }
@@ -1716,7 +1720,7 @@ function layoutCore(doc, env, prev = null) {
     const mine = page.notes.filter(n => n.cs === serial);
     return mine.length ? mine.reduce((t, n) => t + n.R.height + gaps.between, gaps.above + gaps.below) - trailing(mine[mine.length - 1].R) : 0;
   };
-  const spare = () => (g.vert && page.notes.length ? trailing(page.notes[page.notes.length - 1].R) : 0);
+  const spare = () => (page.notes.length ? trailing(page.notes[page.notes.length - 1].R) : 0);
   const bottom = () => g.body.y + g.body.h - (perColumn() ? columnNotes() : page.notesH - spare());
   const furniture = it => {
     if (it.kind === 'header' || it.kind === 'footer') {
@@ -2378,7 +2382,7 @@ export function flatten(page, env) {
       const w = notes[0].w ?? body.w;
       const high = notes[0].x === undefined ? page.notesH : notes.reduce((t, n) => t + n.R.height + gaps.between, gaps.above + gaps.below);
       const rule = noteRule(env.doc, page.si, 'footnote', w);
-      let y = body.y + body.h - high + gaps.above + (page.flow ? trailing(notes[notes.length - 1].R) : 0);
+      let y = body.y + body.h - high + gaps.above + trailing(notes[notes.length - 1].R);
       if (rule.w) emitFlow({ k: 'rule', x, y, w: Math.min(rule.w, w), line: rule.line });
       y += gaps.below;
       for (const n of notes) {

@@ -246,10 +246,10 @@ def test_new_number_of_footnotes_restarts_the_note_numbers(server, chrome, tmp_p
         chrome.js(f"editor.setSel({{list: 's0', para: {para}, off: 2}}); editor.insertNote('footnote'); 1")
     notes = ("editor.doc.sections[0].paragraphs.flatMap(p => p.items).filter(i => i.kind === 'footnote')"
              ".map(i => editor.env.labels.get(i.c))")
-    assert chrome.js(notes) == ["1", "2"]
+    assert chrome.js(notes) == ["1)", "2)"]
     caret_at(chrome, "s0", 1, 0)
     chrome.js("editor.insertNewNumber('FOOTNOTE', 5); 1")
-    assert chrome.js(notes) == ["1", "5"]
+    assert chrome.js(notes) == ["1)", "5)"]
 
 
 # -- 자동 내어쓰기 ----------------------------------------------------------------------------------------------
