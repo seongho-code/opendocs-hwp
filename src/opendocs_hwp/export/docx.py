@@ -11,7 +11,6 @@ Written parts: ``[Content_Types].xml``, ``_rels/.rels``, ``word/document.xml`` (
 
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 import zipfile
@@ -73,7 +72,7 @@ class _Part:
 class _Writer:
     def __init__(self, doc: ir.Doc) -> None:
         self.doc = doc
-        self.media: dict[str, tuple[str, bytes]] = {}  # sha -> (name, data)
+        self.media: dict[bytes, tuple[str, bytes]] = {}  # data -> (name, data)
         self.footnotes: list[list] = []
         self.endnotes: list[list] = []
         self.bookmarks: dict[str, str] = {}
@@ -236,10 +235,9 @@ class _Writer:
         return f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{tag} w:id="{nid}"/></w:r>'
 
     def image(self, part: _Part, im: ir.Image) -> str:
-        sha = hashlib.sha1(im.data).hexdigest()
-        if sha not in self.media:
-            self.media[sha] = (f"image{len(self.media) + 1}.{im.ext}", im.data)
-        rid = part.rel(REL + "image", "media/" + self.media[sha][0])
+        if im.data not in self.media:  # one part however often it is used
+            self.media[im.data] = (f"image{len(self.media) + 1}.{im.ext}", im.data)
+        rid = part.rel(REL + "image", "media/" + self.media[im.data][0])
         self.draw_id += 1
         cx, cy = max(hu_to_emu(im.w), 1), max(hu_to_emu(im.h), 1)
         n = self.draw_id
@@ -494,7 +492,7 @@ class _Writer:
         items = [f'<w:{kind} w:type="separator" w:id="-1"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:separator/></w:r></w:p></w:{kind}>',
                  f'<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>']
         i = 0
-        while i < len(notes):  # (notes inside notes are not possible: the reader drops them)
+        while i < len(notes):  # (notes inside notes are not possible: the reader writes them into the outer one)
             blocks = notes[i]
             i += 1
             body = self.blocks(part, blocks, last_para=True)
