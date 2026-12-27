@@ -56,6 +56,7 @@ import { setupMemoUi } from './memo.js';
 import { setupBoilerplateUi } from './boilerplate.js';
 import { setupConvUi } from './editconv.js';
 import { setupHanja } from './hanja.js';
+import { setupSpell } from './spell.js';
 import { setupChartUi } from './chart.js';
 import { setupMarksUi } from './marks.js';
 import { setupMergeUi } from './merge.js';
@@ -64,6 +65,7 @@ import { setupLabelsUi } from './labels.js';
 import { setupCompareUi } from './compare.js';
 import { setupPrivacyUi, privacyNotice } from './privacy.js';
 import { setupHistoryUi } from './history.js';
+import { setupScriptUi, securityNotice, securityTab, askRemoveSignature, SIGNATURE_CHOICE } from './security.js';
 import { setupStyleIoUi } from './styleio.js';
 import { setupDocFieldsUi } from './docfields.js';
 import { setupXrefUi } from './xref.js';
@@ -481,13 +483,13 @@ function showBanner(text) {
 // A document from the server is put in the editor: `tab` is its entry in the tab bar (js/doctabs.js, which has already made it the
 // shown one and set `state.info`). Everything of the document that was shown before is left behind in its own tab.
 function applyPayload(payload, tab) {
-  Object.assign(state.info, { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null });
+  Object.assign(state.info, { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null, signature: !!payload.signature });
   const lock = payload.distribution || null;  // 배포용 문서: read-only, with the restrictions the file declares
   editor.resetForNewTab();
   editor.readOnly = !!lock;
   editor.noCopy = !!lock && !lock.copyAllowed;
   editor.noPrint = !!lock && !lock.printAllowed;
-  showBanner(payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy));
+  showBanner([payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy), securityNotice(payload)].filter(Boolean).join(' '));
   editor.docId = payload.id;
   editor.fileFormat = payload.saveFormat;
   editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
@@ -610,18 +612,25 @@ async function save(path = null, opts = {}) {
       ? call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
       : call('POST', `/api/doc/${state.info.id}/save`, body));
     let res;
-    try {
-      res = await send();
-    } catch (err) {
-      if (!String(err.message).includes(TRACK_CHOICE)) throw err;
-      const choice = await askTrackChoice();
-      if (!choice) return null;
-      // the editor takes the choice too, so the file and the screen agree (one undo step)
-      if (choice === 'final') editor.acceptChanges('all'); else editor.rejectChanges('all');
-      doc = editor.doc;
-      body.model = editor.serialize();
-      body.trackChanges = choice;
-      res = await send();
+    for (;;) { // the server may ask two things first: what to do with tracked changes, and with a signature
+      try {
+        res = await send();
+        break;
+      } catch (err) {
+        const message = String(err.message);
+        if (message.includes(SIGNATURE_CHOICE) && !body.signature) {
+          if (!await askRemoveSignature()) return null;
+          body.signature = 'remove';
+        } else if (message.includes(TRACK_CHOICE) && !body.trackChanges) {
+          const choice = await askTrackChoice();
+          if (!choice) return null;
+          // the editor takes the choice too, so the file and the screen agree (one undo step)
+          if (choice === 'final') editor.acceptChanges('all'); else editor.rejectChanges('all');
+          doc = editor.doc;
+          body.model = editor.serialize();
+          body.trackChanges = choice;
+        } else throw err;
+      }
     }
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
     hostRecent(res.path);
@@ -635,6 +644,8 @@ async function save(path = null, opts = {}) {
     // styles were deleted: the ids above them moved, so the document is read again
     if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
     state.info.privacy = res.privacy || null;
+    if (state.info.signature && !res.signature) showBanner(privacyNotice(res.privacy));
+    state.info.signature = !!res.signature;
     if (!editor.readOnly && (res.privacy || document.getElementById('doc-banner').textContent.startsWith('개인 정보 보안'))) showBanner(privacyNotice(res.privacy));
     if (res.warnings?.length) toast(`${res.name}에 저장했습니다. 옮기지 못했거나 근사한 내용 ${res.count}건:${lossList(res)}`, 'warn');
     else toast(`${res.name}에 저장했습니다.`);
@@ -886,6 +897,7 @@ window.addEventListener('keydown', e => {
   }
   if (e.key === 'F3' && !mod && !e.altKey) { e.preventDefault(); finder.stepKey(e.shiftKey ? -1 : 1); return; } // 다음/이전 찾기
   // F9 and the 한자 key: 한자로 바꾸기 (as in 한글); Ctrl+F9 (⌘F9): 필드 새로 고침
+  if (e.key === 'F8' && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('tools.spell'); return; }
   const hanjaKey = e.key === 'HanjaMode' || (e.code === 'Lang2' && /Win/.test(navigator.platform));
   if ((e.key === 'F9' || hanjaKey) && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('edit.hanja'); return; }
   if (e.key === 'F9' && mod && !e.altKey && !e.shiftKey) { e.preventDefault(); registry.run('field.refresh'); return; }
@@ -956,6 +968,21 @@ editor.uploadVideo = async blob => { // 동영상 넣기: POST /api/doc/<id>/vid
   if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
   return data;
 };
+editor.uploadObject = async file => { // OLE 개체 (js/oleobj.js): POST /api/doc/<id>/object?name=<file name>
+  if (!state.info) throw new Error('문서가 열려 있지 않습니다.');
+  const res = await fetch(`/api/doc/${state.info.id}/object?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST', headers: { 'X-OpenDocs-Token': token || '', 'Content-Type': 'application/octet-stream' }, body: file,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = null; }
+  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  return data;
+};
+editor.fetchObjectFile = async src => {
+  const res = await fetch(`/api/doc/${state.info.id}/olefile/${encodeURIComponent(src)}`, { headers: { 'X-OpenDocs-Token': token || '' } });
+  if (!res.ok) throw new Error(res.status === 404 ? '이 개체에는 꺼낼 파일이 없습니다.' : `${res.status} ${res.statusText}`);
+  return res.blob();
+};
 editor.checkModel = model => call('POST', `/api/doc/${state.info.id}/check`, { model }); // (쪽 복제: 새 컨트롤을 저장할 수 있는지 미리 본다)
 $('#tb-picture').addEventListener('mousedown', e => e.preventDefault());
 setupPictureUi(editor, { upload: uploadImage, toast, button: $('#tb-picture'), input: $('#pic-file') });
@@ -972,6 +999,7 @@ setupHanja({ editor, toast, // 한자 바꾸기 (js/hanja.js); its data is read 
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.text();
   } });
+setupSpell({ editor, call, toast }); // 맞춤법 (js/spell.js); the word data is read by the server when first used
 setupMergeUi({
   editor, registry, toast, $, call, getInfo: () => state.info, show: payload => show(payload),
   pickFile: o => pickPath('pick', o), pickFolder: o => pickPath('folder', o),
@@ -1004,7 +1032,9 @@ setupDocFieldsUi({ editor, toast });
 setupXrefUi({ editor, toast });
 setupIndexUi({ editor, toast });
 setupTableFormulaUi({ editor, toast });
-setupDocInfoUi({ editor, $, name: () => state.info?.name || '' });
+setupDocInfoUi({ editor, $, name: () => state.info?.name || '', security: () => securityTab(() => call('POST', `/api/doc/${state.info.id}/security`, {})) });
+editor.notify = toast;
+setupScriptUi({ editor, toast, call, getInfo: () => state.info });
 const viewUi = setupViewUi({ editor, $, toast });
 const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
 window.autosaveUi = autosaveUi;

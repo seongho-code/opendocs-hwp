@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
+from ..hwp5.cfb import CompoundFile
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
 from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction, text_direction_name, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
@@ -31,6 +32,7 @@ from .furniture import FURNITURE_KINDS, build_hwp5, check_model as check_furnitu
 from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
+from . import oleobj as OO
 from . import video as VID
 from .. import chart as CH
 from .. import dropcap as DC
@@ -57,6 +59,7 @@ from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
 from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
+from . import scriptmodel
 from . import lineends as LE
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -643,6 +646,9 @@ class Hwp5Adapter:
         self.dropped_cells: dict[str, tuple[Node, Node]] = {}  # cell key → (table, its first paragraph) taken out of it
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.legacy_kept: dict[str, tuple] = {}  # a converted old chart: (its model, stream name, the stream before)
+        self.ole_base: dict[str, str] = {}  # embedded object key → its src at export (app/oleobj.py)
+        self.ole_tracked: dict = {}  # data of the embedded objects this session has had: ref → True
+        self.ole_stash: dict = {}  # … those taken out of the file at a save (undo brings them back)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -704,6 +710,7 @@ class Hwp5Adapter:
         self.track_base = self._track_refs()
         self.meta_base = docinfo.hwp5_export(self.file)
         model["meta"] = dict(self.meta_base)
+        scriptmodel.export(self, self.file.cfb, model)
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
@@ -1010,6 +1017,8 @@ class Hwp5Adapter:
                 self.obj_base[key] = OBJ.snapshot(item)
                 if item.get("chart"):
                     self.chart_base[key] = copy.deepcopy(item["chart"])
+                else:
+                    self.ole_base[key] = item["src"]
             elif comp is not None and self._video_record(node, comp) is not None:
                 item["kind"] = "ole"
                 item.update(self._transform(comp))
@@ -1317,19 +1326,27 @@ class Hwp5Adapter:
 
     def _ole_storage(self, bin_id: int) -> tuple[str, bytes] | None:
         """(stream name, the OLE item's bytes) of a BinData storage, or None."""
+        if bin_id in self.ole_stash:
+            name, raw = self.ole_stash[bin_id]
+            return name, self._ole_inflate(bin_id, raw)
         want = f"bindata/bin{bin_id:04x}."
         name = next((n for n in self.file.cfb.streams() if n.lower().startswith(want)), None)
         if name is None:
             return None
-        info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        return name, self._ole_inflate(bin_id, self.file.cfb.read(name))
+
+    def _ole_compressed(self, bin_id: int) -> bool:
+        info = DocInfo(self.file.docinfo)
         item = next((b for b in info.bin_items if b.get("id") == bin_id), {"compress": 0})
-        data = self.file.cfb.read(name)
-        if item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed):
+        return item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed)
+
+    def _ole_inflate(self, bin_id: int, data: bytes) -> bytes:
+        if self._ole_compressed(bin_id):
             try:
-                data = R.decompress(data)
+                return R.decompress(data)
             except Exception:  # some writers store it uncompressed anyway
                 pass
-        return name, data
+        return data
 
     @staticmethod
     def _video_record(node: Node, comp: Node) -> dict | None:
@@ -1457,6 +1474,105 @@ class Hwp5Adapter:
         self._new_caption(ctrl, it, key)
         return raw, ctrl
 
+    # -- embedded objects (app/oleobj.py) --
+
+    def ole_item_bytes(self, ref: str) -> bytes | None:
+        """The OLE item (size and compound file) of a BinData storage id."""
+        try:
+            found = self._ole_storage(int(ref))
+        except ValueError:
+            return None
+        return found[1] if found else None
+
+    def _track_objects(self) -> None:
+        for src in self.ole_base.values():
+            ref = int(src[4:]) if src.startswith("ole~") else self.upload_bins.get(src)
+            if ref is not None:
+                self.ole_tracked[ref] = True
+
+    def _restore_objects(self) -> None:
+        for name, raw in self.ole_stash.values():
+            self.file.cfb.write(name, raw)
+        self.ole_stash.clear()
+
+    def _purge_objects(self) -> None:
+        """A tracked object's data that no OLE object refers to any more is replaced by an empty compound file. Its
+        stream and BIN_DATA record stay, so no other item's number moves."""
+        if not self.ole_tracked:
+            return
+        used = {struct.unpack_from("<H", r.data, 12)[0] for name in self.streams for r in self.file.records(name)
+                if r.tag == R.TAG_SHAPE_COMPONENT_OLE and len(r.data) >= 14}
+        empty = OLE.with_size(CompoundFile().to_bytes())
+        for bin_id in [b for b in self.ole_tracked if b not in used]:
+            found = self._ole_storage(bin_id)
+            if found is None or found[1] == empty:
+                continue
+            name = found[0]
+            self.ole_stash[bin_id] = (name, self.file.cfb.read(name))
+            self.file.cfb.write(name, R.compress(empty) if self._ole_compressed(bin_id) else empty)
+
+    def _store_object(self, up) -> int:
+        if up.id not in self.upload_bins:
+            self.upload_bins[up.id] = self._add_storage(up.storage)
+        return self.upload_bins[up.id]
+
+    def _build_object(self, it: dict, level: int) -> tuple[bytes, Node]:
+        """A new embedded object: a STORAGE BinData item and the gso records of an OLE object, the records the HWPX
+        converter writes for an ``hp:ole`` [관찰: basic_ole.hwp has the same ones]."""
+        up, width, height = OO.check_new(it, self.uploads)
+        index = self._store_object(up)
+        HPN = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
+        HCN = "{http://www.hancom.co.kr/hwpml/2011/core}"
+        el = ET.Element(HPN + "ole", {"id": str(1_000_000_001 + secrets.randbelow(1_000_000_000)),
+                                      "zOrder": str(1000 + len(self.created)), "numberingType": "PICTURE",
+                                      "textWrap": "TOP_AND_BOTTOM", "textFlow": "BOTH_SIDES", "lock": "0"})
+        ET.SubElement(el, HPN + "orgSz", {"width": str(width), "height": str(height)})
+        ET.SubElement(el, HCN + "extent", {"x": str(width), "y": str(height)})
+        ET.SubElement(el, HPN + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                       "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HPN + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                        "vertRelTo": "PARA", "horzRelTo": "COLUMN", "vertAlign": "TOP",
+                                        "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HPN + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        ET.SubElement(el, HPN + "shapeComment").text = OO.comment(up.class_name)
+        sw = SectionWriter(None, {})
+        records = [R.Record(R.TAG_CTRL_HEADER, 0, sw.object_common(el, _cid("gso "), 1))]
+        records += [R.Record(r.tag, r.level + 1, r.data) for r in sw.ole_component(el, True, index, 1)]
+        ctrl = build_tree([R.Record(r.tag, level + r.level, r.data) for r in records])[0]
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        self.ole_base[key] = it["src"]
+        if not it["inline"]:
+            self._apply_object(ctrl, {**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        self._new_caption(ctrl, it, key)
+        return raw, ctrl
+
+    def _apply_ole(self, ctrl: Node, it: dict) -> None:
+        """바꾸기 (or its undo): the object refers to another storage; the old one stays in the file."""
+        src, old = it.get("src"), self.ole_base[it["c"]]
+        if src == old:
+            return
+        comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        rec = comp.child(R.TAG_SHAPE_COMPONENT_OLE) if comp is not None else None
+        if rec is None or len(rec.rec.data) < 14 or not OO.is_object_key(src):
+            raise EditError(f"{it['c']} is not an embedded object")
+        up = self.uploads.get_object(src)
+        if up is not None:
+            bin_id = self._store_object(up)
+        elif src.startswith("ole~") and self.ole_item_bytes(src[4:]) is not None:
+            bin_id = int(src[4:])
+        else:
+            raise EditError(f"the object refers to a file that was not uploaded: {src!r}")
+        data = rec.rec.data
+        rec.rec.data = data[:12] + struct.pack("<H", bin_id) + data[14:]
+        self.ole_base[it["c"]] = src
+        self._changed = True
+
     def binary(self, key: str) -> tuple[bytes, str]:
         up = self.uploads.any(key)
         if up is not None:
@@ -1492,6 +1608,14 @@ class Hwp5Adapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
+        self._restore_objects()
+        self._track_objects()
+        self._apply_model(model)
+        self._track_objects()
+        self._purge_objects()
+
+    def _apply_model(self, model: dict) -> None:
         self.style_map = {}
         self._faces = None
         check_unique_keys(model)
@@ -1515,6 +1639,9 @@ class Hwp5Adapter:
         self._add_border_fills(model)
         self._add_tab_defs(model)
         docinfo.hwp5_apply(self.file, model.get("meta"), self.meta_base)
+        scriptmodel.apply(self, self.file.cfb, model)
+        if "script" in model:  # the header bit for scripts may have changed
+            self.file.header = R.FileHeader.parse(self.file.cfb.read("FileHeader"))
         self._add_shapes(model)
         self._add_track(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)
@@ -2173,6 +2300,8 @@ class Hwp5Adapter:
                 self._reset_lines(para)
             if it.get("kind") == "ole" and it["c"] in self.chart_base:
                 self._apply_chart(ctrl, it)
+            if it.get("kind") == "ole" and it["c"] in self.ole_base:
+                self._apply_ole(ctrl, it)
             if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
                 if ctrl.rec.tag != R.TAG_CTRL_HEADER or ctrl.rec.data[:4] != _cid("cold"):
                     raise EditError(f"{it['c']} is not a column definition")
@@ -2447,7 +2576,11 @@ class Hwp5Adapter:
         if it.get("kind") == "form":
             return self._build_form(it, level)
         if it.get("kind") == "ole":
-            return self._build_video(it, level) if it.get("video") is not None else self._build_chart(it, level)
+            if it.get("video") is not None:
+                return self._build_video(it, level)
+            if it.get("chart") is None and "src" in it:
+                return self._build_object(it, level)
+            return self._build_chart(it, level)
         if it.get("kind") in ("dutmal", "compose"):
             return self._build_textobj(it, level)
         if it.get("kind") in FURNITURE_KINDS:

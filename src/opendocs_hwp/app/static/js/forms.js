@@ -258,6 +258,7 @@ const methods = {
   clickForm(hit, e) {
     const it = hit.item;
     if (it.enabled === false) return;
+    if (it.form === 'button' && this.doc.script !== undefined) this.notify?.('명령 단추의 매크로는 실행하지 않습니다(도구 > 문서 스크립트).');
     if (it.form === 'check') {
       const next = it.value === 'CHECKED' ? (it.triState ? 'INDETERMINATE' : 'UNCHECKED') : it.value === 'INDETERMINATE' ? 'UNCHECKED' : 'CHECKED';
       this.setForm(it.c, { value: next });

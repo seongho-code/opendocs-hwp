@@ -2704,6 +2704,9 @@ function pageRecords(page, pageIndex, env) {
   return page.idx;
 }
 
+// The line records of one page (js/spell.js draws under the words of the pages that are seen).
+export const linesOfPage = (layout, i) => (layout.pages[i] ? pageRecords(layout.pages[i], i, layout.env).lines : []);
+
 // The lines of each paragraph, by "<list>#<paragraph>".
 function groupLines(lines) {
   const byPara = new Map();

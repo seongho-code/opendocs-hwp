@@ -39,6 +39,7 @@ from .furniture import FURNITURE_KINDS, build_hwpx, check_model as check_furnitu
 from . import marks
 from . import numbering as NUM
 from . import ole as OLEA
+from . import oleobj as OO
 from . import video as VID
 from .. import chart as CH
 from .. import dropcap as DC
@@ -52,6 +53,7 @@ from . import cellzones as CZ
 from . import styles
 from . import track as TRK
 from . import docinfo
+from . import scriptmodel
 from . import memo as MEMO
 from . import textobj as TX
 
@@ -66,6 +68,7 @@ CTRL_KINDS = {"colPr": "cold", "header": "header", "footer": "footer", "footNote
               "autoNum": "autoNum", "newNum": "newNum", "pageNum": "pageNum", "pageHiding": "pageHiding",
               "pageNumCtrl": "pageOddEven", "fieldBegin": "fieldBegin", "fieldEnd": "fieldEnd",
               "bookmark": "bookmark", "indexmark": "indexMark", "hiddenComment": "comment"}
+OPF = "{http://www.idpf.org/2007/opf/}"
 OBJECT_KINDS = {"tbl": "table", "pic": "picture", "equation": "equation", "ole": "ole", "rect": "shape",
                 "line": "shape", "ellipse": "shape", "arc": "shape", "polygon": "shape", "curve": "shape",
                 "connectLine": "shape", "container": "shape", "textart": "shape", "compose": "compose",
@@ -238,6 +241,9 @@ class HwpxAdapter:
         self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.legacy_kept: dict[str, tuple] = {}  # a converted old chart: (its model, part name, the OLE bytes before)
+        self.ole_base: dict[str, str] = {}  # embedded object key → its src at export (app/oleobj.py)
+        self.ole_tracked: dict = {}  # data of the embedded objects this session has had: ref → True
+        self.ole_stash: dict = {}  # … those taken out of the file at a save (undo brings them back)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -546,6 +552,7 @@ class HwpxAdapter:
         self.meta_base = docinfo.hwpx_export(self.file)
         if self.meta_base is not None:
             model["meta"] = dict(self.meta_base)
+        scriptmodel.export(self, self.file.package, model)
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
         for key, section in zip(keys, sections):
@@ -772,6 +779,8 @@ class HwpxAdapter:
             self.obj_base[key] = OBJ.snapshot(item)
             if item.get("chart"):
                 self.chart_base[key] = copy.deepcopy(item["chart"])
+            elif "video" not in item and OO.is_object_key(item.get("src")) and _local(target.tag) == "ole":
+                self.ole_base[key] = item["src"]
         elif kind == "equation":
             item["eq"] = EQ.export_hwpx(el)
             self.eq_base[key] = EQ.snapshot(item)
@@ -1042,6 +1051,14 @@ class HwpxAdapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
+        self._restore_objects()
+        self._track_objects()
+        self._apply_model(model)
+        self._track_objects()
+        self._purge_objects()
+
+    def _apply_model(self, model: dict) -> None:
         self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
@@ -1065,6 +1082,7 @@ class HwpxAdapter:
         self._add_border_fills(model)
         self._add_tab_defs(model)
         docinfo.hwpx_apply(self.file, model.get("meta"), self.meta_base)
+        scriptmodel.apply(self, self.file.package, model)
         self._add_shapes(model)
         self._add_track(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}
@@ -1615,6 +1633,8 @@ class HwpxAdapter:
                 changed |= self._apply_object(it)
             if it.get("kind") == "ole" and it["c"] in self.chart_base:
                 changed |= self._apply_chart(it)
+            if it.get("kind") == "ole" and it["c"] in self.ole_base:
+                changed |= self._apply_ole(it)
             if it.get("kind") == "cold" and COLS.changed(self.cols_base.get(it["c"]), it):
                 colpr = COLS.hwpx_colpr(self.reg.get(it["c"]))
                 if colpr is None:
@@ -1881,7 +1901,9 @@ class HwpxAdapter:
         if it.get("kind") == "form":
             return self._build_form(it)
         if it.get("kind") == "ole":
-            return self._build_video(it) if it.get("video") is not None else self._build_chart(it)
+            if it.get("video") is not None:
+                return self._build_video(it)
+            return self._build_object(it) if it.get("chart") is None and "src" in it else self._build_chart(it)
         if it.get("kind") in ("dutmal", "compose"):
             return self._build_textobj(it)
         if it.get("kind") in FURNITURE_KINDS:
@@ -2192,6 +2214,8 @@ class HwpxAdapter:
     # -- OLE objects and charts (app/ole.py) --
 
     def _ole_bytes(self, ref: str) -> bytes | None:
+        if ref in self.ole_stash:
+            return self.ole_stash[ref][1]
         for m in self.file.package.manifest():
             if m.id == ref and m.href in self.file.package:
                 return self.file.package.read(m.href)
@@ -2269,6 +2293,136 @@ class HwpxAdapter:
         self._apply_object({**it, "c": key})  # every placement field the editor sent is written, like a picture's
         self.obj_base[key] = OBJ.snapshot(it)
         return el
+
+    # -- embedded objects (app/oleobj.py) --
+
+    def ole_item_bytes(self, ref: str) -> bytes | None:
+        """The OLE item (size and compound file) of a manifest id."""
+        return self._ole_bytes(ref)
+
+    def _track_objects(self) -> None:
+        for src in self.ole_base.values():
+            ref = src[4:] if src.startswith("ole~") else self.upload_items.get(src)
+            if ref:
+                self.ole_tracked[ref] = True
+
+    def _restore_objects(self) -> None:
+        pkg = self.file.package
+        for ref, (href, data, attrs) in list(self.ole_stash.items()):
+            pkg.write(href, data)
+            if not any(m.id == ref for m in pkg.manifest()):
+                pkg.add_manifest_item(ref, href, attrs.get("media-type", "application/ole"), embedded=False)
+                next(m for m in pkg.manifest() if m.id == ref).element.attrib.update(attrs)
+        self.ole_stash.clear()
+
+    def _referenced_binaries(self) -> set[str] | None:
+        """Every ``binaryItemIDRef`` of the XML parts; None when a part cannot be read (then nothing is removed)."""
+        pkg = self.file.package
+        used: set[str] = set()
+        for name in pkg.names():
+            if name.startswith("Contents/") and name.endswith(".xml"):
+                try:
+                    root = pkg.xml(name).root
+                except Exception:  # noqa: BLE001
+                    return None
+                used.update(v for el in root.iter() for k, v in el.attrib.items() if _local(k) == "binaryItemIDRef")
+        return used
+
+    def _purge_objects(self) -> None:
+        """A tracked object's data that nothing refers to any more leaves the package and the manifest."""
+        used = self._referenced_binaries()
+        if used is None:
+            return
+        pkg = self.file.package
+        for ref in [r for r in self.ole_tracked if r not in used]:
+            item = self._manifest_item(ref)
+            if item is None:
+                continue
+            self.ole_stash[ref] = (item.href, pkg.read(item.href), dict(item.element.attrib))
+            pkg.xml("Contents/content.hpf").root.find(OPF + "manifest").remove(item.element)
+            pkg.mark_dirty("Contents/content.hpf")
+            if not any(m.href == item.href for m in pkg.manifest()):
+                pkg.remove(item.href)
+
+    def _store_object(self, up) -> str:
+        """The upload's OLE item as ``BinData/oleN.ole`` (한글 lists it with isEmbeded="0"); its manifest id."""
+        item_id = self.upload_items.get(up.id)
+        if item_id is None:
+            pkg = self.file.package
+            used = {m.id for m in pkg.manifest()}
+            n = 1
+            while f"ole{n}" in used or f"BinData/ole{n}.ole" in pkg:
+                n += 1
+            item_id = f"ole{n}"
+            pkg.write(f"BinData/{item_id}.ole", up.storage)
+            pkg.add_manifest_item(item_id, f"BinData/{item_id}.ole", "application/ole", embedded=False)
+            next(m for m in pkg.manifest() if m.id == item_id).element.set("isEmbeded", "0")  # sic
+            self.upload_items[up.id] = item_id
+        return item_id
+
+    def _build_object(self, it: dict) -> ET.Element:
+        """A new ``hp:ole`` in the shape of 한글's [관찰: reader_writer_SimpleOLE.hwpx]."""
+        up, width, height = OO.check_new(it, self.uploads)
+        ref = self._store_object(up)
+        ctx = self.file._context()
+        oid = str(ctx.new_id())
+        el = ET.Element(HP + "ole", {
+            "id": oid, "zOrder": str(OBJ.new_z(it) or 0), "numberingType": "PICTURE", "textWrap": "TOP_AND_BOTTOM",
+            "textFlow": "BOTH_SIDES", "lock": "0", "dropcapstyle": "None", "href": "", "groupLevel": "0", "instid": oid,
+            "objectType": "EMBEDDED", "binaryItemIDRef": ref, "hasMoniker": "0", "drawAspect": "CONTENT",
+            "eqBaseLine": "0"})
+        ET.SubElement(el, HP + "offset", {"x": "0", "y": "0"})
+        for tag in ("orgSz", "curSz"):
+            ET.SubElement(el, HP + tag, {"width": str(width), "height": str(height)})
+        ET.SubElement(el, HP + "flip", {"horizontal": "0", "vertical": "0"})
+        ET.SubElement(el, HP + "rotationInfo", {"angle": "0", "centerX": str(width // 2), "centerY": str(height // 2),
+                                                "rotateimage": "1"})
+        render = ET.SubElement(el, HP + "renderingInfo")
+        for tag in ("transMatrix", "scaMatrix", "rotMatrix"):
+            ET.SubElement(render, HC + tag, {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"})
+        ET.SubElement(el, HC + "extent", {"x": str(width), "y": str(height)})
+        ET.SubElement(el, HP + "lineShape", {
+            "color": "#000000", "width": "0", "style": "NONE", "endCap": "ROUND", "headStyle": "NORMAL",
+            "tailStyle": "NORMAL", "headfill": "0", "tailfill": "0", "headSz": "SMALL_SMALL", "tailSz": "SMALL_SMALL",
+            "outlineStyle": "OUTER", "alpha": "0"})
+        ET.SubElement(el, HP + "sz", {"width": str(width), "widthRelTo": "ABSOLUTE", "height": str(height),
+                                      "heightRelTo": "ABSOLUTE", "protect": "0"})
+        ET.SubElement(el, HP + "pos", {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                       "holdAnchorAndSO": "0", "vertRelTo": "PARA", "horzRelTo": "COLUMN",
+                                       "vertAlign": "TOP", "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        ET.SubElement(el, HP + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        ET.SubElement(el, HP + "shapeComment").text = OO.comment(up.class_name)
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (it["width"], it["height"])
+        self.obj_base[key] = OBJ.new_base(it)
+        self._apply_object({**it, "c": key})
+        self.obj_base[key] = OBJ.snapshot(it)
+        self.ole_base[key] = it["src"]
+        return el
+
+    def _apply_ole(self, it: dict) -> bool:
+        """바꾸기 (or its undo): the object refers to other data; the old part stays in the package."""
+        key, src = it["c"], it.get("src")
+        old = self.ole_base[key]
+        if src == old:
+            return False
+        el = self.reg.get(key)
+        if not isinstance(el, ET.Element) or _local(el.tag) != "ole" or not OO.is_object_key(src):
+            raise EditError(f"{key} is not an embedded object")
+        up = self.uploads.get_object(src)
+        if up is not None:
+            ref = self._store_object(up)
+        elif src.startswith("ole~") and self._ole_bytes(src[4:]) is not None:
+            ref = src[4:]
+        else:
+            raise EditError(f"the object refers to a file that was not uploaded: {src!r}")
+        el.set("binaryItemIDRef", ref)
+        comment = el.find(HP + "shapeComment")
+        if up is not None and comment is not None and (comment.text or "").startswith("OLE 개체입니다."):
+            comment.text = OO.comment(up.class_name)
+        self.ole_base[key] = src
+        return True
 
     def _chart_els(self, key: str) -> tuple[ET.Element | None, ET.Element | None]:
         """(hp:chart, hp:ole) of a chart control: the chart part's holder and the OLE storage that may carry the data."""

@@ -15,7 +15,7 @@ export const MENUS = [
     'view.grid', 'view.gridsnap', 'view.gridsize', '-', 'view.pane', 'view.reading', '-',
     { label: '창 나누기', items: ['view.split.h', 'view.split.v', 'view.split.none'] }] },
   { label: '입력', items: [
-    'insert.table', 'insert.picture', 'insert.equation', 'insert.chart', 'insert.video',
+    'insert.table', 'insert.picture', 'insert.equation', 'insert.chart', 'insert.video', 'insert.ole',
     { label: '도형', items: ['insert.line', 'insert.rect', 'insert.ellipse', 'insert.textbox', 'insert.arc', 'insert.polygon',
       'insert.curve', 'insert.textart', 'insert.connect'] },
     'insert.drawlib', 'insert.drawlib.save',
@@ -38,7 +38,7 @@ export const MENUS = [
     { label: '개요 수준', items: ['format.outline.1', 'format.outline.2', 'format.outline.3', 'format.outline.4', 'format.outline.5',
       'format.outline.6', 'format.outline.7', '-', 'format.outline.0'] }, '-',
     'format.noshade', '-',
-    { label: '개체', items: ['format.object', 'chart.data', 'chart.format', 'chart.swap', 'chart.refresh', 'chart.unlink', 'format.select', 'format.group', 'format.ungroup',
+    { label: '개체', items: ['format.object', 'ole.save', 'ole.replace', 'chart.data', 'chart.format', 'chart.swap', 'chart.refresh', 'chart.unlink', 'format.select', 'format.group', 'format.ungroup',
       { label: '맞춤·배분', items: ['format.arrange.left', 'format.arrange.center', 'format.arrange.right', '-', 'format.arrange.top',
         'format.arrange.middle', 'format.arrange.bottom', '-', 'format.arrange.hspace', 'format.arrange.vspace', '-',
         'format.arrange.samew', 'format.arrange.sameh', 'format.arrange.samesize'] }, '-',
@@ -54,7 +54,7 @@ export const MENUS = [
     'review.author', '-', 'review.compare', 'review.changes', '-', 'insert.comment', 'insert.memo', 'view.memos'] },
   { label: '도구', items: ['insert.charmap', 'insert.date', '-',
     { label: '메일 머지', items: ['merge.field', 'merge.fieldDel', '-', 'merge.make', 'merge.preview'] }, 'tools.labels', '-',
-    'view.marks', 'file.docinfo', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-',
+    'view.marks', 'file.docinfo', 'tools.scripts', '-', 'tools.sortparas', 'tools.blockcalc', '-', 'tools.spell', 'tools.spell.toggle', 'tools.spell.words', '-', 'tools.autocorrect', 'tools.autocorrect.toggle', '-',
     'macro.record', 'macro.stop', 'macro.run', { label: '매크로 칸', items: ['macro.slot1', 'macro.slot2', 'macro.slot3', 'macro.slot4', 'macro.slot5', 'macro.slot6', 'macro.slot7', 'macro.slot8', 'macro.slot9', 'macro.slot10'] }, '-',
     'tools.prefs', 'tools.shortcuts'] },
   { label: '표', items: [

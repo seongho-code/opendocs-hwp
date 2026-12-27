@@ -27,6 +27,7 @@ import math
 
 from .. import chart as CH
 from .. import ole as OLE
+from .. import ole_embed as EMB
 from .common import EditError
 
 MAX_TITLE = 200
@@ -379,6 +380,10 @@ def view_fields(data: bytes | None) -> dict:
     if chart is not None:
         out["chart"] = chart
         out["className"] = "한글 차트"
+    else:
+        embed = EMB.describe_file(data)
+        if embed is not None:
+            out["embed"] = embed
     return out
 
 

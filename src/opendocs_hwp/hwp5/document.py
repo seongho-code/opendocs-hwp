@@ -930,6 +930,11 @@ class HwpFile:
             self.cfb.delete(name)
         if "ViewText" in self.cfb:
             self.cfb.delete("ViewText")
+        for name in [n for n in self.cfb.streams() if n.startswith("Scripts/")]:
+            try:  # 한글 encrypts the script streams like the body [관찰: distribution.hwp]; ours leave them plain
+                self.cfb.write(name, decrypt_stream(self.cfb.read(name))[1])
+            except (R.HwpError, ValueError, IndexError, struct.error):
+                pass
         self.distribution = info
         # The in-memory file now looks like an ordinary one; the header must agree with it.
         self.header.flags &= ~R.FLAG_DISTRIBUTION

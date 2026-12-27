@@ -39,6 +39,7 @@ HWP → HWPX(`convert_ex`)에서는 셀·글상자 이름과 스크립트를 옮
 - `secd`의 설명 없는 속성 비트와 남는 바이트(줄 번호 등). HWPX `lineNumberShape`는 0입니다.
 - 글상자 `LIST_HEADER`의 설명 없는 8바이트(글상자 연결 등).
 - `DocHistory/VersionLog<n>`(한글 문서 이력).
+- 전자 서명 정보(`DocOptions/DigitalSignature` 등). 반대 방향(`META-INF/signatures.xml`)도 옮기지 않고 알립니다.
 
 ## 알게 된 점
 

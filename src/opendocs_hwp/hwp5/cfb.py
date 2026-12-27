@@ -75,8 +75,13 @@ class _Reader:
             raise CfbError("unsupported byte order")
         if major not in (3, 4):
             raise CfbError(f"unsupported compound file version {major}")
+        if sector_shift not in (9, 12) or mini_shift != 6:  # MS-CFB 2.2; anything else would ask for huge sectors
+            raise CfbError("unsupported sector size")
         self.sector_size = 1 << sector_shift
         self.mini_size = 1 << mini_shift
+        # what the sector chains of all streams together may hand out (a file whose entries share sectors would
+        # otherwise multiply its size)
+        self.budget = 2 * len(data) + (1 << 20)
         (_, n_fat, first_dir, _, self.cutoff, first_minifat, n_minifat, first_difat, n_difat) = struct.unpack_from(
             "<IIIIIIIII", data, 0x28
         )
@@ -85,12 +90,15 @@ class _Reader:
         sector = first_difat
         per_sector = self.sector_size // 4
         seen = 0
-        while sector not in (ENDOFCHAIN, FREESECT) and seen < n_difat + 1:
+        max_difat = min(n_difat, len(data) // self.sector_size)  # the header's count is not to be trusted
+        while sector not in (ENDOFCHAIN, FREESECT) and seen < max_difat + 1:
             values = struct.unpack_from(f"<{per_sector}I", self._sector(sector))
             difat.extend(values[:-1])
             sector = values[-1]
             seen += 1
         fat_sectors = [s for s in difat if s <= MAXREGSECT][:n_fat]
+        if len(fat_sectors) > len(data) // self.sector_size + 1:
+            raise CfbError("more FAT sectors than the file holds")
         self.fat: list[int] = []
         for s in fat_sectors:
             self.fat.extend(struct.unpack_from(f"<{per_sector}I", self._sector(s)))
@@ -115,8 +123,15 @@ class _Reader:
             sector = table[sector]
         return chain
 
+    def _spend(self, n: int) -> None:
+        self.budget -= n
+        if self.budget < 0:
+            raise CfbError("the streams are larger than the file")
+
     def _chain_bytes(self, start: int) -> bytes:
-        return b"".join(self._sector(s) for s in self._chain(start, self.fat))
+        chain = self._chain(start, self.fat)
+        self._spend(len(chain) * self.sector_size)
+        return b"".join(self._sector(s) for s in chain)
 
     def read(self) -> Entry:
         raw = self.dir_bytes
@@ -144,12 +159,18 @@ class _Reader:
             if size == 0:
                 return b""
             if size < self.cutoff:
-                chunks = [mini_stream[s * self.mini_size : (s + 1) * self.mini_size]
-                          for s in self._chain(start, self.minifat)]
+                chain = self._chain(start, self.minifat)
+                self._spend(len(chain) * self.mini_size)
+                chunks = [mini_stream[s * self.mini_size : (s + 1) * self.mini_size] for s in chain]
                 return b"".join(chunks)[:size]
             return self._chain_bytes(start)[:size]
 
+        built: set[int] = set()
+
         def build(index: int, depth: int = 0) -> Entry:
+            if index in built:  # a directory that points back into itself would be walked over and over
+                raise CfbError("a directory entry is used twice")
+            built.add(index)
             name, kind, _l, _r, child, clsid, state, created, modified, start, size = entries[index]
             entry = Entry(name, kind in (TYPE_STORAGE, TYPE_ROOT), clsid=clsid, state_bits=state,
                           created=created, modified=modified)
