@@ -58,14 +58,20 @@ export function numberLines(doc, pages) {
 
 // The display-list entries of the numbers of a page: right-aligned `distance` left of the column, on the line's
 // baseline [관찰: the preview of a 한글-saved file with 줄 번호]. `cs` is the character shape.
-export function lineNumberEntries(page, cs) {
+// `middle` (the digits' size, in 세로쓰기 only): the number of a line that holds a table or another object stands at
+// the middle of the object's extent [관찰: 한글 뷰어].
+export function lineNumberEntries(page, cs, middle = 0) {
   if (!page.ln) return [];
   const { first, countBy, distance } = page.ln;
   const out = [];
   numberedLines(page).forEach((e, k) => {
     const n = first + k;
     if (n % countBy) return; // [추정] every countBy-th number: 5, 10, 15 for 5
-    out.push({ k: 'text', lineNo: true, x: e.cx0 - distance, y: e.y + e.L.lines[e.li].ascent, text: String(n), cs, anchor: 'end' });
+    const line = e.L.lines[e.li];
+    let extent = 0;
+    if (middle && e.L.objectOnly) extent = e.L.blocks.reduce((t, b) => t + b.obj.h, 0);
+    else if (middle && line.boxes.some(b => b.type === 'obj')) extent = line.ascent + line.descent;
+    out.push({ k: 'text', lineNo: true, x: e.cx0 - distance, y: e.y + (extent ? extent / 2 + middle * 0.35 : line.ascent), text: String(n), cs, anchor: 'end' });
   });
   return out;
 }
