@@ -30,11 +30,12 @@ from ..hwpx import namespaces as ns
 from ..hwpx.section import WriteContext
 from ..hwpx.xmlwriter import Element
 from ..hwp5 import shape_ext as SX
+from ..hwp5.writer import text_direction
 from . import picfx as PFX
 from . import shapes3 as S3
 from .. import dropcap as DC
 from . import textwm as TW
-from .common import BORDER_TYPES, EditError
+from .common import BORDER_TYPES, EditError, text_dir
 
 HP = "{%s}" % ns.HP
 HC = "{%s}" % ns.HC
@@ -120,6 +121,8 @@ def snapshot(it: dict) -> dict:
         snap["geo"] = S3.geometry_snapshot(sh)
     snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
     snap["z"] = it.get("zOrder") or 0
+    if it.get("kind") == "shape":  # 글자 방향 of the text boxes, in the order of their lists
+        snap["textDir"] = tuple(lst.get("textDir") or "" for lst in it.get("lists") or () if not lst.get("caption"))
     if it.get("kind") == "picture":
         crop = it.get("crop")
         snap["crop"] = tuple(crop) if crop else None
@@ -205,6 +208,10 @@ def changes(base: dict, it: dict) -> dict:
         out["z"] = z
     if now.get("crop") is not None and now["crop"] != base.get("crop", now["crop"]):
         out["crop"] = check_crop(it)
+    if "textDir" in base and len(now.get("textDir", ())) == len(base["textDir"]):
+        turned = {k: text_dir({"textDir": v}) for k, (v, was) in enumerate(zip(now["textDir"], base["textDir"])) if v != was}
+        if turned:
+            out["textDir"] = turned
     if "pic" in base:
         pic = PFX.changes(base["pic"], it)
         if pic:
@@ -379,7 +386,7 @@ def check_new_shape(it: dict) -> dict:
         if not isinstance(text, dict):
             raise EditError("bad text box")
         spec["text"] = {"margin": _check_margin(text.get("margin", DEFAULT_MARGIN), "text margin"),
-                        "vAlign": lists[0].get("vAlign", "CENTER")}
+                        "vAlign": lists[0].get("vAlign", "CENTER"), "textDir": text_dir(lists[0])}
         if spec["text"]["vAlign"] not in ("TOP", "CENTER", "BOTTOM"):
             raise EditError("bad vertical alignment")
     elif any(not lst.get("caption") for lst in it.get("lists") or ()):
@@ -497,7 +504,7 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     if spec.get("text"):
         m_ = spec["text"]["margin"]
         draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
-        draw.sub("hp:subList", {"id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK",
+        draw.sub("hp:subList", {"id": "", "textDirection": spec["text"]["textDir"], "lineWrap": "BREAK",
                                 "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
                                 "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
         draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m_)))
@@ -755,9 +762,9 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
     return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iI", x1, y1, x2, y2, 0)  # 20 bytes in 한글's files
 
 
-def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:
+def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int, direction: str = "HORIZONTAL") -> bytes:
     """LIST_HEADER of a text box [관찰: 33 bytes in 한글's files, 30 before]."""
-    attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5
+    attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5 | text_direction(direction)
     return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(13)
 
 

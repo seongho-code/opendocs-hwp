@@ -285,7 +285,7 @@ const methods = {
 
   // Apply what the 표/셀 속성 dialog changed (one undo step):
   // {table: {width, height, inline, pos, outMargin, inMargin, pageBreak, repeatHeader},
-  //  cell: {vAlign, margin, oneLine, protect, name, header}, cellSize: {width, height},
+  //  cell: {vAlign, textDir, margin, oneLine, protect, name, header}, cellSize: {width, height},
   //  borders: {top, bottom, left, right, insideH, insideV, diagonal: {slash, backSlash, line}}, fill: color | null}
   // Missing parts stay as they are. Returns true or a message.
   applyTableProps(patch) {
@@ -309,6 +309,10 @@ const methods = {
     }
     const cp = patch.cell || {};
     if (Object.keys(cp).length) t = this.mapCells(t, c => (inRect(c) ? { ...c, ...cp } : c));
+    if ('textDir' in cp) { // the lines of a turned cell are measured again
+      t = this.mapCells(t, c => (inRect(c) ? { ...c, paragraphs: c.paragraphs.map(p => ({ ...p, lines: null })) } : c));
+      lines = true;
+    }
     const size = patch.cellSize;
     if (size) {
       const one = T.cellList(t).find(inRect);

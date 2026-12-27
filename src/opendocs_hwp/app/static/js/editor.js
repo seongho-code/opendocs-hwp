@@ -9,6 +9,7 @@ import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
 import { installTables2 } from './table-ops.js';
 import { installTableProps } from './tableprops.js';
+import { installTextDir } from './textdir.js';
 import { installTableStyle } from './table-style.js';
 import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
@@ -1437,6 +1438,7 @@ installEditConv(Editor);
 installDropCap(Editor);
 installAutoCorrect(Editor);
 installTableProps(Editor);
+installTextDir(Editor);
 installTableStyle(Editor); // uses charts (installCharts) and the table methods
 installTables2(Editor); // after the others: it wraps tableKey and furnitureKey
 installTrack(Editor);

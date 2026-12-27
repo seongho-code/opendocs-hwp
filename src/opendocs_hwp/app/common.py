@@ -67,6 +67,7 @@ import copy
 import json
 from typing import Any
 
+from ..hwp5.writer import TEXT_DIRECTIONS
 from ..linenames import LineNames
 
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -719,10 +720,18 @@ def table_struct(item: dict) -> dict:
         "height": item.get("height"), "repeatHeader": bool(item.get("repeatHeader")),
         "borderFill": item.get("borderFill"),
         "cells": [[c.get("key") or c.get("tmp"), c.get("row"), c.get("col"), c.get("rowSpan"), c.get("colSpan"),
-                   c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"),
+                   c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"), c.get("textDir") or "",
                    bool(c.get("header")), bool(c.get("protect")), bool(c.get("oneLine")), c.get("name") or ""]
                   for c in table_cells(item)],
     }
+
+
+def text_dir(lst: dict) -> str:
+    """The 글자 방향 of a cell or a text box list as the files name it; absent or "" is horizontal."""
+    value = lst.get("textDir") or "HORIZONTAL"
+    if value not in TEXT_DIRECTIONS:
+        raise EditError(f"bad text direction: {value!r}")
+    return value
 
 
 def check_table(item: dict) -> None:
@@ -748,6 +757,7 @@ def check_table(item: dict) -> None:
             raise EditError("bad cell size")
         if c.get("vAlign", "TOP") not in V_ALIGNS:
             raise EditError("bad cell alignment")
+        text_dir(c)
         if not _int_in(c.get("borderFill"), 0, 65535):
             raise EditError("bad cell border fill")
         m = c.get("margin")

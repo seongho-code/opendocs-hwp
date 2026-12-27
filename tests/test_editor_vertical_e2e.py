@@ -13,9 +13,11 @@ import pytest
 from cdp import find_chrome
 
 from opendocs_hwp import HwpxDocument
+from opendocs_hwp.app.server import load
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 from test_editor_e2e import Page, chrome, server  # noqa: F401  (fixtures)
-from test_editor_objects import new_shape, with_shapes
+from test_editor_objects import new_shape, shapes_of, with_shapes
+from test_editor_vertical import table_of
 from test_editor_tables import open_doc, save
 from test_hwp5_writer import png
 from vertical_lib import table_document, with_cell_directions
@@ -242,3 +244,56 @@ def test_clicking_selecting_and_composing(server, chrome, tmp_path):
     assert line[0] == line[2] and line[3] > line[1]  # down the side of the column
     chrome.js("editor.compositionEnd('한')")
     assert page.texts(cell)[0] == "가나다라한"
+
+
+# -- the commands and dialogs ------------------------------------------------------
+
+
+@FORMATS
+def test_the_menu_command_turns_a_cell_in_one_undo_step(server, chrome, tmp_path, hwp):
+    path = tmp_path / name(hwp)
+    table_document(path, hwp, ("HORIZONTAL", "HORIZONTAL"))
+    page = Page(chrome, server, path)
+    cell = cells(chrome)[0]["list"]
+    set_caret(chrome, cell, 0, 0)
+    assert chrome.js("editor.textDirection()") == ""
+    chrome.js("(async () => { const C = await import('/js/commands.js'); C.registry.run('format.textdir.verticalall'); })()")
+    assert chrome.js("editor.textDirection()") == "VERTICALALL"
+    assert lines(chrome, cell)[0]["vert"] == "VERTICALALL" and lines(chrome, cells(chrome)[1]["list"])[0].get("vert") is None
+    page.save()
+    got = load(path.read_bytes()).export()
+    assert [c.get("textDir") for c in table_of(got)["lists"]] == ["VERTICALALL", None]
+    page.key("z", mod=True)
+    assert lines(chrome, cell)[0].get("vert") is None
+    page.save()
+    assert [c.get("textDir") for c in table_of(load(path.read_bytes()).export())["lists"]] == [None, None]
+    assert page.errors() == []
+
+
+def test_the_cell_and_object_dialogs_set_the_direction(server, chrome, tmp_path):
+    path = tmp_path / "d.hwpx"
+    table_document(path, False, ("HORIZONTAL",))
+    opened = open_doc(server, path)
+    save(server, opened, with_shapes(opened, new_shape("textbox", "t", width=12000, height=9000), at=2))
+    target = tmp_path / "dialogs.hwpx"
+    target.write_bytes(path.read_bytes())
+    page = Page(chrome, server, target)
+    cell = cells(chrome)[0]["list"]
+    set_caret(chrome, cell, 0, 0)
+    chrome.js("editor.openTableProps(); const s = document.querySelector('#tp-cdir'); s.value = 'VERTICAL';")
+    chrome.js("document.querySelector('#tp-dialog-ok, #tp-dialog button.primary').click()")
+    assert lines(chrome, cell)[0]["vert"] == "VERTICAL"
+    box = chrome.js("""(() => { for (const p of editor.doc.sections[0].paragraphs) for (const it of p.items)
+      if (it.kind === 'shape') return it.c; })()""")
+    set_caret(chrome, f"{box}:0", 0, 0)
+    assert chrome.js("editor.textDirection()") == ""
+    chrome.js(f"""(async () => {{ const M = await import('/js/model.js'); const O = await import('/js/objects.js');
+      const at = M.indexOf(editor.doc).ctrls.get('{box}');
+      O.openObjectDialog(editor, M.paragraphsOf(editor.doc, at.list)[at.para].items[at.item]);
+      document.querySelector('#od-textdir').value = 'VERTICALALL';
+      document.querySelector('#object-dialog-ok').click(); }})()""")
+    assert lines(chrome, f"{box}:0")[0]["vert"] == "VERTICALALL"
+    page.save()
+    shapes = shapes_of(load(target.read_bytes()).export())
+    assert shapes[0]["lists"][0]["textDir"] == "VERTICALALL"
+    assert page.errors() == []

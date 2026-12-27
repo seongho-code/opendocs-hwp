@@ -18,7 +18,7 @@ from typing import Any, Iterable
 from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction_name, _wstr as _wstr_out
+from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction, text_direction_name, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
@@ -62,8 +62,7 @@ from .common import (
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
     EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
-    shallow, table_cells, table_struct,
-)
+    shallow, table_cells, table_struct, text_dir)
 
 #: Character controls shown as text in the editor, and back.
 CHAR_OF_CODE = {9: "\t", 10: "\n", 24: "­", 30: " ", 31: " "}
@@ -2258,7 +2257,8 @@ class Hwp5Adapter:
         prop_bits = ["TOP", "CENTER", "BOTTOM"].index(cell.get("vAlign", "TOP")) << 5
         prop_bits |= (1 << 16 if margin else 0) | (1 << 18 if cell.get("header") else 0)
         prop_bits |= 1 << 17 if cell.get("protect") else 0
-        mask = 3 << 5 | 1 << 16 | 1 << 17 | 1 << 18
+        prop_bits |= text_direction(text_dir(cell))
+        mask = 7 | 3 << 5 | 1 << 16 | 1 << 17 | 1 << 18
         if cell.get("oneLine"):
             prop_bits |= 1 << 3  # 줄바꿈 1: 자간을 조종하여 한 줄을 유지 [스펙]
         if old is None or (struct.unpack_from("<I", old, 4)[0] >> 3 & 3) in (0, 1):
@@ -2366,9 +2366,12 @@ class Hwp5Adapter:
                         raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
                     paras = [copy.deepcopy(blank)]  # a stand-in: the paragraphs are written from the model next
                     self._set_last(paras[0], True)
-                width = struct.unpack_from("<I", lh.rec.data, 16)[0]
+                width, height = struct.unpack_from("<II", lh.rec.data, 16)
+                direction = struct.unpack_from("<I", lh.rec.data, 4)[0] & 7
                 lh.rec.data = self._cell_header(lst, it, lh.rec.data)
-                if width != lst["width"]:
+                # (the height is the length of the lines of a vertical cell)
+                if (width != lst["width"] or direction != text_direction(text_dir(lst))
+                        or direction and height != lst["height"]):
                     for para in paras:
                         self._reset_lines(para)
             else:
@@ -2796,7 +2799,7 @@ class Hwp5Adapter:
         if spec["text"]:
             lst = it["lists"][0]
             lh = Node(R.Record(R.TAG_LIST_HEADER, level + 2, OBJ.hwp5_list_header(
-                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"])))
+                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"], spec["text"]["textDir"])))
             lst["key"] = self.reg.key(lh)
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]
@@ -2826,6 +2829,8 @@ class Hwp5Adapter:
         ch = OBJ.changes(self.obj_base[it["c"]], it)
         if not ch:
             return False
+        if "textDir" in ch:
+            self._turn_text_boxes(ctrl, it, ch["textDir"])
         if "size" in ch:
             self._resize_picture(ctrl, it, ch["size"])
         if {"inline", "pos", "outMargin"} & set(ch):
@@ -2877,6 +2882,30 @@ class Hwp5Adapter:
         self.obj_base[it["c"]] = OBJ.snapshot(it)
         self._changed = True
         return True
+
+    def _turn_text_boxes(self, ctrl: Node, it: dict, directions: dict[int, str]) -> None:
+        """Set the 글자 방향 of the text boxes of an object (a group: by the order of their lists)."""
+        boxes: list[tuple[Node, list[Node]]] = []
+
+        def visit(comp: Node) -> None:
+            for c in comp.children:
+                if c.rec.tag == R.TAG_SHAPE_COMPONENT:
+                    visit(c)
+            boxes.extend(self._list_groups(comp)[:1])
+
+        for comp in ctrl.children:
+            if comp.rec.tag == R.TAG_SHAPE_COMPONENT:
+                visit(comp)
+        for k, direction in directions.items():
+            if k >= len(boxes) or len(boxes[k][0].rec.data) < 8:
+                raise EditError(f"{it['c']} has no such text box")
+            lh, paragraphs = boxes[k]
+            data = bytearray(lh.rec.data)
+            (prop,) = struct.unpack_from("<I", data, 4)
+            struct.pack_into("<I", data, 4, prop & ~7 | text_direction(direction))
+            lh.rec.data = bytes(data)
+            for para in paragraphs:  # cached lines were for the other direction
+                self._reset_lines(para)
 
     def _resize_picture(self, ctrl: Node, it: dict, size: tuple[int, int] | None = None) -> bool:
         """A known picture or shape whose size changed: CTRL_HEADER size, SHAPE_COMPONENT current size, centre and
