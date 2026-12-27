@@ -1908,7 +1908,13 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   - HWPX는 `hhs:history`(`DocHistory/versionlog*.xml` [추정]) 부분과 그 `hhs:historyEntry`(revisionNumber/Date/Author/Desc/Lock, autoSave, packageDiff/headDiff/bodyDiff/tailDiff)입니다. 이 구조는 OWPML 스키마를 따라 만든
     외부 라이브러리(python-hwpx)의 설명에서 알았고 시료로 확인한 적은 없습니다 [추정]. hwpxlib 17개 시료에도 없습니다.
   - 그래서 **읽기**: HWP `DocHistory/VersionLog<n>`은 raw deflate + 레코드를 시도해 번호·날짜(SYSTEMDATE)·작성자·설명을 읽고(WCHAR 앞의 길이 WORD는 [추정]), 안 풀리면 "읽을 수 없음"으로 목록에만 올립니다.
-    HWPX `hhs:historyEntry`는 속성을 읽습니다. 둘 다 본문은 복원하지 못하고(보기·열기·비교·하나씩 삭제는 400) "모두 지우기"만 지울 수 있습니다(HWP는 bit 6도 끔). 한글이 저장한 이력은 저장할 때 바이트 그대로 둡니다(시험).
+    HWPX `hhs:historyEntry`는 속성을 읽습니다. 예전 버전은 복원하지 못하고(열기·비교·하나씩 삭제는 400) "모두 지우기"만 지울 수 있습니다(HWP는 bit 6도 끔). 한글이 저장한 이력은 저장할 때 바이트 그대로 둡니다(시험).
+  - **함께 저장된 마지막 문서의 글**: [스펙: hwpx-owpml-model `HISTORYLASTDOC_FILENAME`] HWPX는 `DocHistory/historylastdoc.hml`(HWPML, UTF-8)을, [스펙 4.4] HWP 5.0은 LASTDOCDATA 레코드를 둡니다.
+    읽을 수 있으면 [내용 보기]로 **글만** 보여 줍니다(`history.hancom_text`; HWPML의 P > TEXT > CHAR, DTD·엔티티 거절, 20만 자까지). 문서로 바꾸지 않으며, 한글이 쓴 표본이 없어 시험 입력은 직접 만든 것입니다.
+  - **예전 버전을 되살리지 않는 이유**: HWPX의 diff는 `insert`/`update`/`delete`/`position` 요소와 `path`·`oldValue` 속성까지만 공개 모델에 있고, `path`를 어떻게 적는지와 넣은 내용의 모양은
+    정해져 있지 않습니다(Hancom의 읽기 코드도 `delete` 안의 XML만 글자열로 보관). HWP 5.0은 스트림의 암호화 방법이 공개되지 않았습니다. 2026-12에 다시 찾아봤지만 공개된 설명은 없었습니다.
+    틀린 버전을 "예전 문서"로 보여 주는 것보다 안 하는 쪽이 낫다고 보았습니다.
+  - 함께 고친 것: "모두 지우기"가 `historylastdoc.hml`(문서 전체가 든 파일)을 남기던 것, 지운 부분이 content.hpf에 남던 것.
   - **쓰기**: 한글 형식을 지어 쓰지 않았습니다. 새 버전은 이 편집기 자신의 컨테이너에 문서 전체를 담습니다:
     HWP = 복합 파일의 `OpenDocsHistory/Version<n>` 스트림, HWPX = zip의 `OpenDocsHistory/Version<n>.bin`(content.hpf에 올리지 않음). 내용 = `ODHV1` + u32 메타 길이 + 메타(JSON: n, date, author, desc, format, size, auto, lock)
     + 문서 바이트의 raw deflate. 버전 안에는 이전 이력이 들어가지 않고, 번호는 다시 쓰지 않으며, 최대 200개입니다. 저장한 시점의 문서 형식 그대로라 버전 보기·열기·비교는 기존 읽기 코드로 합니다.
@@ -1924,6 +1930,36 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
   `tests/test_editor_history_e2e.py`, `tests/test_editor_privacy_e2e.py`(Chrome: 대화상자, 종류 끄기, 내 패턴 저장, 결과 누르면 선택, 가리기 한 단계·되돌리기, 보안 문서로 저장).
 - 찾아 고친 오류 [관찰]: 문서 비교에서 한 낱말에 글자만 **더해진**(또는 빠진) 경우가 변경 없음으로 나왔습니다(`refine_text`가 삽입·삭제 이름을 서로 바꿔 씀). 시험 `test_a_comparison_sees_letters_added_or_removed_inside_a_word`.
 - 하지 않은 것: 한글 뷰어에서의 확인(메인이 합니다), HWP의 `DocHistory`에 쓰기, HWPX `hhs` 쓰기, 한글이 암호화한 원본의 복원.
+
+## 전자 서명, 파일 지문, 문서 스크립트
+
+### 전자 서명 (`signature.py`, `x509.py`, `safexml.py`, `js/security.js`)
+- 공개된 것: [스펙 표 3, 3.2.8] HWP 5.0 FileHeader bit 7(서명 정보)·9(서명 예비 저장), `DocOptions/DigitalSignature`·`PublicKeyInfo` 스트림(**내용 모양은 비공개**).
+  [스펙: hwpx-owpml-model] HWPX의 부분 이름 `META-INF/signatures.xml`, 루트 `ocf:signatures`(안의 내용은 정하지 않음; 공개 예제 코드는 이 파일이 있으면 문서를 열지 않음).
+  한글이 서명한 표본은 hwplib·hwpxlib에 없습니다. 한글이 W3C XML-DSig를 쓰는지는 [추정]입니다.
+- 열 때: 서명이 있으면 문서 위에 알립니다. 문서 정보 > 보안·서명: HWPX는 XML-DSig일 때 서명자·발급자·기간(인증서의 이름), 서명에 적힌 시각, 참조한 부분의 다이제스트(Python),
+  서명 값(브라우저 WebCrypto: RSA PKCS#1 v1.5, ECDSA P-256/384/521), 본문이 서명 범위에 있는지를 보입니다. 정규화는 C14N 1.0과 Exclusive C14N(주석 제외)을 `safexml.canonical`이 합니다.
+  HWP 5.0은 확인할 수 없고, 서명 스트림에 DER 그대로 든 X.509 인증서가 있으면 그 이름만 보입니다 [추정].
+  **인증서 신뢰(체인)·폐지·시점 확인은 하지 않으며 법적 효력(전자서명법)을 말하지 않습니다.** KCDSA·RSA-PSS 같은 다른 알고리즘은 "확인하지 못함"입니다.
+- 저장: 아무것도 바꾸지 않은 저장(같은 형식)은 연 파일의 바이트를 그대로 써서 서명이 남습니다. 바뀌었으면 `400 [signature-choice]` → 대화상자 "서명 지우고 저장" →
+  `{"signature": "remove"}`. 지우기: HWP는 세 스트림과 bit 7·9, HWPX는 `META-INF/*signatur*.xml`과 manifest.xml·container.xml·content.hpf의 항목.
+  배포용 저장·문서마당·메일 머지·비교 결과에는 서명을 넣지 않고, 서명이 있는 파일의 이력 삭제와 스타일 내보내기는 거절합니다. 변환(`hwpx_to_hwp`, `convert_ex`)은 빠졌다고 알리고,
+  `opendocs-hwp fill`은 바꾼 경우 지우고 알립니다. 라이브러리의 `save()`는 손대지 않습니다(`signature.remove`를 직접 부를 수 있음).
+- **서명하기는 만들지 않았습니다.** HWPX 안에 무엇을 어떻게 담아야 한글이나 다른 프로그램이 확인하는지 공개된 규정이 없어, 지어서 쓰면 법적 서명처럼 보이지만 아무도 확인하지 못하는
+  파일이 됩니다. 대신 **파일 지문(SHA-256)**을 문서 정보에 보입니다(저장된 파일 기준, 두 사본이 같은지 비교용; 서명이 아님).
+- XML은 DTD·엔티티를 거절하고 크기(2 MB)·깊이·개수를 제한합니다. DER 읽기도 길이를 검사합니다. 고장 난 입력은 "읽을 수 없음"으로 보고하고 500을 내지 않습니다(시험).
+
+### 문서 스크립트 (도구 > 문서 스크립트…, `tools.scripts`; `docscripts.py`, `app/scriptmodel.py`)
+- **문서의 코드는 실행하지 않습니다**(sandbox iframe 안에서도). 스크립트가 있으면 열 때 문서 위에 알리고, 대화상자에서 글로 읽고(`textContent`, 부분마다 10만 자까지), 모두 지웁니다.
+  명령 단추를 누르면 매크로를 실행하지 않는다고 알립니다. 한글의 빈 틀(`hwp5/scripts.py`의 `is_default`)은 스크립트로 치지 않습니다.
+- 편집기 모델 `model["script"]`(true/false)라 지우기가 되돌리기 한 단계입니다. 지운 것은 어댑터가 `script_stash`에 두어 저장 뒤 되돌려도 다시 넣습니다.
+- 지운 결과: HWP는 `Scripts` 저장소를 없애고 FileHeader bit 3을 끔, HWPX는 `Scripts/` 부분과 manifest·spine 항목을 없앰. 이 편집기가 새로 만드는 문서와 같은 상태입니다.
+  문서 이력에 저장해 둔 예전 버전에는 남습니다(대화상자가 알립니다).
+- 변환: HWPX ↔ HWP에서 스크립트를 옮깁니다(hwp5-notes.md). 함께 고친 것: 배포용 문서를 풀 때 암호화된 `Scripts/*`도 풀어, 다른 이름으로 저장한 사본에 암호문이 남지 않습니다.
+
+### 시험
+- `tests/test_editor_security.py`(정규화·XML 거절·인증서·DER/XML 무작위·서명 확인과 지우기·저장 규칙·변환·스크립트·깨진 스트림·이력 마지막 문서),
+  `tests/test_editor_security_e2e.py`(Chrome: WebCrypto RSA·ECDSA 확인, 저장 물음, 스크립트 대화상자와 되돌리기, 읽기 전용). 시험 입력은 `tests/signature_build.py`가 실행 때 만듭니다.
 
 ## 새 기능의 무작위 시험 (퍼저 2차)
 - 대상: 메모, 덧말, 글자 겹치기, 바탕쪽·각주 모양, 번호·개요·글머리표, 양식 개체, 필드(상호 참조·문서 필드·계산식·찾아보기 표시), 메일 머지, 문서 끼워 넣기,

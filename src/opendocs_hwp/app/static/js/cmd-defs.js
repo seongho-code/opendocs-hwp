@@ -35,6 +35,7 @@ import { defineLabelCommands } from './labels.js';
 import { defineCompareCommands } from './compare.js';
 import { definePrivacyCommands } from './privacy.js';
 import { defineHistoryCommands } from './history.js';
+import { defineScriptCommands } from './security.js';
 import { defineStyleIoCommands } from './styleio.js';
 import { defineFieldCommands } from './cmd-fields.js';
 import { defineConvCommands } from './cmd-conv.js';
@@ -74,6 +75,7 @@ export function defineBuiltins(registry, app) {
   defineTableStyleCommands(registry, app);
   defineBlockToolCommands(registry, app); // 문단 정렬, 블록 계산
   defineMacroCommands(registry, app); // 매크로 (js/macro.js)
+  defineScriptCommands(registry); // 문서 스크립트 (js/security.js)
   const notice = r => { if (r !== true && r) toast(r, 'error'); };
   const inTable = ctx => ctx.ts.inTable;
   const block = ctx => !!ctx.ts.block;

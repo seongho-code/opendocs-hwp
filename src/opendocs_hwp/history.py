@@ -12,7 +12,10 @@ What the public documents say, and what they do not ([스펙] = HWP 5.0 spec rev
 * HWPX has ``hhs:history`` parts (``DocHistory/versionlog*.xml`` [추정, from the OWPML schema as reverse
   engineered by python-hwpx; no sample file at hand]) whose ``hhs:historyEntry`` carries revisionNumber,
   revisionDate, revisionAuthor, revisionDesc, revisionLock, autoSave and diff parts (packageDiff, headDiff,
-  bodyDiff, tailDiff: insert / update / delete / position). Those are listed read-only (metadata) too.
+  bodyDiff, tailDiff: insert / update / delete / position). Those are listed read-only (metadata) too. The schema
+  does not say what a ``path`` of a diff means, so no old version is rebuilt from them.
+* What can be read is the HWPML document kept with the history (``DocHistory/historylastdoc.hml``, record
+  LASTDOCDATA): its text only (:func:`hancom_text`).
 
 What this module writes is therefore **its own container**, not 한글's: every version saved from the editor is a
 stream ``OpenDocsHistory/Version<n>`` (HWP 5.0 compound file) or a part ``OpenDocsHistory/Version<n>.bin``
@@ -35,6 +38,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
+from . import safexml as X
 from .hwp5 import records as R
 from .hwp5.cfb import CompoundFile, CfbError
 from .hwpx.archive import HwpxError, HwpxPackage
@@ -43,7 +47,8 @@ MAGIC = b"ODHV1"
 HWP_DIR = "OpenDocsHistory"
 HWP_NAME = re.compile(r"^OpenDocsHistory/Version(\d{1,6})$")
 HWPX_NAME = re.compile(r"^OpenDocsHistory/Version(\d{1,6})\.bin$")
-HWPX_HANCOM = re.compile(r"^DocHistory/[^/]+\.xml$", re.I)
+HWPX_HANCOM = re.compile(r"^DocHistory/[^/]+\.(xml|hml)$", re.I)
+HWPX_LASTDOC = re.compile(r"^DocHistory/historylastdoc\.hml$", re.I)  # [스펙: hwpx-owpml-model] the last document, HWPML
 MAX_VERSIONS = 200
 MAX_SNAPSHOT = 256 * 1024 * 1024
 MAX_TEXT = 200
@@ -70,11 +75,13 @@ class Version:
     lock: bool = False
     auto: bool = False
     store: str = ""  # the stream/part name
+    text: bool = False  # 한글's entries: a document in HWPML lies with it, whose text can be read
 
     def json(self) -> dict:
         return {"n": self.n, "date": self.date, "author": self.author, "desc": self.desc, "kind": self.kind,
                 "format": self.format, "size": self.size, "readable": self.readable, "lock": self.lock, "auto": self.auto,
-                "restorable": self.kind == "opendocs"}
+                "restorable": self.kind == "opendocs",
+                "hasText": self.text or (self.kind == "opendocs" and self.readable)}
 
 
 # ------------------------------------------------------------------ containers --
@@ -126,6 +133,25 @@ class _Zip:
 
     def remove(self, name: str) -> None:
         self.pkg.remove(name)
+        if "Contents/content.hpf" not in self.pkg:  # a listed part leaves the manifest too
+            return
+        try:
+            part = self.pkg.xml("Contents/content.hpf")
+        except Exception:  # noqa: BLE001
+            return
+        ids, changed = set(), False
+        for parent in list(part.root.iter()):
+            for child in list(parent):
+                if child.tag.endswith("}item") and child.get("href") == name:
+                    ids.add(child.get("id"))
+                    parent.remove(child)
+                    changed = True
+        for parent in list(part.root.iter()):
+            for child in list(parent):
+                if child.tag.endswith("}itemref") and child.get("idref") in ids:
+                    parent.remove(child)
+        if changed:
+            self.pkg.mark_dirty("Contents/content.hpf")
 
     def ours(self, n: int) -> str:
         return f"{HWP_DIR}/Version{n}.bin"
@@ -262,7 +288,54 @@ def _hancom_hwp(c: _Cfb, name: str, n: int) -> Version:
             v.author = _wchars(r.data)[:200]
         elif r.tag == 0x23:
             v.desc = _wchars(r.data)[:2000]
+        elif r.tag == 0x31 and r.data:
+            v.text = True
     return v
+
+
+def hwpml_text(data: bytes, limit: int = 200_000) -> tuple[str, int]:
+    """The text of an HWPML document and its paragraph count [스펙: HWPML, P > TEXT > CHAR]; styles, pictures and
+    layout are not read, and nothing is turned into a document."""
+    try:
+        root = X.parse(data)
+    except X.XmlError as exc:
+        raise HistoryError(f"HWPML 문서를 읽을 수 없습니다: {exc}") from None
+    if root.local != "HWPML":
+        raise HistoryError("HWPML 문서가 아닙니다")
+    out, size, count = [], 0, 0
+    marks = {"TAB": "\t", "LINEBREAK": "\n", "HYPEN": "-", "NBSPACE": " ", "FWSPACE": " "}
+    for p in root.iter():
+        if p.local != "P":
+            continue
+        parts = []
+        for text in p.findall("TEXT"):
+            for char in text.findall("CHAR"):
+                parts += [c if isinstance(c, str) else marks.get(getattr(c, "local", ""), "") for c in char.children]
+        line = "".join(parts)
+        count += 1
+        size += len(line) + 1
+        out.append(line)
+        if size > limit:
+            break
+    return "\n".join(out)[:limit], count
+
+
+def hancom_text(c, n: int, kind: str) -> tuple[str, int]:
+    """The text of the HWPML document 한글 kept with its history: the HWPX part ``historylastdoc.hml`` (``kind``
+    "lastdoc") or the LASTDOCDATA record of a HWP 5.0 entry that can be read."""
+    if kind == "lastdoc" and isinstance(c, _Zip):
+        for name in c.names():
+            if HWPX_LASTDOC.match(name):
+                return hwpml_text(c.read(name))
+    elif kind == "hancom" and isinstance(c, _Cfb):
+        for v in list_versions(c):
+            if v.kind == "hancom" and v.n == n and v.text:
+                recs = R.parse_records(R.decompress(c.read(v.store), 64 * 1024 * 1024))
+                raw = next(r.data for r in recs if r.tag == 0x31)
+                xml = raw.decode("utf-16-le", "replace").lstrip("\ufeff").rstrip("\x00")
+                xml = re.sub(r"^<\?xml[^>]*\?>", "", xml)
+                return hwpml_text(xml.encode("utf-8", "replace"))
+    raise HistoryError("이 항목에는 읽을 수 있는 본문이 없습니다")
 
 
 def _hancom_hwpx(c: _Zip, name: str) -> list[Version]:
@@ -308,7 +381,11 @@ def list_versions(c) -> list[Version]:
             if m:
                 theirs.append(_hancom_hwp(c, name, int(m.group(1))))
         else:
-            theirs += _hancom_hwpx(c, name)
+            if HWPX_LASTDOC.match(name):
+                theirs.append(Version(-1, desc="한글 이력에 함께 저장된 마지막 문서", kind="lastdoc", size=len(c.read(name)),
+                                      store=name, text=True))
+            else:
+                theirs += _hancom_hwpx(c, name)
     theirs.sort(key=lambda v: v.n)
     return mine + theirs
 

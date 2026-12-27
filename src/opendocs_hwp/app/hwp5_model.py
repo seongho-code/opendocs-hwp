@@ -57,6 +57,7 @@ from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
 from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
+from . import scriptmodel
 from . import lineends as LE
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -703,6 +704,7 @@ class Hwp5Adapter:
         self.track_base = self._track_refs()
         self.meta_base = docinfo.hwp5_export(self.file)
         model["meta"] = dict(self.meta_base)
+        scriptmodel.export(self, self.file.cfb, model)
         keys = secs.assign_keys(self, len(self.trees))
         for key, roots in zip(keys, self.trees):
             paragraphs = [self._paragraph(n) for n in roots if n.rec.tag == R.TAG_PARA_HEADER]
@@ -1501,6 +1503,9 @@ class Hwp5Adapter:
         self._add_border_fills(model)
         self._add_tab_defs(model)
         docinfo.hwp5_apply(self.file, model.get("meta"), self.meta_base)
+        scriptmodel.apply(self, self.file.cfb, model)
+        if "script" in model:  # the header bit for scripts may have changed
+            self.file.header = R.FileHeader.parse(self.file.cfb.read("FileHeader"))
         self._add_shapes(model)
         self._add_track(model)
         self.border_count = sum(1 for r in self.file.docinfo if r.tag == R.TAG_BORDER_FILL)

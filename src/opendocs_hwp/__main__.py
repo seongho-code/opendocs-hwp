@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .hwp5 import records as R
 from .hwp5.cfb import SIGNATURE as CFB_SIGNATURE
 from .hwp5.document import HwpFile
 from .hwp5.records import HwpError
@@ -109,9 +110,17 @@ def _fill(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
+    replaced = 0
     for old, new in _pairs(args.replace, "--replace"):
         count = doc.replace_text(old, new)
+        replaced += count
         print(f"replaced {old!r} {count} time(s)")
+    from . import signature as SIG
+
+    if (args.fields or replaced) and SIG.remove(doc.cfb if isinstance(doc, HwpFile) else doc.package):
+        if isinstance(doc, HwpFile):
+            doc.header = R.FileHeader.parse(doc.cfb.read("FileHeader"))
+        print("전자 서명 정보를 지웠습니다(문서가 바뀌어 서명이 더는 맞지 않습니다).", file=sys.stderr)
     doc.save(args.output)
     errors = [i for i in _check(args.output) if i.severity == "error"]
     print(f"wrote {args.output}" + (f" ({len(errors)} validation error(s))" if errors else ""))

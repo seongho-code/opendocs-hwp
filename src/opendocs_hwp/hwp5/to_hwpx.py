@@ -23,7 +23,6 @@ from ..hwpx.package import BinaryItem, ExtraPart, Metadata, PackageParts, build_
 from ..hwpx.xmlwriter import to_xml_bytes
 from . import records as R
 from . import scripts as SC
-from .distribution import decrypt_stream
 from .document import HwpFile
 from . import memo5 as M5
 from .to_hwpx_body import Ids, Section, build_tree
@@ -92,8 +91,6 @@ def _scripts(hwp: HwpFile, warnings: list[str]) -> list[ExtraPart]:
     if SC.STREAM in names:
         try:
             data = hwp.cfb.read(SC.STREAM)
-            if hwp.distribution is not None:  # 배포용 문서 encrypt this stream like the body [관찰: distribution.hwp]
-                data = decrypt_stream(data)[1]
             if hwp.header.compressed:
                 try:
                     data = R.decompress(data)
@@ -130,6 +127,10 @@ def _losses(hwp: HwpFile, sections: list[str], warnings: list[str]) -> None:
                 links += any(r.data[20:28])
             stack.append(r)
     history = sum(bool(re.match(r"DocHistory/VersionLog\d+$", s, re.I)) for s in hwp.cfb.streams())
+    from .. import signature as SIG
+
+    if SIG.present(hwp.cfb):
+        warnings.append("전자 서명 정보는 옮기지 않았습니다(원본 .hwp에는 남습니다).")
     kept = "옮기지 않았습니다(원본 .hwp에는 남습니다)."
     warnings += [f"{what} {kept}" for n, what in (
         (params, f"개체 {params}개의 추가 설정(하이퍼링크 등)은 형식을 몰라"),

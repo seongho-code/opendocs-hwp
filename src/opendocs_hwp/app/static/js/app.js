@@ -64,6 +64,7 @@ import { setupLabelsUi } from './labels.js';
 import { setupCompareUi } from './compare.js';
 import { setupPrivacyUi, privacyNotice } from './privacy.js';
 import { setupHistoryUi } from './history.js';
+import { setupScriptUi, securityNotice, securityTab, askRemoveSignature, SIGNATURE_CHOICE } from './security.js';
 import { setupStyleIoUi } from './styleio.js';
 import { setupDocFieldsUi } from './docfields.js';
 import { setupXrefUi } from './xref.js';
@@ -480,13 +481,13 @@ function showBanner(text) {
 // A document from the server is put in the editor: `tab` is its entry in the tab bar (js/doctabs.js, which has already made it the
 // shown one and set `state.info`). Everything of the document that was shown before is left behind in its own tab.
 function applyPayload(payload, tab) {
-  Object.assign(state.info, { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null });
+  Object.assign(state.info, { id: payload.id, name: payload.name, path: payload.path, format: payload.format, saveFormat: payload.saveFormat, privacy: payload.privacy || null, signature: !!payload.signature });
   const lock = payload.distribution || null;  // 배포용 문서: read-only, with the restrictions the file declares
   editor.resetForNewTab();
   editor.readOnly = !!lock;
   editor.noCopy = !!lock && !lock.copyAllowed;
   editor.noPrint = !!lock && !lock.printAllowed;
-  showBanner(payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy));
+  showBanner([payload.notice || (lock && lock.notice) || privacyNotice(payload.privacy), securityNotice(payload)].filter(Boolean).join(' '));
   editor.docId = payload.id;
   editor.fileFormat = payload.saveFormat;
   editor.filePath = payload.path || '';  // for 파일 경로 fields (js/docfields.js)
@@ -609,18 +610,25 @@ async function save(path = null, opts = {}) {
       ? call('POST', `/api/doc/${state.info.id}/history/save`, { ...body, description: opts.version.description, author: opts.version.author })
       : call('POST', `/api/doc/${state.info.id}/save`, body));
     let res;
-    try {
-      res = await send();
-    } catch (err) {
-      if (!String(err.message).includes(TRACK_CHOICE)) throw err;
-      const choice = await askTrackChoice();
-      if (!choice) return null;
-      // the editor takes the choice too, so the file and the screen agree (one undo step)
-      if (choice === 'final') editor.acceptChanges('all'); else editor.rejectChanges('all');
-      doc = editor.doc;
-      body.model = editor.serialize();
-      body.trackChanges = choice;
-      res = await send();
+    for (;;) { // the server may ask two things first: what to do with tracked changes, and with a signature
+      try {
+        res = await send();
+        break;
+      } catch (err) {
+        const message = String(err.message);
+        if (message.includes(SIGNATURE_CHOICE) && !body.signature) {
+          if (!await askRemoveSignature()) return null;
+          body.signature = 'remove';
+        } else if (message.includes(TRACK_CHOICE) && !body.trackChanges) {
+          const choice = await askTrackChoice();
+          if (!choice) return null;
+          // the editor takes the choice too, so the file and the screen agree (one undo step)
+          if (choice === 'final') editor.acceptChanges('all'); else editor.rejectChanges('all');
+          doc = editor.doc;
+          body.model = editor.serialize();
+          body.trackChanges = choice;
+        } else throw err;
+      }
     }
     Object.assign(state.info, { name: res.name, path: res.path, saveFormat: res.saveFormat });
     hostRecent(res.path);
@@ -634,6 +642,8 @@ async function save(path = null, opts = {}) {
     // styles were deleted: the ids above them moved, so the document is read again
     if (res.styleMap) show(await call('GET', `/api/doc/${state.info.id}`));
     state.info.privacy = res.privacy || null;
+    if (state.info.signature && !res.signature) showBanner(privacyNotice(res.privacy));
+    state.info.signature = !!res.signature;
     if (!editor.readOnly && (res.privacy || document.getElementById('doc-banner').textContent.startsWith('개인 정보 보안'))) showBanner(privacyNotice(res.privacy));
     if (res.warnings?.length) toast(`${res.name}에 저장했습니다. 옮기지 못했거나 근사한 내용 ${res.count}건:${lossList(res)}`, 'warn');
     else toast(`${res.name}에 저장했습니다.`);
@@ -1003,7 +1013,9 @@ setupDocFieldsUi({ editor, toast });
 setupXrefUi({ editor, toast });
 setupIndexUi({ editor, toast });
 setupTableFormulaUi({ editor, toast });
-setupDocInfoUi({ editor, $, name: () => state.info?.name || '' });
+setupDocInfoUi({ editor, $, name: () => state.info?.name || '', security: () => securityTab(() => call('POST', `/api/doc/${state.info.id}/security`, {})) });
+editor.notify = toast;
+setupScriptUi({ editor, toast, call, getInfo: () => state.info });
 const viewUi = setupViewUi({ editor, $, toast });
 const autosaveUi = setupAutosaveUi({ editor, call, getInfo: () => state.info, toast, $ });
 window.autosaveUi = autosaveUi;
