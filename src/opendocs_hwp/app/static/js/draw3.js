@@ -61,6 +61,68 @@ function select(id, options, value) {
   return s;
 }
 
+// The connection points of a rect {x, y, w, h}: top, left, bottom, right.
+const sidePoints = r => [[r.x + r.w / 2, r.y], [r.x, r.y + r.h / 2], [r.x + r.w / 2, r.y + r.h], [r.x + r.w, r.y + r.h / 2]];
+
+// Why an object cannot go into a group (null: it can).
+function groupRefusal(it) {
+  const sh = it.shape;
+  if (it.inline) return '글자처럼 취급하는 개체는 묶을 수 없습니다. 개체 속성에서 "글자처럼 취급"을 끄고 묶으세요.';
+  if (!(it.kind === 'picture' || (it.kind === 'shape' && sh && GROUPABLE.has(sh.type)))) return '도형, 글상자, 그림만 묶을 수 있습니다.';
+  if (it.caption) return '캡션이 있는 개체는 캡션을 지우고 묶으세요.';
+  if (it.locked) return '보호된 개체는 묶을 수 없습니다.';
+  if (sh?.text?.link || it.dropcap) return '연결된 글상자나 첫 글자 장식은 묶을 수 없습니다.';
+  return null;
+}
+
+// A paragraph list moved into or out of a group: its paragraphs are the same ones, the list itself is a new one.
+function listCopy(l) {
+  const { key: _, tmp: __, ...rest } = l;
+  return { ...rest, tmp: M.newTmp() };
+}
+
+// A shape model with every text box's list number passed through `f` (in the order of the lists).
+function renumberText(sh, f) {
+  const out = { ...sh };
+  if (sh.children) out.children = sh.children.map(c => renumberText(c, f));
+  if (sh.text) out.text = { ...sh.text, list: f(sh.text.list) };
+  return out;
+}
+
+// What the screen draws for an object placed at `at` in a new group; `own`: its lists' numbers in the group.
+function childModel(it, at, own) {
+  const moved = m => [m[0], m[1], m[2] + at[0], m[3], m[4], m[5] + at[1]];
+  if (it.kind === 'picture') {
+    const orig = it.orig && it.orig[0] && it.orig[1] ? it.orig : [it.width, it.height];
+    const turned = (it.angle || it.flipH || it.flipV) && it.m;
+    const m = turned ? it.m : [it.width / orig[0], 0, 0, 0, it.height / orig[1], 0];
+    const { lists: _, ...item } = it;
+    return { type: 'pic', src: it.src, orig, m: moved(m), ...(it.crop ? { crop: it.crop, imgDim: it.imgDim } : {}), item };
+  }
+  return { ...renumberText(it.shape, j => own[j]), oid: it.oid, m: moved(it.shape.m || IDENTITY) };
+}
+
+// Where an object with the matrix `mat` (own coordinates -> the group's box) stands on its own: its bounding box, the
+// matrix into it and, when it is turned or flipped, angle and size before turning (as app/grouping.py place()).
+export function placement(mat, [ow, oh], flat = false) {
+  const pts = [[0, 0], [ow, 0], [ow, oh], [0, oh]].map(([x, y]) => matApply(mat, x, y));
+  const x = Math.min(...pts.map(q => q[0]));
+  const y = Math.min(...pts.map(q => q[1]));
+  const width = Math.max(Math.round(Math.max(...pts.map(q => q[0])) - x), flat ? 0 : 1);
+  const height = Math.max(Math.round(Math.max(...pts.map(q => q[1])) - y), flat ? 0 : 1);
+  const [a, b, c, d, e, f] = mat;
+  const sx = Math.hypot(a, d);
+  const sy = Math.hypot(b, e);
+  let angle = 0, flipH = false, flipV = false;
+  if (sx > 1e-9 && sy > 1e-9 && Math.abs(a * b + d * e) <= 1e-4 * sx * sy) {
+    const flip = a * e - b * d < 0;
+    angle = (Math.round((flip ? Math.atan2(-d, -a) : Math.atan2(d, a)) * 180 / Math.PI) + 360) % 360;
+    flipH = flip;
+    if (angle === 180) [angle, flipH, flipV] = [0, !flip, true];
+  }
+  return { x, y, width, height, m: [a, b, c - x, d, e, f - y], angle, flipH, flipV, cur: [Math.round(ow * sx), Math.round(oh * sy)] };
+}
+
 const key = o => `${o.list}#${String(o.para).padStart(6, '0')}#${String(o.item).padStart(6, '0')}`;
 
 const methods = {
@@ -330,40 +392,92 @@ const methods = {
   // Recompute the end points of a connect line from the objects it is attached to.
   routeConnector(k) {
     const sh = k.shape;
-    const rect = this.objectRect(k.c);
-    if (!rect || !rect.home) return false;
-    const end = (ref, fallback) => {
+    const ends = this.connectorEnds(k);
+    if (!ends) return false;
+    const at = (ref, fallback) => {
       if (!ref) return fallback;
       const target = [...M.indexOf(this.doc).ctrls.keys()].map(c => this.itemOf(c)).find(x => x?.oid === ref.ref && x.kind === 'shape');
       const r = target && this.objectRect(target.c);
-      if (!r) return fallback;
-      const i = ref.idx % 4;
-      return [[r.x + r.w / 2, r.y], [r.x, r.y + r.h / 2], [r.x + r.w / 2, r.y + r.h], [r.x + r.w, r.y + r.h / 2]][i];
+      if (!r || r.pageIndex !== ends.rect.pageIndex) return fallback;
+      return sidePoints(r)[ref.idx % 4];
     };
+    return this.setConnectorEnds(k.c, at(sh.start, ends.a), at(sh.end, ends.b));
+  },
+
+  // The end points of a connect line in page units: {a, b, rect}.
+  connectorEnds(k) {
+    const sh = k.shape;
+    const rect = this.objectRect(k.c);
+    if (!rect || !rect.home) return null;
     const m = sh.m || IDENTITY;
-    const a0 = matApply(m, ...sh.points[0]);
-    const b0 = matApply(m, ...sh.points[1]);
-    const A = end(sh.start, [rect.x + a0[0], rect.y + a0[1]]);
-    const B = end(sh.end, [rect.x + b0[0], rect.y + b0[1]]);
+    const page = p => {
+      const [x, y] = matApply(m, ...p);
+      return [rect.x + x, rect.y + y];
+    };
+    const [p0, p1] = sh.points || [[0, 0], sh.orig || [rect.w, rect.h]];
+    return { a: page(p0), b: page(p1), rect };
+  },
+
+  // Put the ends of a connect line at the page points A and B (and, with `refs`, attach them: {start, end}).
+  setConnectorEnds(ctrl, A, B, refs = null) {
+    const patch = this.connectorPatch(ctrl, A, B, refs);
+    return patch ? this.setObject(ctrl, patch) : false;
+  },
+
+  connectorPatch(ctrl, A, B, refs = null) {
+    const k = this.itemOf(ctrl);
+    const ends = k && this.connectorEnds(k);
+    if (!ends) return null;
+    const near = (p, q) => Math.abs(p[0] - q[0]) < 1 && Math.abs(p[1] - q[1]) < 1;
+    const relinked = refs && (JSON.stringify(refs.start) !== JSON.stringify(k.shape.start || null)
+      || JSON.stringify(refs.end) !== JSON.stringify(k.shape.end || null));
+    if (near(A, ends.a) && near(B, ends.b)) return relinked ? { shapeSet: refs } : null;
     const x0 = Math.min(A[0], B[0]);
     const y0 = Math.min(A[1], B[1]);
     const w = Math.round(Math.abs(B[0] - A[0]));
-    const hh = Math.round(Math.abs(B[1] - A[1]));
-    if (w === k.width && hh === k.height && Math.abs(x0 - rect.x) < 1 && Math.abs(y0 - rect.y) < 1) return false;
-    // the matrix after the resize (the same factors as setObject uses); the points are put through its inverse
-    const kw = k.width ? w / k.width : 1;
-    const kh = k.height ? hh / k.height : 1;
-    const m2 = [m[0] * kw, m[1] * kw, m[2] * kw, m[3] * kh, m[4] * kh, m[5] * kh];
-    const det = m2[0] * m2[4] - m2[1] * m2[3];
-    if (Math.abs(det) < 1e-9) return false;
-    const inv = (px, py) => {
-      const dx = px - m2[2];
-      const dy = py - m2[5];
-      return [Math.round((m2[4] * dx - m2[1] * dy) / det), Math.round((-m2[3] * dx + m2[0] * dy) / det)];
+    const h2 = Math.round(Math.abs(B[1] - A[1]));
+    if (!w && !h2) return null;
+    const rel = p => [Math.min(Math.max(Math.round(p[0] - x0), 0), w), Math.min(Math.max(Math.round(p[1] - y0), 0), h2)];
+    // the new line is given in its own box: no scale or turn left over
+    return { width: w, height: h2, pos: this.offsetsFor(ends.rect, x0, y0), ...(k.angle ? { angle: 0, flipH: false, flipV: false } : {}),
+      shapeSet: { orig: [w, h2], m: [...IDENTITY], points: [rel(A), rel(B)], ctrl: [], ...(refs || {}) } };
+  },
+
+  // The end handle of the selected connect line under a client point: 0 (start), 1 (end) or null.
+  endHandleAt(item, clientX, clientY) {
+    const ends = item?.shape?.type === 'connectLine' && !item.inline && !item.angle && !this.readOnly && this.connectorEnds(item);
+    if (!ends) return null;
+    const r = this.pageEls[ends.rect.pageIndex].getBoundingClientRect();
+    const s = this.scale();
+    const k = [ends.a, ends.b].findIndex(p => Math.hypot(r.left + p[0] * s - clientX, r.top + p[1] * s - clientY) <= 8);
+    return k < 0 ? null : k;
+  },
+
+  // Drag one end of a connect line; near a connection point of an object it snaps and attaches to it.
+  beginEndDrag(item, which, e) {
+    const ends = this.connectorEnds(item);
+    const d = { ctrl: item.c, which, pageIndex: ends.rect.pageIndex, pts: [ends.a, ends.b], over: null, moved: false };
+    this.endDrag = d;
+    const move = ev => {
+      const q = this.pagePoint(ev.clientX, ev.clientY);
+      if (!q || q.pageIndex !== d.pageIndex) return;
+      if (!d.moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
+      d.moved = true;
+      const t = this.connectTarget(ev.clientX, ev.clientY);
+      d.over = t && t.item.c !== item.c ? { item: t.item, rect: t.rect, pt: this.connectionPoint(t.rect, q.x, q.y) } : null;
+      d.pts[which] = d.over ? [d.over.pt[1], d.over.pt[2]] : [q.x, q.y];
+      this.paintSelection();
     };
-    const patch = { width: w, height: hh, pos: this.offsetsFor(rect, x0, y0),
-      shapeSet: { points: [inv(A[0] - x0, A[1] - y0), inv(B[0] - x0, B[1] - y0)], ctrl: [] } };
-    return this.setObject(k.c, patch);
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      this.endDrag = null;
+      const refs = { start: item.shape.start || null, end: item.shape.end || null };
+      refs[which ? 'end' : 'start'] = d.over ? { ref: d.over.item.oid, idx: d.over.pt[0] } : null;
+      if (!d.moved || !this.setConnectorEnds(d.ctrl, d.pts[0], d.pts[1], refs)) this.paintSelection();
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
   },
 
   // ------------------------------------------------------- selection of several --
@@ -507,18 +621,21 @@ const methods = {
 
   // ------------------------------------------------------------- group / ungroup --
 
-  // Group the objects of the multi-selection into one container shape. Returns its key or null.
+  // Group the objects of the multi-selection into one container shape. Returns its key or null. The objects themselves
+  // go to the server as `sources` (it moves their elements, text and picture data as they are: app/grouping.py); the
+  // `shape.children` here are what the screen draws.
   groupSelected() {
     const members = this.multiRects();
     if (members.length < 2) {
       this.toast?.('묶을 개체를 Shift를 누른 채 두 개 이상 고르세요.', 'error');
       return null;
     }
+    const keys = new Set(members.map(m => m.c));
     for (const m of members) {
-      const it = m.item;
-      const sh = it.shape;
-      if (it.kind !== 'shape' || it.inline || !sh || !GROUPABLE.has(sh.type) || sh.text || (it.lists || []).length) {
-        this.toast?.('글자처럼 취급하지 않는 그리기 개체(글상자·그림 제외)만 묶을 수 있습니다.', 'error');
+      const why = groupRefusal(m.item);
+      const at = M.indexOf(this.doc).ctrls.get(m.c);
+      if (why || keys.has(at.list.split(':')[0])) {
+        this.toast?.(why || '글상자 안의 개체는 그 글상자와 묶을 수 없습니다.', 'error');
         return null;
       }
       if (m.rect.pageIndex !== members[0].rect.pageIndex) {
@@ -530,19 +647,30 @@ const methods = {
     const gy = Math.min(...members.map(m => m.rect.y));
     const W = Math.round(Math.max(...members.map(m => m.rect.x + m.rect.w)) - gx);
     const H = Math.round(Math.max(...members.map(m => m.rect.y + m.rect.h)) - gy);
-    const host = members.slice().sort((a, b) => (a.item.zOrder || 0) - (b.item.zOrder || 0))[0];
-    const children = members.slice().sort((a, b) => (a.item.zOrder || 0) - (b.item.zOrder || 0)).map(m => {
-      const sh = m.item.shape;
-      const mat = sh.m || IDENTITY;
-      return { ...sh, oid: m.item.oid, m: [mat[0], mat[1], mat[2] + (m.rect.x - gx), mat[3], mat[4], mat[5] + (m.rect.y - gy)] };
+    const sorted = members.slice().sort((a, b) => (a.item.zOrder || 0) - (b.item.zOrder || 0));
+    const host = sorted[0];
+    const lists = [];
+    const sources = [];
+    const children = sorted.map((m, i) => {
+      const it = m.item;
+      const at = [m.rect.x - gx, m.rect.y - gy];
+      const own = (it.lists || []).map(l => {
+        lists.push(listCopy(l));
+        return lists.length - 1;
+      });
+      const { lists: _, ...source } = it;
+      sources.push(source);
+      return { ...childModel(it, at, own), from: i, at, lists: own };
     });
     const tmp = M.newTmp();
     const hostPos = host.item.pos || {};
     const offsets = this.offsetsFor(host.rect, gx, gy) || {};
     const group = {
       tmp, c: `~${tmp}`, cs: host.item.cs, kind: 'shape', inline: false, width: W, height: H, zOrder: this.nextZ(), outMargin: [0, 0, 0, 0],
-      oid: newOid(), pos: { ...hostPos, ...offsets, flowWithText: hostPos.flowWithText ?? true, allowOverlap: hostPos.allowOverlap ?? false },
-      shape: { type: 'container', orig: [W, H], m: [...IDENTITY], children },
+      oid: newOid(), pos: { ...hostPos, ...offsets, flowWithText: hostPos.flowWithText ?? true, allowOverlap: hostPos.allowOverlap ?? false,
+        textWrap: hostPos.textWrap || 'IN_FRONT_OF_TEXT', textFlow: hostPos.textFlow || 'BOTH_SIDES' },
+      shape: { type: 'container', orig: [W, H], m: [...IDENTITY], children }, sources,
+      ...(lists.length ? { lists } : {}),
     };
     const drops = new Map();
     for (const m of members) {
@@ -563,12 +691,12 @@ const methods = {
       doc = M.withPara(doc, at.list, at.para, { ...p, items, lines: null });
     }
     this.multi = [];
-    this.commit(doc, this.caretAt(doc, hostAt));
+    this.commit(doc, this.sel);
     this.selectObject(group.c);
     return group.c;
   },
 
-  // Ungroup a container: its children become floating shapes at their absolute places. Returns the new keys.
+  // Ungroup a container: its children become floating objects at their absolute places. Returns the new keys.
   ungroupSelected() {
     const sel = this.selectedObject();
     const g = sel?.item;
@@ -576,9 +704,10 @@ const methods = {
       this.toast?.('풀 묶음 개체를 먼저 고르세요.', 'error');
       return null;
     }
-    const ok = list => list.every(c => GROUPABLE.has(c.type) && !c.text && (c.type !== 'container' || ok(c.children || [])));
-    if (!ok(g.shape.children || [])) {
-      this.toast?.('글상자나 그림이 들어 있는 묶음은 풀 수 없습니다.', 'error');
+    const ok = list => list.every(c => (GROUPABLE.has(c.type) || c.type === 'pic') && (c.type !== 'container' || ok(c.children || [])));
+    if (!ok(g.shape.children || []) || g.caption || g.locked) {
+      this.toast?.(g.caption ? '캡션이 있는 묶음은 캡션을 지우고 푸세요.' : g.locked ? '보호된 개체는 풀 수 없습니다.'
+        : 'OLE 개체나 알 수 없는 개체가 들어 있는 묶음은 풀 수 없습니다.', 'error');
       return null;
     }
     const rect = this.objectRect(g.c);
@@ -590,20 +719,32 @@ const methods = {
     const z0 = this.nextZ();
     const made = (g.shape.children || []).map((child, k) => {
       const mat = matMul(cm, child.m || IDENTITY);
-      const [ow, oh] = child.orig || [0, 0];
-      const xs = [[0, 0], [ow, 0], [ow, oh], [0, oh]].map(([px, py]) => matApply(mat, px, py));
-      const bx = Math.min(...xs.map(p => p[0]));
-      const by = Math.min(...xs.map(p => p[1]));
-      const flat = child.type === 'line' || child.type === 'connectLine';
-      const w = Math.max(Math.round(Math.max(...xs.map(p => p[0])) - bx), flat ? 0 : 1);
-      const hh = Math.max(Math.round(Math.max(...xs.map(p => p[1])) - by), flat ? 0 : 1);
+      const p = placement(mat, child.orig || [0, 0], child.type === 'line' || child.type === 'connectLine');
       const tmp = M.newTmp();
-      const { oid, ...rest } = child;
-      const shape = { ...rest, m: [mat[0], mat[1], mat[2] - bx, mat[3], mat[4], mat[5] - by], honorMatrix: true };
-      return {
-        tmp, c: `~${tmp}`, cs: g.cs, kind: 'shape', inline: false, width: w, height: hh, zOrder: z0 + k, outMargin: [0, 0, 0, 0],
-        oid: newOid(), pos: { ...(g.pos || {}), ...this.offsetsFor(rect, rect.x + bx, rect.y + by) }, shape,
+      // the child's text boxes, in the order the server finds them
+      const lists = [];
+      const renumbered = renumberText(child, j => {
+        lists.push(listCopy(g.lists[j]));
+        return lists.length - 1;
+      });
+      const common = {
+        tmp, c: `~${tmp}`, cs: g.cs, inline: false, width: p.width, height: p.height, zOrder: z0 + k, outMargin: [0, 0, 0, 0],
+        oid: newOid(), pos: { ...(g.pos || {}), ...this.offsetsFor(rect, rect.x + p.x, rect.y + p.y) },
+        ...(p.angle || p.flipH || p.flipV ? { angle: p.angle, flipH: p.flipH, flipV: p.flipV, cur: p.cur } : {}),
       };
+      const { oid, from, at, item, lists: _, ...model } = renumbered;
+      let made1;
+      if (child.type === 'pic') {
+        const { c: _c, tmp: _t, pos: _p, angle: _a, flipH: _h, flipV: _v, cur: _u, m: _m, caption: _cap, ...kept } = item || {};
+        made1 = { ...kept, ...common, kind: 'picture', src: child.src, orig: child.orig, m: p.m,
+          ...(child.crop ? { crop: child.crop, imgDim: child.imgDim } : {}) };
+      } else {
+        made1 = { ...common, kind: 'shape', shape: { ...model, m: p.m, honorMatrix: true } };
+      }
+      // `base` is the object as taken out: what is changed before the next save is written on top of it
+      made1.origin = { group: g, path: [k], base: { ...made1 } };
+      if (lists.length) made1.lists = lists;
+      return made1;
     });
     const at = M.indexOf(this.doc).ctrls.get(g.c);
     const p = M.paragraphsOf(this.doc, at.list)[at.para];
@@ -620,6 +761,15 @@ const methods = {
   draw3Overlay(i) {
     let s = '';
     const pc = c => `class="${c}"`;
+    const sel = this.selectedObject();
+    const ends = sel?.item.shape?.type === 'connectLine' && !sel.item.inline && !sel.item.angle && !this.readOnly && this.connectorEnds(sel.item);
+    if (ends && ends.rect.pageIndex === i) {
+      const drag = this.endDrag;
+      const pts = drag ? drag.pts : [ends.a, ends.b];
+      if (drag) s += `<line ${pc('draw-preview')} x1="${pts[0][0]}" y1="${pts[0][1]}" x2="${pts[1][0]}" y2="${pts[1][1]}"/>`;
+      if (drag?.over) for (const [x, y] of sidePoints(drag.over.rect)) s += `<circle ${pc('conn-pt')} cx="${x}" cy="${y}" r="${5 / this.scale()}"/>`;
+      pts.forEach(([x, y], k) => { s += `<circle ${pc('conn-pt conn-end')} data-end="${k}" cx="${x}" cy="${y}" r="${5 / this.scale()}"/>`; });
+    }
     const d = this.poly;
     if (d && d.pageIndex === i) {
       const pts = [...d.pts, d.cur];
@@ -680,6 +830,12 @@ export function installDraw3(Editor) {
   });
   wrap('pictureMouseDown', base => function pictureMouseDown(e) {
     if (this.tool) return base.call(this, e);
+    const selected = this.selectedObject();
+    const end = selected && !(this.multi || []).length ? this.endHandleAt(selected.item, e.clientX, e.clientY) : null;
+    if (end !== null && !e.shiftKey) {
+      this.beginEndDrag(selected.item, end, e);
+      return true;
+    }
     const hit = this.objectAt(e.clientX, e.clientY);
     const multi = this.multi || [];
     const cur = this.selectedObject();
@@ -759,7 +915,98 @@ export function installDraw3(Editor) {
     }
     return base.call(this, e);
   });
-  dialogHooks.push(shadowRows);
+  dialogHooks.push(shadowRows, arcRows, textArtRows, connectorRows);
+}
+
+const FONT_STYLES = [['REGULAR', '보통'], ['BOLD', '굵게'], ['ITALIC', '기울임'], ['BOLD_ITALIC', '굵은 기울임']];
+const ALIGNS = [['LEFT', '왼쪽'], ['CENTER', '가운데'], ['RIGHT', '오른쪽']];
+const before = (rows, extra) => {
+  const at = rows.findIndex(r => r.querySelector?.('#od-line-on'));
+  rows.splice(at < 0 ? rows.length : at, 0, ...extra);
+};
+
+// 호의 종류
+function arcRows(editor, item, rows) {
+  if (item.shape?.type !== 'arc') return null;
+  const was = item.shape.arcType || 'NORMAL';
+  before(rows, [row('호의 종류', select('od-arc', ARC_TYPES, was))]);
+  return {
+    read(q) {
+      const arcType = q('od-arc').value;
+      if (arcType === was) return {};
+      // a slice or a chord is filled, like a new one (the fill rows of the dialog still apply)
+      const fill = arcType !== 'NORMAL' && !item.shape.fill && !q('od-fill-on')?.checked ? { fill: { color: '#FFFFFF' } } : {};
+      return { shapeSet: { arcType }, ...fill };
+    },
+  };
+}
+
+// 글맵시 설정
+function textArtRows(editor, item, rows) {
+  if (item.shape?.type !== 'textart' || !item.shape.textart) return null;
+  const ta = item.shape.textart;
+  const shapes = TEXTART_PRESETS.some(([v]) => v === ta.textShape) ? TEXTART_PRESETS : [...TEXTART_PRESETS, [ta.textShape, ta.textShape]];
+  const align = ALIGNS.some(([v]) => v === ta.align) ? ALIGNS : [...ALIGNS, [ta.align, ta.align]];
+  before(rows, [
+    row('글', h('input', { id: 'od-ta-text', type: 'text', value: ta.text, maxlength: '200', class: 'wide' })),
+    row('글꼴', h('input', { id: 'od-ta-font', type: 'text', value: ta.fontName, maxlength: '60', class: 'wide' })),
+    row('글맵시 모양', select('od-ta-shape', shapes, ta.textShape)),
+    row('글꼴 스타일', select('od-ta-style', FONT_STYLES, ta.fontStyle)),
+    row('정렬', select('od-ta-align', align, ta.align)),
+    row('줄 간격 (%)', num('od-ta-line', ta.lineSpacing, { min: 0, max: 1000, step: 1, class: 'num small' }),
+      h('label', { class: 'inline' }, '글자 간격 (%)', num('od-ta-char', ta.charSpacing, { min: 0, max: 1000, step: 1, class: 'num small' }))),
+  ]);
+  return {
+    read(q) {
+      const whole = (id, was) => Math.max(0, Math.min(1000, Math.round(Number(q(id).value) || was)));
+      const next = { ...ta, text: q('od-ta-text').value, fontName: q('od-ta-font').value.trim() || ta.fontName,
+        textShape: q('od-ta-shape').value, fontStyle: q('od-ta-style').value, align: q('od-ta-align').value,
+        lineSpacing: whole('od-ta-line', ta.lineSpacing), charSpacing: whole('od-ta-char', ta.charSpacing) };
+      if (!next.text.trim()) {
+        editor.toast?.('글맵시에 넣을 글을 입력하세요.', 'error');
+        return {};
+      }
+      if (next.textShape !== ta.textShape) next.pts = textArtCorners(next.textShape, ...(item.shape.orig || [item.width, item.height]));
+      return JSON.stringify(next) === JSON.stringify(ta) ? {} : { shapeSet: { textart: next } };
+    },
+  };
+}
+
+// 연결선: the kind, where each end is on the page and what it is attached to
+function connectorRows(editor, item, rows) {
+  if (item.shape?.type !== 'connectLine') return null;
+  const sh = item.shape;
+  const ends = !item.inline && editor.connectorEnds(item);
+  const extra = [row('연결선 종류', select('od-conn', CONNECT_TYPES, sh.connType || 'STRAIGHT_NOARROW'))];
+  const names = ['start', 'end'];
+  if (ends) {
+    [[ends.a, '시작점'], [ends.b, '끝점']].forEach(([p, label], k) => {
+      extra.push(row(`${label} (쪽에서, mm)`, h('label', { class: 'inline' }, '가로', num(`od-end${k}-x`, mm(p[0]), { class: 'num small' })),
+        h('label', { class: 'inline' }, '세로', num(`od-end${k}-y`, mm(p[1]), { class: 'num small' })),
+        ...(sh[names[k]] ? [h('label', { class: 'inline' }, h('input', { id: `od-end${k}-free`, type: 'checkbox' }), ' 연결 끊기')] : [])));
+    });
+  }
+  before(rows, extra);
+  return {
+    read(q) {
+      const patch = {};
+      const connType = q('od-conn').value;
+      const set = connType !== sh.connType ? { connType } : {};
+      if (ends) {
+        const refs = { start: sh.start || null, end: sh.end || null };
+        const pts = [ends.a, ends.b].map((p, k) => {
+          const x = Number(q(`od-end${k}-x`).value);
+          const y = Number(q(`od-end${k}-y`).value);
+          const typed = x !== mm(p[0]) || y !== mm(p[1]);
+          if (typed || q(`od-end${k}-free`)?.checked) refs[names[k]] = null; // an end placed by hand is attached to nothing
+          return typed ? [x * MM, y * MM] : p;
+        });
+        Object.assign(patch, editor.connectorPatch(item.c, pts[0], pts[1], refs) || {});
+      }
+      if (Object.keys(set).length || patch.shapeSet) patch.shapeSet = { ...patch.shapeSet, ...set };
+      return patch;
+    },
+  };
 }
 
 // The 그림자 row of the properties dialog.
