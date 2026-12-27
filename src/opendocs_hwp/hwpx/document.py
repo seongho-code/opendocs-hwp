@@ -35,7 +35,9 @@ from .picture import HWPUNIT_PER_PIXEL_96DPI, PictureNode, image_info
 from .section import (
     PAGE_NUMBER_POSITIONS,
     AutoNumber,
+    CaptionNode,
     HeaderFooterNode,
+    HiddenCommentNode,
     PageNumber,
     PageSetup,
     ParagraphNode,
@@ -200,6 +202,20 @@ class Paragraph:
             container.add_paragraph(text, **options)
         return container
 
+    def add_hidden_comment(self) -> ParagraphContainer:
+        """Attach a hidden comment (숨은 설명) after the current end of this paragraph."""
+        node = HiddenCommentNode()
+        self._last_run().content.append(node)
+        return ParagraphContainer(self._doc, node.paragraphs)
+
+    def add_caption(self, side: str = "bottom", *, width: int = 8504, gap: int = 850) -> ParagraphContainer:
+        """Caption the picture or table last placed in this paragraph; add its paragraphs to the result."""
+        for run in reversed(self._node.runs):
+            for item in reversed(run.content):
+                if isinstance(item, (PictureNode, TableNode)):
+                    return self._doc._caption(item, side, width, gap)
+        raise ValueError("the paragraph has no picture or table to caption")
+
     def add_footnote(self, text: str = "", **options) -> "Note":
         """Attach a footnote (각주) after the current end of this paragraph."""
         return self._add_note("footnote", text, options)
@@ -291,6 +307,10 @@ class Table:
     def merge(self, row1: int, col1: int, row2: int, col2: int) -> Cell:
         """Merge the rectangle from (row1, col1) to (row2, col2), inclusive."""
         return Cell(self._doc, self._node.merge(row1, col1, row2, col2))
+
+    def add_caption(self, side: str = "bottom", *, width: int = 8504, gap: int = 850) -> ParagraphContainer:
+        """Set the caption (side: left/right/top/bottom); add its paragraphs to the result."""
+        return self._doc._caption(self._node, side, width, gap)
 
     def set_header_rows(self, count: int) -> None:
         """Mark the first ``count`` rows as 제목 행 (repeated on every page)."""
@@ -388,6 +408,7 @@ class HwpxDocument(ParagraphContainer):
         header_rows: int = 0,
         align: str | None = None,
         treat_as_char: bool | None = None,
+        into: ParagraphContainer | None = None,
     ) -> Table:
         """Append a table in its own paragraph.
 
@@ -395,7 +416,8 @@ class HwpxDocument(ParagraphContainer):
         text width) evenly. ``data`` fills cells row by row. ``align`` places
         the table (left/center/right). ``treat_as_char`` keeps the table on one
         page like a character; by default it is used only when the table is
-        short enough to fit on a page.
+        short enough to fit on a page. ``into`` puts the table in a cell, header
+        or note instead of the body.
         """
         if rows < 1 or cols < 1:
             raise ValueError("a table needs at least one row and one column")
@@ -420,7 +442,7 @@ class HwpxDocument(ParagraphContainer):
                 table.cells[(r, c)] = CellNode(r, c, widths[c], border_fill_id=border_id, header=r < header_rows)
 
         para_options = {"align": align} if align else {}
-        holder = self.add_paragraph(**para_options)
+        holder = (self if into is None else into).add_paragraph(**para_options)
         holder._last_run().content.append(table)
         proxy = Table(self, table)
         for r in range(rows):
@@ -463,6 +485,12 @@ class HwpxDocument(ParagraphContainer):
         self.sections[-1].page_number = PageNumber(pos, format.upper(), side_char)
 
     # -- internals ----------------------------------------------------------
+
+    def _caption(self, node: "PictureNode | TableNode", side: str, width: int, gap: int) -> ParagraphContainer:
+        if side.upper() not in ("LEFT", "RIGHT", "TOP", "BOTTOM"):
+            raise ValueError("side must be 'left', 'right', 'top' or 'bottom'")
+        node.caption = CaptionNode(side.upper(), width, gap)
+        return ParagraphContainer(self, node.caption.paragraphs)
 
     def _body_height(self) -> int:
         page = self.page

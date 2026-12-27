@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import struct
 import threading
+import time
+import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 
 import pytest
@@ -18,6 +22,8 @@ from opendocs_hwp.hwp5.document import HwpFile
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.editor import HwpxFile
 from opendocs_hwp.hwpx.validate import validate_hwpx
+
+HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 
 
 def png(width: int = 4, height: int = 2) -> bytes:
@@ -186,19 +192,166 @@ def test_header_footer_and_footnote():
         assert needle in text
 
 
-def test_nested_table_in_a_cell_is_flattened_with_a_warning():
-    inner = B.table([(0, 0, 1000, 500, [B.Para(["안"])]), (1000, 0, 1000, 500, [B.Para(["쪽"])])])
+def both_formats(data: bytes) -> tuple[HwpxFile, HwpFile, list]:
+    """Convert to HWPX and on to HWP 5.0, both valid."""
+    doc, warnings = to_document(data)
+    hwpx, hwp = doc.to_bytes(), doc.to_hwp_bytes()
+    assert validate_hwpx(hwpx) == [] and validate_hwp(hwp) == []
+    return HwpxFile.open(hwpx), HwpFile.open(hwp), warnings
+
+
+def section_xml(hx: HwpxFile) -> ET.Element:
+    with zipfile.ZipFile(io.BytesIO(hx.to_bytes())) as z:
+        return ET.fromstring(z.read("Contents/section0.xml"))
+
+
+def texts(el: ET.Element) -> str:
+    return "".join("".join(t.itertext()) for t in el.iter(HP + "t"))
+
+
+def two_cells(width: int = 3000) -> list:
+    return [(0, 0, width, 500, [B.Para(["가"])]), (width, 0, width, 500, [B.Para(["나"])])]
+
+
+@pytest.mark.parametrize("pos, side", [(0, "BOTTOM"), (1, "TOP")])
+def test_table_and_picture_captions(pos, side):
+    number = B.fixed(18, struct.pack("<HH", 4, 7))  # [스펙] table 53: 표 번호 7
+    data = B.build([
+        B.Para([B.table(two_cells(), caption=[B.Para(["표 ", number, " 제목"])], caption_pos=pos)]),
+        B.Para([B.picture("A.PNG", 3600, 1800, caption=[B.Para(["그림 설명"])], caption_pos=pos)]),
+    ], images={"A.PNG": ("PNG", png())})
+    hx, hwp, warnings = both_formats(data)
+    assert warnings == []
+    root = section_xml(hx)
+    for tag, text in (("tbl", "표  제목"), ("pic", "그림 설명")):
+        cap = root.find(f".//{HP}{tag}/{HP}caption")
+        assert cap.get("side") == side and texts(cap) == text
+    auto = root.find(f".//{HP}tbl/{HP}caption//{HP}autoNum")
+    assert auto.get("numType") == "TABLE" and auto.get("num") == "7"
+    assert "제목" in hwp.text and "그림 설명" in hwp.text
+
+
+@pytest.mark.parametrize("kind", [1, 2, 3])
+def test_captions_of_text_boxes_equations_and_buttons_are_kept(kind):
+    cells = [(0, 0, 3000, 500, [B.Para(["속"])])]
+    hx, _, _ = both_formats(B.build([B.Para([B.table(cells, kind=kind, caption=[B.Para(["상자 설명"])])])]))
+    assert "속" in hx.text + texts(section_xml(hx)) and "상자 설명" in texts(section_xml(hx))
+
+
+def test_caption_of_a_picture_that_cannot_be_converted_is_kept():
+    data = B.build([B.Para([B.picture("MISSING.BMP", 100, 100, kind=0, caption=[B.Para(["남는 설명"])])])])
+    hx, _, warnings = both_formats(data)
+    assert "남는 설명" in hx.text and any("MISSING.BMP" in w for w in warnings)
+
+
+def test_hidden_comment():
+    data = B.build([B.Para(["앞", B.hidden_comment([B.Para(["숨은 말"]), B.Para(["둘째"])]), "뒤"])])
+    hx, hwp, warnings = both_formats(data)
+    assert warnings == []
+    comment = section_xml(hx).find(f".//{HP}hiddenComment")
+    assert [texts(p) for p in comment.iter(HP + "p")] == ["숨은 말", "둘째"]
+    back = HwpxFile.open(hwp.to_hwpx())
+    assert texts(section_xml(back).find(f".//{HP}hiddenComment")) == "숨은 말둘째"
+
+
+def test_tables_inside_cells_headers_and_notes_stay_tables():
+    inner = B.table(two_cells(1000), caption=[B.Para(["안쪽 설명"])])
     outer = B.table([(0, 0, 4000, 800, [B.Para(["바깥 ", inner])])])
-    out, warnings = convert_ex(B.build([B.Para([outer])]))
-    assert validate_hwpx(out) == []
-    assert any("표" in w for w in warnings)
-    assert "안\t쪽" in HwpxFile.open(out).text
+    data = B.build([
+        B.Para([outer]),
+        B.Para([B.header_footer([B.Para([B.table(two_cells())])])]),
+        B.Para(["본문", B.footnote([B.Para([B.table(two_cells())])])]),
+    ])
+    hx, _, warnings = both_formats(data)
+    assert warnings == []
+    root = section_xml(hx)
+    assert len(list(root.iter(HP + "tbl"))) == 4
+    nested = root.find(f".//{HP}tc//{HP}tbl")
+    assert texts(nested.find(HP + "caption")) == "안쪽 설명"
+
+
+def grid_cells(rows: int, cols: int) -> list:
+    return [(c * 100, r * 100, 100, 100, [B.Para([f"{r}.{c}"])]) for r in range(rows) for c in range(cols)]
+
+
+def test_a_table_over_4096_cells_is_still_a_table():
+    hx, _, warnings = both_formats(B.build([B.Para([B.table(grid_cells(520, 10))])]))
+    tbl = section_xml(hx).find(f".//{HP}tbl")
+    assert warnings == [] and (tbl.get("rowCnt"), tbl.get("colCnt")) == ("520", "10")
+    assert "519.9" in hx.text
+
+
+@pytest.mark.parametrize("cells", [
+    grid_cells(2, 300),  # more columns than 한글 takes
+    [(i * 100, i * 100, 100, 100, [B.Para([f"{i}.{i}"])]) for i in range(150)],  # 150 cells claiming 22,500 places
+    [(0, 0, 100, 100, [B.Para(["0.0"])]), (0, 0, 100, 100, [B.Para(["0.1"])])],  # one on top of the other
+])
+def test_a_refused_table_is_kept_as_lines_with_a_warning(cells):
+    cells = [*cells[:-1], (*cells[-1][:4], [B.Para(["끝 ", B.hidden_comment([B.Para(["칸 설명"])])])])]
+    hx, _, warnings = both_formats(B.build([B.Para([B.table(cells, caption=[B.Para(["표 이름"])])])]))
+    root = section_xml(hx)
+    assert root.find(f".//{HP}tbl") is None and any("탭으로 나눈" in w for w in warnings)
+    text = texts(root)
+    for needle in ("0.0", "끝", "표 이름", "칸 설명"):
+        assert needle in text
+
+
+def test_hostile_grids_are_cheap():
+    # thousands of cells that all claim nearly the whole grid, and cells on a diagonal (a grid of their square)
+    big = [(i % 100, i // 100, 20000, 20000, [B.Para(["x"])]) for i in range(3000)]
+    diagonal = [(i * 10, i * 10, 10, 10, [B.Para(["y"])]) for i in range(3000)]
+    data = B.build([B.Para([B.table(big)]), B.Para([B.table(diagonal)])])
+    start = time.time()
+    convert_ex(data)
+    assert time.time() - start < 20
+
+
+def test_many_small_tables_cannot_each_claim_a_large_grid():
+    few = [(i * 10, i * 10, 10, 10, [B.Para(["y"])]) for i in range(32)]  # 32 cells claiming 1,024 places
+    doc, warnings = to_document(B.build([B.Para([B.table(few)]) for _ in range(60)], compress=True))
+    tables = section_xml(HwpxFile.open(doc.to_bytes())).findall(f".//{HP}tbl")
+    assert 0 < len(tables) <= 25 and any("탭으로 나눈" in w for w in warnings)
+
+
+def test_deeply_nested_lists_fail_cleanly():
+    para = B.Para(["바닥"])
+    for _ in range(200):
+        para = B.Para([B.hidden_comment([para])])
+    with pytest.raises(R.Hwp3Error):
+        convert_ex(B.build([para]))
+
+
+def test_special_characters_with_data_do_not_derail_the_paragraph():
+    cross = bytes([1]) + bytes(39) + struct.pack("<HI", 4, 0) + B.hchars("3쪽")  # [스펙] table 63
+    data = B.build([B.Para(["가", B.reserved(5, bytes(46)), "나", B.reserved(6, bytes(34)), "다", B.reserved(29, cross), "라",
+                            B.fixed(23, B.hchars("o1\0")), "마"]), B.Para(["다음 문단"])])
+    hx, _, warnings = both_formats(data)
+    assert hx.text.splitlines() == ["가나다3쪽라o1마", "다음 문단"]
+    assert len(warnings) == 4
+
+
+def test_every_loss_is_said_once():
+    line = (struct.pack("<HIH", 14, 0, 14), bytes(84))
+    shape = B.para_shape(columns=2, border=1)
+    hf = lambda text: B.header_footer([B.Para([text])])
+    data = B.build([B.Para(["a", line, line, ("그림자", B.char_shape()[:26] + b"\x10" + bytes(4))], pshape=shape),
+                    B.Para([hf("첫 머리말")]), B.Para([hf("둘째 머리말")]),
+                    B.Para([B.fixed(19, bytes(4)), B.fixed(25, bytes(2)), "b"])])
+    _, warnings = convert_ex(data)
+    assert len(warnings) == len(set(warnings)) == 7, warnings
+
+
+def test_a_page_break_before_a_table_or_picture_is_kept():
+    data = B.build([B.Para(["앞"]), B.Para([B.table(two_cells())], page_break=True),
+                    B.Para([B.picture("A.PNG", 100, 100)], page_break=True)], images={"A.PNG": ("PNG", png())})
+    paras = section_xml(hwpx_of(data)).findall(HP + "p")
+    assert [p.get("pageBreak") for p in paras] == ["0", "1", "1"]
 
 
 def test_unknown_special_characters_are_skipped_by_their_length():
-    reserved = struct.pack("<HIH", 3, 6, 3) + b"abcdef"  # code 3, n=6 bytes of payload (3 hchars)
-    data = B.build([B.Para(["앞", (reserved, b""), "뒤"])])
-    assert hwpx_of(data).text == "앞뒤"
+    data = B.build([B.Para(["앞", B.reserved(3, b"abcdefg"), "뒤"])])  # only the 8-byte header counts as characters
+    out, warnings = convert_ex(data)
+    assert HwpxFile.open(out).text == "앞뒤" and any("알 수 없는" in w for w in warnings)
 
 
 def test_corrupt_and_unsupported_files():
@@ -269,3 +422,43 @@ def test_editor_opens_hwp3_as_a_new_unsaved_hwpx_document(server, tmp_path):
     assert res["saveFormat"] == "hwpx"
     assert "옛 문서 본문" in HwpxFile.open((tmp_path / "옛글-변환.hwpx").read_bytes()).text
     assert path.read_bytes() == original  # the original is never touched
+
+
+def test_editor_keeps_captions_and_hidden_comments_on_save(server, tmp_path):
+    path = tmp_path / "old.hwp"
+    path.write_bytes(B.build([B.Para(["앞", B.hidden_comment([B.Para(["숨은 말"])])]),
+                              B.Para([B.table(two_cells(), caption=[B.Para(["표 설명"])])])]))
+    for name in ("new.hwpx", "new.hwp"):
+        doc = server.session.open(str(path))
+        server.session.save(doc, server.session.payload(doc)["model"], str(tmp_path / name))
+        blob = (tmp_path / name).read_bytes()
+        hx = HwpxFile.open(blob if name.endswith("x") else HwpFile.open(blob).to_hwpx())
+        root = section_xml(hx)
+        assert texts(root.find(f".//{HP}hiddenComment")) == "숨은 말"
+        assert texts(root.find(f".//{HP}tbl/{HP}caption")) == "표 설명"
+
+
+def test_cell_alignment_lines_and_diagonals():
+    # [스펙] table 42: byte 19 centre, 20-23 left/right/top/bottom line, 25 diagonal
+    looks = {0: {19: 0, 20: 0, 21: 2, 22: 3, 23: 4, 25: 1}, 1: {25: 2}}
+    doc, warnings = to_document(B.build([B.Para([B.table(two_cells(), looks=looks)])]))
+    assert warnings == [] and validate_hwp(doc.to_hwp_bytes()) == []
+    with zipfile.ZipFile(io.BytesIO(doc.to_bytes())) as z:
+        head = ET.fromstring(z.read("Contents/header.xml"))
+        section = ET.fromstring(z.read("Contents/section0.xml"))
+    fills = {el.get("id"): el for el in head.iter() if el.tag.endswith("}borderFill")}
+    first, second = section.iter(HP + "tc")
+    assert [c.find(HP + "subList").get("vertAlign") for c in (first, second)] == ["TOP", "CENTER"]
+    a, b = (({el.tag.split("}")[1]: el for el in fills[c.get("borderFillIDRef")]}) for c in (first, second))
+    assert [a[k + "Border"].get("type") for k in ("left", "right", "top", "bottom")] == ["NONE", "SOLID", "DOT",
+                                                                                       "DOUBLE_SLIM"]
+    assert a["rightBorder"].get("width") == "0.4 mm"
+    assert (a["backSlash"].get("type"), a["slash"].get("type")) == ("CENTER", "NONE")
+    assert (b["backSlash"].get("type"), b["slash"].get("type")) == ("NONE", "CENTER")
+
+
+@pytest.mark.parametrize("style, warned", [(0, False), (1, True)])
+def test_only_a_used_style_of_the_users_own_is_reported(style, warned):
+    # the file defines 바탕글 and 스타일1; only using the second is a loss
+    _, warnings = to_document(B.build([B.Para(["가"], style=style)], styles=2))
+    assert any("스타일" in w for w in warnings) == warned and len(warnings) == int(warned)

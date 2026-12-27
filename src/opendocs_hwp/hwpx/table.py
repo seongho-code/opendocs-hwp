@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .section import ParagraphNode, WriteContext, sub_list
+from .section import CaptionNode, ParagraphNode, WriteContext, sub_list
 from .xmlwriter import Element
 
 MIN_CELL_HEIGHT = 282  # 1 mm, what 한글 uses for a fresh empty row
@@ -76,6 +76,7 @@ class TableNode:
     out_margin: tuple[int, int, int, int] = (0, 0, 0, 0)
     cells: dict[tuple[int, int], CellNode] = field(default_factory=dict)  # anchor cells only
     covered: set[tuple[int, int]] = field(default_factory=set)
+    caption: CaptionNode | None = None
 
     @property
     def col_count(self) -> int:
@@ -175,6 +176,8 @@ class TableNode:
         tbl.sub("hp:pos", pos)
         ol, orr, ot, ob = self.out_margin
         tbl.sub("hp:outMargin", {"left": ol, "right": orr, "top": ot, "bottom": ob})
+        if self.caption:
+            tbl.append(self.caption.to_element(ctx, self.width))
         il, ir, it, ib = self.in_margin
         tbl.sub("hp:inMargin", {"left": il, "right": ir, "top": it, "bottom": ib})
         for row in range(self.row_count):

@@ -76,6 +76,7 @@ class ParaShape:  # [스펙] table 13, 187 bytes
     shade: int = 0
     border: int = 0
     space_before: int = 0
+    columns: int = 1
 
     @classmethod
     def parse(cls, d: bytes) -> "ParaShape":
@@ -87,7 +88,7 @@ class ParaShape:  # [스펙] table 13, 187 bytes
                 continue
             tabs.append((kind, leader, pos))
         (before,) = struct.unpack_from("<H", d, 183)
-        return cls(left, right, indent, line, after, d[10], d[11], tabs, d[180], d[181], before)
+        return cls(left, right, indent, line, after, d[10], d[11], tabs, d[180], d[181], before, d[172])
 
 
 @dataclass
@@ -134,6 +135,8 @@ class Cell:
     borders: tuple
     shade: int
     paragraphs: list = field(default_factory=list)
+    center: bool = False  # text in the middle of the cell's height
+    diagonal: int = 0  # 1 \, 2 /, 3 both
 
 
 @dataclass
@@ -143,6 +146,7 @@ class Table:
     height: int
     cells: list
     caption: list = field(default_factory=list)
+    caption_pos: int = 0  # menu order 0-7
 
 
 @dataclass
@@ -154,6 +158,7 @@ class Picture:
     caption: list = field(default_factory=list)
     data: bytes = b""
     fmt: str = ""
+    caption_pos: int = 0
 
 
 @dataclass
@@ -170,11 +175,19 @@ class Note:
 
 
 @dataclass
+class Hidden:
+    """숨은 설명."""
+
+    paragraphs: list
+
+
+@dataclass
 class Simple:
     """A one-word control: ``kind`` is "pagenum", "date", "datecode" ..."""
 
     kind: str
     value: object = None
+    shape: CharShape = field(default_factory=CharShape)
 
 
 @dataclass
@@ -232,7 +245,24 @@ def is_hwp3(data: bytes) -> bool:
     return data[:24] == SIGNATURE[:24]  # "HWP Document File V3.00 "
 
 
-MAX_BODY = 512 * 1024 * 1024  # bytes a gzip body may inflate to
+MAX_BODY = 512 * 1024 * 1024  # bytes a compressed body may inflate to
+MAX_DEPTH = 32  # lists inside lists (table in a cell in a table ...); hostile nesting must not overflow the stack
+
+# Special characters whose content is not carried over. [스펙] table 31 names them.
+_LOST = {
+    5: "필드(누름틀·계산식·문서 정보)는 안의 글자만 옮겼습니다",
+    6: "책갈피는 옮기지 않았습니다",
+    19: "새 번호로 시작 지정은 옮기지 않았습니다",
+    21: "홀수 쪽 시작·감추기 지정은 옮기지 않았습니다",
+    22: "메일 머지 표시는 옮기지 않았습니다",
+    23: "글자 겹침은 겹치지 않고 나란히 옮겼습니다",
+    25: "차례 표시는 옮기지 않았습니다",
+    26: "찾아보기 표시는 옮기지 않았습니다",
+    28: "개요 번호·글머리표는 옮기지 않았습니다",
+    29: "상호 참조는 연결 없이 글자만 옮겼습니다",
+}
+_LOST_BLOCKS = {2: "OLE 개체는 옮기지 않았습니다", 3: "하이퍼텍스트(연결)는 옮기지 않았습니다",
+                6: "배경 그림은 옮기지 않았습니다"}
 
 
 def _decompress(blob: bytes) -> bytes:
@@ -250,23 +280,29 @@ def _decompress(blob: bytes) -> bytes:
 
 
 class _Reader:
-    # How the end-of-list paragraph (nchars == 0) is laid out is not stated exactly [추정]: the spec says the
-    # header is 43 bytes (+187 with a paragraph shape). The variants are tried in this order.
+    # The end-of-list paragraph (nchars == 0) is 43 bytes, header and character shape ("char") [관찰: a 한글 97
+    # file in LibreOffice's tests, and its reader]. The spec's "43 or 230" left room for the other two, which stay
+    # as fallbacks.
     END_VARIANTS = ("char", "short", "full")
 
     def __init__(self, doc: Hwp3Document, buf: _Buf, end_variant: str) -> None:
         self.doc = doc
         self.b = buf
         self.end_variant = end_variant
+        self.depth = 0
 
     # -- paragraphs --
 
     def para_list(self) -> list[Para]:
+        if self.depth >= MAX_DEPTH:
+            raise Hwp3Error("paragraph lists are nested too deeply")
+        self.depth += 1
         paras: list[Para] = []
         prev: ParaShape | None = None
         while True:
             para = self.paragraph(prev)
             if para is None:
+                self.depth -= 1
                 return paras
             prev = para.shape
             paras.append(para)
@@ -349,13 +385,12 @@ class _Reader:
             flush()
             self.block(code, para, shape)
             return 3
-        if code == 5:  # [스펙] 10.1 field code: dword n, hchar, n bytes
-            n = b.u32()
-            b.skip(2)
-            b.skip(n)
-            return 3 + n // 2
-        fixed = {6: 40, 7: 82, 8: 94, 18: 6, 19: 6, 20: 6, 21: 6, 22: 22, 23: 8, 24: 4, 25: 4, 26: 244, 28: 62,
-                 30: 2, 31: 2}
+        if code in _LOST:
+            self.doc.warnings.append(_LOST[code])
+        fixed = {7: 82, 8: 94, 18: 6, 19: 6, 20: 6, 21: 6, 22: 22, 23: 8, 24: 4, 25: 4, 26: 244, 28: 62, 30: 2, 31: 2}
+        if code == 6:  # [스펙] table 36: dword 34, code, 34 bytes
+            b.skip(40)
+            return 3
         if code in fixed:
             raw = b.take(fixed[code])
             n = fixed[code] // 2
@@ -363,6 +398,8 @@ class _Reader:
                 text.append("-")
             elif code in (30, 31):
                 text.append(" ")
+            elif code == 23:  # [스펙] table 58: up to 3 characters on top of each other
+                text.extend(charset.hchar(c) for c in struct.unpack_from("<3H", raw, 0) if c >= 32)
             elif code == 20:
                 flush()
                 para.items.append(Simple("pagenum", struct.unpack_from("<HH", raw, 0)))
@@ -372,13 +409,19 @@ class _Reader:
                                                        struct.unpack_from("<4H", raw, 80), struct.unpack_from("<2H", raw, 88))))
             elif code == 18:
                 flush()
-                para.items.append(Simple("autonum", struct.unpack_from("<HH", raw, 0)))
+                para.items.append(Simple("autonum", struct.unpack_from("<HH", raw, 0), shape))
             return n
-        # [스펙] 10 table 32: reserved codes carry dword n, hchar, n bytes
+        # [스펙] table 32: field code (5), cross reference (29) and the reserved codes carry dword n, hchar, n
+        # bytes. Only the 4 words of that header count towards the paragraph's length [관찰: LibreOffice].
+        if code not in _LOST:
+            self.doc.warnings.append("알 수 없는 특수 문자는 건너뛰었습니다")
         n = b.u32()
         b.skip(2)
-        b.skip(n)
-        return 3 + n // 2
+        data = b.take(n)
+        if code == 29 and n >= 46 and data[0] == 1:  # [스펙] table 63: a use of the reference shows this text
+            size = min(struct.unpack_from("<H", data, 40)[0], n - 46) // 2
+            text.append(charset.hchars(struct.unpack_from(f"<{size}H", data, 46)))
+        return 3
 
     # -- controls with data --
 
@@ -392,8 +435,8 @@ class _Reader:
             b.skip(84)  # [스펙] 10.8 line: not converted
             self.doc.warnings.append("선(그리기 선)은 변환하지 않았습니다")
         elif code == 15:
-            b.skip(8)  # [스펙] 10.9 hidden comment: dropped
-            self.para_list()
+            b.skip(8)  # [스펙] 10.9: 8 reserved bytes, then the comment's paragraphs
+            para.items.append(Hidden(self.para_list()))
         elif code == 16:
             info = b.take(10)
             para.items.append(HeaderFooter(info[8] == 1, info[9], self.para_list()))
@@ -407,18 +450,17 @@ class _Reader:
         info = b.take(84)  # [스펙] table 40
         kind, ncells = struct.unpack_from("<HH", info, 78)[0], struct.unpack_from("<H", info, 80)[0]
         width, height = struct.unpack_from("<HH", info, 42)
-        if ncells > 5000:
-            raise Hwp3Error("implausible cell count")
         cells = []
         for _ in range(ncells):
             c = b.take(27)  # [스펙] table 42
             x, y, w, h, _text_height, cell_height = struct.unpack_from("<6H", c, 4)
             cells.append(Cell((c[0], c[1]), x, y, w, h, cell_height, struct.unpack_from("<H", c, 2)[0],
-                              tuple(c[20:24]), c[24]))
+                              tuple(c[20:24]), c[24], center=c[19] != 0, diagonal=c[25] & 3))
         for cell in cells:
             cell.paragraphs = self.para_list()
         caption = self.para_list()
-        return Table(kind, width, height, cells, caption)
+        (caption_pos,) = struct.unpack_from("<H", info, 70)
+        return Table(kind, width, height, cells, caption, caption_pos)
 
     def picture(self) -> Picture:
         b = self.b
@@ -428,7 +470,7 @@ class _Reader:
         kind = info[74]
         name = charset.kchars(info[83:339])
         b.skip(extra)  # additional info: hypertext or, for drawing objects, the object list
-        pic = Picture(kind, name, width, height)
+        pic = Picture(kind, name, width, height, caption_pos=struct.unpack_from("<H", info, 70)[0])
         pic.caption = self.para_list()
         return pic
 
@@ -480,6 +522,8 @@ def _read_extra(b: _Buf, doc: Hwp3Document) -> bool:
         if ident == 0 and length == 0:
             return True
         body = b.take(min(length, b.left))
+        if ident in _LOST_BLOCKS:
+            doc.warnings.append(_LOST_BLOCKS[ident])
         if ident == 1 and len(body) >= 32:  # embedded image: name[16], format[16], data
             name = body[:16].split(b"\x00")[0].decode("latin-1")
             fmt = body[16:32].split(b"\x00")[0].decode("latin-1")
