@@ -207,7 +207,7 @@ HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다.
 
 - 개체 하이퍼링크(`href`). 스펙 4.3.8은 `CTRL_DATA`에 하이퍼링크 정보를 둔다고만 하고 항목 ID가 없습니다.
 - 구역의 줄 번호 설정(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, hwplib도 `secd`의 해당 비트·남는 바이트를 해석하지 않으며, 샘플의 `secd` 남는 바이트는 모두 0입니다. 문단 모양의 "줄 번호에서 제외"(`suppressLineNumbers`)는 `PARA_SHAPE` 속성2 bit 6으로 옮깁니다 [참조 구현: hwplib].
-- 글상자 연결(`linkListNextIDRef`), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
+- 글상자 연결(`linkListNextIDRef`; 글은 모두 첫 글상자에 남음, editor-notes.md), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
 
 ### OLE 개체와 차트
 
