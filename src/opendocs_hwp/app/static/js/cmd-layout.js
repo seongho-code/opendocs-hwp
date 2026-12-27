@@ -7,7 +7,7 @@ export const MENUS = [
   { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
     'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
-    'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.pastespecial', 'edit.clearctrl'] },
+    'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.hanja', 'edit.hangul', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
     { label: '확대 배율', items: ['view.zoom.50', 'view.zoom.75', 'view.zoom.100', 'view.zoom.125', 'view.zoom.150', 'view.zoom.200', '-',
       'view.zoom.page', 'view.zoom.fit', 'view.zoom.two', 'view.zoom.multi'] },
@@ -21,7 +21,7 @@ export const MENUS = [
     'insert.drawlib', 'insert.drawlib.save',
     { label: '양식 개체', items: ['insert.form.check', 'insert.form.radio', 'insert.form.button', 'insert.form.edit',
       'insert.form.combo', 'insert.form.list', 'insert.form.scroll'] },
-    '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'insert.date', 'insert.field', 'insert.xref', 'insert.indexmark', '-',
+    '-', 'insert.link', 'insert.bookmark', 'insert.click', 'insert.comment', '-', 'insert.charmap', 'edit.hanja', 'edit.hangul', 'insert.date', 'insert.field', 'insert.xref', 'insert.indexmark', '-',
     { label: '메모', items: ['insert.memo', 'memo.edit', 'memo.delete', '-', 'memo.prev', 'memo.next', 'view.memos'] },
     'insert.dutmal', 'insert.compose', { label: '상용구', items: ['insert.boilerplate.add', 'insert.boilerplate'] }, '-',
     'insert.footnote', 'insert.endnote', '-', 'insert.toc', 'insert.tocrefresh', 'insert.index', 'insert.indexrefresh', '-', 'field.refresh', '-', 'insert.file'] },

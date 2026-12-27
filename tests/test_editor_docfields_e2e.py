@@ -253,9 +253,9 @@ def test_fields_refresh_on_open_and_by_command(server, chrome, tmp_path, hwp):
     save_now(chrome, page)
     assert "1999-01-01" not in para_text(read(path, hwp), 1)
 
-    # the command (F9 and the menu) makes them again, in one undo step
+    # the command (Ctrl+F9 / ⌘F9 and the menu) makes them again, in one undo step
     set_field_text(chrome, 0, "1999-01-01")
-    chrome.key("F9")
+    page.key("F9", mod=True)
     assert computed(chrome)[0]["text"] != "1999-01-01"
     chrome.js("editor.undo(); 1")
     assert computed(chrome)[0]["text"] == "1999-01-01"
