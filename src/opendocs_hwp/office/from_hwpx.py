@@ -405,9 +405,12 @@ class _Reader:
             key = f"n{nid}"
             if key not in doc.lists:
                 el = self.head.numberings.get(nid)
-                if el is None:
+                if el is None and nid != 0:
                     return None, 0
                 levels = []
+                if el is None:  # 한글's own numbering: 1. / 1.1. / 1.1.1. ... [관찰: 한글 뷰어]
+                    levels = [ir.ListLevel("decimal", "".join(f"%{i}." for i in range(1, k + 1)), 1) for k in range(1, 11)]
+                    el = ET.Element("numbering")
                 for ph in sorted(el.findall("{%s}paraHead" % HH), key=lambda e: _int(e.get("level"))):
                     text = (ph.text or "").strip()
                     fmt = _NUM_FORMATS.get(ph.get("numFormat", "DIGIT"), "decimal")
@@ -453,7 +456,7 @@ class _Reader:
         sec = ir.Section()
         sec_pr = _first(root, "secPr", HP)
         if sec_pr is not None:
-            self.outline_id = _int(sec_pr.get("outlineShapeIDRef"), 1) or 1
+            self.outline_id = _int(sec_pr.get("outlineShapeIDRef"), 1)
             pp = sec_pr.find("{%s}pagePr" % HP)
             if pp is not None:
                 w, h = _int(pp.get("width"), sec.page.width), _int(pp.get("height"), sec.page.height)

@@ -1474,7 +1474,7 @@ class Hwp5Adapter:
         check_unique_keys(model)
         check_furniture(model)
         marks.check_model(model, self.mark_names)
-        secs.check_model(model, self.page_base)
+        secs.check_model(model, self.page_base, getattr(self, "bare_sections", frozenset()))
         MP.check_model(model, "hwp")
         NOTES.check_model(model, self.note_base)
         for k, s in enumerate(model["sections"]):  # not written (no known place); the server converts with it

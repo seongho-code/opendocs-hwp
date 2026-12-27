@@ -53,3 +53,7 @@ ROOT_PREFIXES: tuple[tuple[str, str], ...] = (
 def root_namespace_attrs() -> dict[str, str]:
     """The full ``xmlns:*`` block Hancom puts on every main XML root."""
     return {f"xmlns:{prefix}": uri for prefix, uri in ROOT_PREFIXES}
+
+#: the root tag of a master page part: ``hm:masterPage``, or a bare ``masterPage`` as 한글 also writes it
+#: [관찰: hwpxlib error_20250808, error_20260806]
+MASTER_PAGE_TAGS = ("{%s}masterPage" % HM, "masterPage")

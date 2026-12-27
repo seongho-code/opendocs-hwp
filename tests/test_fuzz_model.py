@@ -24,6 +24,7 @@ from fuzz_lib import (
     validate,
 )
 from fuzz_ops import random_ops
+from opendocs_hwp.app import savecheck
 from opendocs_hwp.app.server import ApiError, load
 from opendocs_hwp.hwp5.to_hwpx import convert as hwp_to_hwpx
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
@@ -48,7 +49,8 @@ def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = 
             problems.append(f"{where}: refused: {exc}")
             break
         out = c.path.read_bytes()
-        errors = validate(out, c.format)
+        # a sample may come with problems 한글 accepts (dangling next styles): the save must only add none
+        errors = savecheck.refusals(out, data)
         if errors:
             problems.append(f"{where}: validator: {errors[:3]}")
         again = load(out)

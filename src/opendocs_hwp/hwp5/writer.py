@@ -574,7 +574,7 @@ class DocInfoWriter:
         if kind in (HEADING["NUMBER"], HEADING["BULLET"]):
             ids = self.numbering_id if kind == HEADING["NUMBER"] else self.bullet_id
             ref = heading.get("idRef")
-            number_ref = ids(ref, 0 if ref == "0" else None)  # [관찰] 한글 writes idRef="0": no numbering chosen
+            number_ref = ids(ref, 0 if ref == "0" else None)  # [관찰] 0 is 한글's own numbering (1. / 1.1. ...)
         line_type = LINE_SPACING.get(spacing.get("type", "PERCENT"), 0) if spacing is not None else 0
         line_value = _int(spacing.get("value"), 160) if spacing is not None else 160
         attr1 |= min(line_type, 2)  # the 한글 2007 field knows three kinds

@@ -38,6 +38,14 @@ export function levelsOf(preset) {
   }));
 }
 
+// Numbering 0: 한글's own, which no file defines: 1. / 1.1. / 1.1.1. ... Paragraphs of type NUMBER with id 0 and outline
+// paragraphs of a section whose outline numbering is 0 share it and its counters [관찰: 한글 뷰어, HWPX and HWP].
+const BUILTIN = { id: 0, start: 1, levels: Array.from({ length: 10 }, (_, k) => ({
+  level: k + 1, start: 1, align: 'LEFT', numFormat: 'DIGIT', format: Array.from({ length: k + 1 }, (_x, i) => `^${i + 1}.`).join(''),
+  textOffset: 50, textOffsetPercent: true, charShape: null, autoIndent: true, widthAdjust: 0, useInstWidth: true,
+})) };
+export const numberingOf = (doc, id) => doc.numberings?.[id] || (id === 0 ? BUILTIN : null);
+
 // A new numbering made of `levels` (see app/numbering.py); its id.
 export function addNumbering(doc, levels, start = 1) {
   if (!doc.numberings) doc.numberings = {};

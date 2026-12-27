@@ -1029,7 +1029,7 @@ class HwpxAdapter:
         check_unique_keys(model)
         check_furniture(model)
         marks.check_model(model, self.mark_names)
-        secs.check_model(model, self.page_base)
+        secs.check_model(model, self.page_base, getattr(self, "bare_sections", frozenset()))
         MP.check_model(model, "hwpx")
         NOTES.check_model(model, self.note_base)
         for k, s in enumerate(model["sections"]):
@@ -1074,7 +1074,9 @@ class HwpxAdapter:
                     final.append(sections[index])
                     new_keys.append(keys[index])
             for si, (section, sec) in enumerate(zip(final, model["sections"])):
-                if self._apply_container(section.root, sec["paragraphs"]):
+                # a section that came without any paragraph stays without one
+                if (sec["paragraphs"] or section.root.find(HP + "p") is not None) \
+                        and self._apply_container(section.root, sec["paragraphs"]):
                     self.file.package.mark_dirty(section.name)
                     self.file._sections_changed = True
                 if si in reflow:  # a column definition changed: 한글 lays the paragraphs from there out again
@@ -1082,7 +1084,7 @@ class HwpxAdapter:
                         for cache in p.findall(HP + "linesegarray"):
                             p.remove(cache)
                     self.file.package.mark_dirty(section.name)
-                if "page" in sec and secs.hwpx_write_page(section.root, sec["page"]):
+                if "page" in sec and secs.hwpx_write_page(section.root, sec["page"], self.page_base.get(new_keys[si])):
                     self.file.package.mark_dirty(section.name)
                 if "grid" in sec and secs.hwpx_write_grid(section.root, sec["grid"]):
                     # 줄/글자 격자 changed: 한글 lays every paragraph of the section out again

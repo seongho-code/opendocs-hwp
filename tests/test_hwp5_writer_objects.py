@@ -643,7 +643,7 @@ def test_a_value_no_field_holds_is_refused_in_korean():
         convert(BOX.replace('left="4294967295"', 'left="70000"'))
 
 
-def test_outline_and_numbering_zero_mean_none():
+def test_outline_and_numbering_zero_stay_zero():
     doc = HwpxDocument()
     doc.add_paragraph("MARK")
     buf = io.BytesIO()

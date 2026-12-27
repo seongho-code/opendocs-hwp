@@ -122,20 +122,26 @@ def plan_styles(model: dict, old: list[dict], para_ids: set[int], char_ids: set[
     if len(alive) > MAX_STYLES:
         raise EditError(f"a document can have at most {MAX_STYLES} styles")
     alive_ids = {e["id"] for e in alive}
+
+    def dangled(e: dict) -> bool:
+        """The next style the file itself already named without having it: 한글 opens such files, so it is kept."""
+        i = e["id"]
+        return i < len(old) and e["next"] == old[i]["next"] and not (isinstance(e["next"], int) and 0 <= e["next"] < len(old))
+
     for i in sorted(changed - deleted):
         e = entries[i]
         if not _text_ok(e.get("name"), False):
             raise EditError(f"bad style name {e.get('name')!r}")
         if not _text_ok(e.get("engName", ""), True):
             raise EditError(f"bad English style name {e.get('engName')!r}")
-        if not _int_in(e.get("next"), 0, 255) or e["next"] not in alive_ids:
+        if not dangled(e) and (not _int_in(e.get("next"), 0, 255) or e["next"] not in alive_ids):
             raise EditError(f"style {e['name']!r} has an unknown next style {e.get('next')!r}")
         if not _int_in(e.get("paraShape"), 0, 65535) or e["paraShape"] not in para_ids:
             raise EditError(f"style {e['name']!r} has an unknown paragraph shape {e.get('paraShape')!r}")
         if not _int_in(e.get("charShape"), 0, 65535) or e["charShape"] not in char_ids:
             raise EditError(f"style {e['name']!r} has an unknown character shape {e.get('charShape')!r}")
     for e in alive:  # unchanged styles may not point at a deleted one either
-        if e["next"] not in alive_ids:
+        if e["next"] not in alive_ids and not dangled(e):
             raise EditError(f"style {e['name']!r} still has the deleted style {e['next']} as its next style")
     names: dict[str, list[int]] = {}
     for e in alive:
@@ -243,7 +249,7 @@ def hwp5_apply_styles(ad, plan: StylePlan, bump: Callable[[int, int], None]) -> 
     changed = False
     new_recs: dict[int, R.Record] = {}
     for e in plan.entries:
-        nxt = plan.map[e["next"]]
+        nxt = plan.map.get(e["next"], e["next"])
         kind_byte = 0 if e["type"] == "PARA" else 1
         if e["id"] < plan.count_old:
             r = recs[where[e["id"]]]

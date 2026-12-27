@@ -23,6 +23,9 @@ from ..docir import (Box, Br, Cell, Doc, Equation, Image, Link, ListInfo, Note, 
 Binary = Callable[[str], "tuple[bytes, str]"]
 
 MAX_DEPTH = 24
+#: numbering 0 is 한글's own, which no file defines: 1. / 1.1. / 1.1.1. ... [관찰: 한글 뷰어] (js/lists.js numberingOf)
+BUILTIN_NUMBERING = {"id": 0, "start": 1, "levels": [
+    {"level": k, "start": 1, "numFormat": "DIGIT", "format": "".join(f"^{i}." for i in range(1, k + 1))} for k in range(1, 11)]}
 TRACKED_WARNING = "변경 내용 추적 문서는 최종본으로 내보냈습니다(삭제한 내용은 빼고 넣은 내용은 남겼습니다)"
 TRACKED_FAILED = "변경 내용 추적을 정리하지 못해 삭제한 내용이 결과에 들어 있을 수 있습니다"
 SAFE_SCHEMES = ("http:", "https:", "mailto:", "ftp:")
@@ -296,7 +299,7 @@ class Walker:
         if typ not in ("NUMBER", "OUTLINE"):
             return None
         nid = self.section.get("outline") if typ == "OUTLINE" else h.get("id")
-        num = lookup(self.numberings, nid)
+        num = lookup(self.numberings, nid) or (BUILTIN_NUMBERING if nid == 0 else None)
         levels = num.get("levels") if isinstance(num, dict) else None
         if not isinstance(levels, list) or not levels:
             return None

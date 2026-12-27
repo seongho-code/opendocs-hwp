@@ -6,6 +6,7 @@
 
 import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth, spaceEm } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
+import { numberingOf } from './lists.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
 import { hasMarks, itemStates, displayFor, hidesParaMark, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
 
@@ -174,7 +175,7 @@ function numberingPass(doc, env) {
       return;
     }
     const id = h.type === 'OUTLINE' ? sec.outline : h.id;
-    const num = doc.numberings[id];
+    const num = numberingOf(doc, id);
     if (!num || !num.levels.length) return;
     const level = Math.min(h.level || 0, num.levels.length - 1);
     let c = ctr.get(id);

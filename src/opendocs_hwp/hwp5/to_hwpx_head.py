@@ -465,7 +465,7 @@ class Head:
         level = struct.unpack_from("<I", d, 54)[0] if len(d) >= 58 else attr1 >> 25 & 7
         kind = attr1 >> 23 & 3
         heading = pick(list(HEADING), kind, "heading kind")
-        if kind == 2 and number_ref > self.n_numbering:  # 0: no numbering chosen
+        if kind == 2 and number_ref > self.n_numbering:  # 0: 한글's own numbering
             raise R.HwpError(f"PARA_SHAPE {k} refers to numbering {number_ref}, which does not exist")
         if kind == 3 and not 1 <= number_ref <= self.n_bullet:
             raise R.HwpError(f"PARA_SHAPE {k} refers to bullet {number_ref}, which does not exist")

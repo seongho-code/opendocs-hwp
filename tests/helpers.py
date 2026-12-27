@@ -23,7 +23,8 @@ def parse_part(data: bytes, name: str) -> ET.Element:
 
 
 def rebuild_zip(data: bytes, *, replace: dict[str, bytes] | None = None, compress_mimetype: bool = False,
-                drop: tuple[str, ...] = ()) -> bytes:
+                drop: tuple[str, ...] = (),
+                add: dict[str, bytes] | None = None) -> bytes:
     """Copy a package, optionally replacing/dropping entries (to craft broken files)."""
     replace = replace or {}
     out = io.BytesIO()
@@ -37,4 +38,6 @@ def rebuild_zip(data: bytes, *, replace: dict[str, bytes] | None = None, compres
             if info.filename == "mimetype" and compress_mimetype:
                 new.compress_type = zipfile.ZIP_DEFLATED
             dst.writestr(new, payload)
+        for name, payload in (add or {}).items():
+            dst.writestr(name, payload)
     return out.getvalue()

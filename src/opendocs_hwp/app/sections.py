@@ -135,9 +135,25 @@ def assign_keys(ad, count: int) -> list[str]:
     return keys
 
 
+def _starts_with_secd(sec: dict) -> bool:
+    """[관찰] 한글-saved forms put the column definition before the section definition in the first paragraph
+    (cold, secd, ...): the section definition need only come among the leading controls, before any text."""
+    paragraphs = sec.get("paragraphs") or []
+    for it in (paragraphs[0]["items"] if paragraphs else []):
+        if "t" in it:
+            break
+        if it.get("kind") == "secd":
+            return True
+    return False
+
+
 def keyed(ad, key: str, sec: dict) -> dict:
     """The exported section with its key first; remembers its page for ``check_model``."""
     ad.page_base[key] = dict(sec["page"])
+    bare = ad.__dict__.setdefault("bare_sections", set())
+    bare.discard(key)
+    if not _starts_with_secd(sec):
+        bare.add(key)
     return {"key": key} | sec
 
 
@@ -195,9 +211,10 @@ def check_item(it: dict) -> None:
             raise EditError(f"a new {kind} needs the control it copies (from)")
 
 
-def check_model(model: dict, base: dict | None = None) -> None:
+def check_model(model: dict, base: dict | None = None, bare: set[str] = frozenset()) -> None:
     """Pages, new sections and where the new controls of this module may go. ``base`` maps section keys to the
-    pages as exported: a page that is as the file has it is not checked (an odd file is not the editor's fault)."""
+    pages as exported: a page that is as the file has it is not checked (an odd file is not the editor's fault).
+    ``bare`` names the sections that had no section definition when read: they need not get one."""
     for sec in model["sections"]:
         if "page" in sec and not (base and sec.get("key") in base and isinstance(sec["page"], dict)
                                   and same_page(base[sec["key"]], sec["page"])):
@@ -209,15 +226,8 @@ def check_model(model: dict, base: dict | None = None) -> None:
             lead = [it for it in paragraphs[0]["items"] if "t" not in it] if paragraphs else []
             if not any(it.get("kind") == "secd" and "c" not in it for it in lead):
                 raise EditError("a new section must start with a section definition")
-        # [관찰] 한글-saved forms put the column definition before the section definition in the first paragraph
-        # (cold, secd, ...): the section definition need only come among the leading controls, before any text.
-        lead = []
-        for it in (paragraphs[0]["items"] if paragraphs else []):
-            if "t" in it:
-                break
-            lead.append(it)
-        if not any(it.get("kind") == "secd" for it in lead):
-            raise EditError("a section's first paragraph must start with its section definition")
+        if not _starts_with_secd(sec) and sec.get("key") not in bare:
+            raise EditError("구역의 첫 문단은 구역 정의로 시작해야 합니다. 구역 정의를 지웠거나 그 앞에 내용을 넣었으면 되돌려 주세요.")
 
         def visit(paras: list[dict], top: bool) -> None:
             for p in paras:
@@ -270,12 +280,15 @@ def hwpx_sec_pr(root: ET.Element) -> ET.Element | None:
     return sec_pr if sec_pr is not None else root.find(f".//{HP}secPr")
 
 
-def hwpx_write_page(root: ET.Element, page: dict) -> bool:
-    """Write ``page`` into the section's ``hp:pagePr`` when it differs; True when something changed."""
+def hwpx_write_page(root: ET.Element, page: dict, base: dict | None = None) -> bool:
+    """Write ``page`` into the section's ``hp:pagePr`` when it differs; True when something changed.
+    ``base`` is the page the editor was given (the default one for a section without a page definition)."""
     sec_pr = hwpx_sec_pr(root)
     page_pr = sec_pr.find(HP + "pagePr") if sec_pr is not None else None
     if page_pr is None:
-        raise EditError("the section has no page definition")
+        if base is not None and isinstance(page, dict) and same_page(base, page):
+            return False
+        raise EditError("이 구역에는 쪽 설정이 없어 용지 설정을 바꿀 수 없습니다.")
     if isinstance(page, dict) and same_page(hwpx_page(page_pr), page):
         return False
     new = check_page(page)

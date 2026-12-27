@@ -10,7 +10,6 @@ scripts, OLE objects or the preview image).
 from __future__ import annotations
 
 import io
-import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -24,7 +23,6 @@ from . import xmltree
 from .package import MIMETYPE
 
 _OPF = "{%s}" % ns.OPF
-_SECTION_NAME = re.compile(r"(^|/)section\d+\.xml$", re.I)
 
 
 class HwpxError(ValueError):
@@ -223,17 +221,25 @@ class HwpxPackage:
         ]
 
     def section_names(self) -> list[str]:
-        """Section parts in reading order (spine order, XML items only). 한글 lists other XML parts in the spine too
-        (``Custom/bibliography.xml``), so a part not named ``sectionN.xml`` counts only if its root is ``hs:sec``."""
+        """Section parts in reading order (spine order, XML items only).
+
+        한글 may list other XML parts in the spine too [관찰: hwpxlib error_20240305_2022, Custom/bibliography.xml]:
+        an item not called ``section...`` counts only when its root is ``hs:sec``."""
         hpf = self.xml("Contents/content.hpf").root
         items = {m.id: m for m in self.manifest()}
         names = []
         for ref in hpf.iter(_OPF + "itemref"):
             item = items.get(ref.get("idref", ""))
-            if item and item.id != "header" and not item.id.startswith("masterpage") and "xml" in item.media_type and item.href in self \
-                    and (_SECTION_NAME.search(item.href) or self.xml(item.href).root.tag == "{%s}sec" % ns.HS):
-                names.append(item.href)
+            if item and item.id != "header" and not item.id.startswith("masterpage") and "xml" in item.media_type and item.href in self:
+                if item.id.startswith("section") or self._is_section(item.href):
+                    names.append(item.href)
         return names
+
+    def _is_section(self, name: str) -> bool:
+        try:
+            return self.xml(name).root.tag == "{%s}sec" % ns.HS
+        except Exception:  # noqa: BLE001 - a part that is not XML is no section
+            return False
 
     def header_name(self) -> str:
         for item in self.manifest():

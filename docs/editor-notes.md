@@ -2901,3 +2901,19 @@ Finder와 `open`이 주는 경로, 그리고 Foundation `Process`가 넘기는 �
   표준 설명대로 첫 번호로 읽고 씁니다(Word에서 확인 전).
 - 시험: `tests/test_editor_linenumber.py`, `tests/test_editor_linenumber_e2e.py`.
 
+## 저장 전 검사: 연 파일에 원래 있던 문제
+
+저장 전 검증(`hwpx/validate.py`, `hwp5/validate.py`)은 우리가 깨진 문서를 쓰지 않으려는 것입니다. 한글이 만들고 여는 파일에도
+검증기가 지적하는 것이 있어서, 편집기는 `app/savecheck.py`의 `refusals(결과, 원본…)`로 **원본에 없던 문제만** 거절합니다
+(저장, 배포용 저장, 문서마당에 저장, 끼워 넣기, 메일 머지, 문서 비교, 스타일 가져오기/내보내기). 원본이 다른 형식이면 결과 형식으로
+바꿔 검사한 것과 견줍니다. 없는 것을 가리키는 참조는 원본에 하나라도 있으면 같은 것이 늘어도 되고(붙여 넣은 문단), 그 밖의 문제는 원본의 개수까지만
+허용합니다. 라이브러리가 새로 만드는 문서(템플릿, 가져오기, 라벨)는 그대로 엄격하게 검사합니다.
+
+- [관찰: hwpxlib error_20230809_test] 문단 모양의 `heading type="NUMBER" idRef="0"`: 파일에 정의가 없는 한글의 내장 번호입니다. 한글 뷰어는
+  수준마다 1. / 1.1. / 1.1.1. …로 그리고, `outlineShapeIDRef="0"`인 구역의 개요 문단도 같은 번호를 이어서 셉니다(HWPX·HWP) [관찰: 한글 뷰어].
+  화면과 내보내기는 `lists.js`의 `numberingOf`(파이썬은 `export/walk.py`의 `BUILTIN_NUMBERING`)로 같은 모양을 씁니다. (`OUTLINE idRef="0"`은 구역의 개요 번호라는 보통 값입니다.)
+- [관찰: hwpxlib error_20260806] 없는 스타일을 가리키는 `nextStyleIDRef`: 그대로 둡니다. 스타일을 고칠 때도 막지 않습니다.
+- [관찰: hwpxlib error_20240305_2022] spine에 `Custom/bibliography.xml`처럼 구역이 아닌 XML이 있습니다. 루트가 `hs:sec`인 것만 구역입니다.
+- [관찰: hwpxlib error_20250808, error_20260806] 바탕쪽 파트는 manifest에만 있고 spine에는 없으며, 루트가 이름공간 없는 `masterPage`입니다.
+- [관찰: hwpxlib error_20250808] 문단 스타일과 글자 스타일의 이름이 같고(끼워 넣을 때 뒤의 것에 `(2)`), 탭 위치가 음수인 탭 정의가 있습니다(유지).
+- 구역 정의가 없이 온 구역, 문단이 없이 온 구역은 그대로 저장합니다 [추정: 한글이 이런 파일을 만드는 것은 보지 못함]. 있던 구역 정의를 지우면 거절합니다.
