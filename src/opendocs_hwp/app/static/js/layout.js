@@ -17,7 +17,7 @@ import { zoneRects } from './tables.js';
 import { numberLines, lineNumberEntries } from './linenumber.js';
 import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
-import { isVertical, upright, lineRect, thickOf } from './vertical.js';
+import { isVertical, fillsSquare, lineRect, thickOf } from './vertical.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
 const INVISIBLE = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'pageHiding', 'newNum', 'bookmark', 'fieldEnd']);
@@ -402,7 +402,7 @@ function atomsOf(p, env, width) {
           a.space = ch === ' ';
           a.cjk = isCJK(code);
           // 세로쓰기: an upright character takes its square, whatever its width is when it lies flat
-          if (env.vert && upright(ch, env.vert)) a.w = a.size + a.sp;
+          if (env.vert && fillsSquare(ch, env.vert)) a.w = a.size + a.sp;
         }
         atoms.push(a);
         off += len;
@@ -533,7 +533,9 @@ function lineMetrics(boxes, p, env, ps) {
 function prefixBox(prefix, env) {
   if (!prefix) return null;
   const shape = env.cs(prefix.cs);
-  const w = prefix.image ? drawSize(shape, 0) : textWidth(prefix.text, shape);
+  let w = prefix.image ? drawSize(shape, 0) : textWidth(prefix.text, shape);
+  // 세로쓰기: the characters of the number that take a full square (js/vertical.js)
+  if (env.vert && !prefix.image) for (const ch of prefix.text) if (fillsSquare(ch, env.vert)) w += shape.size - textWidth(ch, shape);
   const gap = prefix.gapUnits ?? shape.size * (prefix.gap ?? 50) / 100;
   const area = Math.max(0, w + (prefix.widthAdjust || 0));
   const dx = prefix.align === 'RIGHT' ? area - w : prefix.align === 'CENTER' ? (area - w) / 2 : 0;

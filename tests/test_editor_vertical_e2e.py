@@ -84,7 +84,8 @@ def test_letters_lie_or_stand_as_the_direction_says(server, chrome, tmp_path):
     table_document(path, False, ("VERTICALALL",), text="가 ABC 12 「나」(다)…、")
     Page(chrome, server, path)
     assert set("가ABC12나다、") <= set(turned_back(chrome))
-    assert set("「」()…") <= set(lying(chrome)) and not set("「」()…") & set(turned_back(chrome))
+    assert set("「」()") <= set(lying(chrome)) and not set("「」()") & set(turned_back(chrome))
+    assert "…" in turned_back(chrome)
 
 
 def test_a_horizontal_document_has_no_turned_text(server, chrome, tmp_path):
@@ -369,3 +370,33 @@ def test_a_page_is_turned_from_the_page_setup(server, chrome, tmp_path):
     chrome.js("editor.undo()")
     assert body_lines(chrome) == before
     assert chrome.errors() == []
+
+
+def test_the_glyphs_of_vertical_punctuation(server, chrome, tmp_path):
+    """What is drawn, as seen in the Hancom viewer; the text itself is not changed."""
+    path = tmp_path / "v.hwpx"
+    doc = HwpxDocument()
+    doc.add_paragraph("머리")
+    path.write_bytes(doc.to_bytes())
+    Page(chrome, server, path)
+    got = chrome.js("""(async () => {
+      const V = await import('/js/vertical.js');
+      const up = m => [...'.,…→=_;"\\'/（）〜：；，．-–—ー~:()[]<>〈〉《》【】「」『』“”‘’'].filter(c => V.upright(c, m)).join('');
+      return {glyphs: [...'.,“”‘’'].map(V.verticalGlyph).join(''), lying: up(V.VERTICAL), standing: up(V.VERTICAL_ALL)};
+    })()""")
+    assert got == {"glyphs": "。、『』「」", "lying": ".,（）〜：；，．", "standing": ".,…→=_;\"'/（）〜：；，．"}
+
+
+def test_a_full_stop_takes_a_square_and_stays_a_full_stop(server, chrome, tmp_path):
+    path = tmp_path / "v.hwpx"
+    table_document(path, False, ("VERTICAL",), text="3.14 “가”")
+    Page(chrome, server, path)
+    assert "。" in turned_back(chrome) and "." not in turned_back(chrome) + lying(chrome)
+    assert "『" in lying(chrome) and "』" in lying(chrome)
+    cell = cells(chrome)[0]["list"]
+    width = chrome.js(f"""(async () => {{ const L = await import('/js/layout.js');
+      const b = L.indexLines(editor.layout).byPara.get('{cell}#0')[0].line.boxes;
+      return [b[1].w / b[1].size, b[0].w < b[0].size, b[5].w / b[5].size]; }})()""")
+    assert width == [1, True, 1]
+    assert "3.14 “가”" in chrome.js(f"""(async () => {{ const M = await import('/js/model.js');
+      return M.paragraphsOf(editor.doc, '{cell}')[0].items.map(i => i.t || '').join(''); }})()""")

@@ -13,7 +13,7 @@ import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 import { decoratePicture, fillImage } from './picfx.js';
 import { hasMarks, paraMarkState, displayFor } from './trackmodel.js';
-import { upright, uprightOffset, localEntry, turnMatrix } from './vertical.js';
+import { upright, uprightOffset, verticalGlyph, isReplaced, fillsSquare, localEntry, turnMatrix } from './vertical.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -214,14 +214,15 @@ function renderLine(e, env, page, ctx) {
       // a picture bullet: the image as high as the character, resting on the baseline
       const size = line.prefix.tw;
       s += `<image href="${esc(ctx.binUrl(line.prefix.image))}" x="${r1(px)}" y="${r1(baseline - size * 0.85)}" width="${r1(size)}" height="${r1(size)}" preserveAspectRatio="xMidYMid meet" class="bullet-img"/>`;
-    } else if (e.vert && [...line.prefix.text].some(ch => upright(ch, e.vert.mode))) {
+    } else if (e.vert && [...line.prefix.text].some(ch => fillsSquare(ch, e.vert.mode))) {
       let at = px;
       for (const ch of shownText(line.prefix.text)) {
         const up = upright(ch, e.vert.mode);
         const lang = langOf(ch.codePointAt(0));
         const attrs = `style="${fontStyle(shape, lang, shape.size)}" ${textFill(shape, lang)}`;
-        s += up ? uprightText(ch, at, baseline, shape.size, 1, attrs) : `<text x="${r1(at)}" y="${r1(baseline)}" ${attrs}>${esc(ch)}</text>`;
-        at += up ? shape.size : textWidth(ch, shape);
+        const glyph = verticalGlyph(ch);
+        s += up ? uprightText(glyph, at, baseline, shape.size, 1, attrs) : `<text x="${r1(at)}" y="${r1(baseline)}" ${attrs}>${esc(glyph)}</text>`;
+        at += fillsSquare(ch, e.vert.mode) ? shape.size : textWidth(ch, shape);
       }
     } else {
       s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(shownText(line.prefix.text))}</text>`;
@@ -262,7 +263,8 @@ function renderLine(e, env, page, ctx) {
       // a character whose advance is known for a substituted face (fonts.js ksWidth: the KS fonts' cells, 함초롬's own
       // widths): the glyph, drawn at runRatio, sits in the middle of it (an opening quote or bracket against the right
       // side, a closing one against the left), and a wider glyph overhangs it the same way
-      const ks = boxes[m].ch !== ' ' ? ksWidth(runFace, boxes[m].ch) : null;
+      const replaced = !!e.vert && isReplaced(boxes[m].ch);
+      const ks = boxes[m].ch !== ' ' && !replaced ? ksWidth(runFace, boxes[m].ch) : null;
       let pad = 0;
       if (ks) {
         const cell = ks * b.size * (runShape.ratio?.[b.lang] ?? 100) / 100 * (b.sq || 1);
@@ -271,8 +273,9 @@ function renderLine(e, env, page, ctx) {
         pad = side > 0 ? free : side < 0 ? 0 : free / 2;
       }
       xs.push(ox + boxes[m].x + (stands ? 0 : pad) + (boxes[m].gx || 0));
-      if (stands) glyphs.push(shownChar(boxes[m].ch, runFace));
-      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch, runFace);
+      const glyph = replaced ? verticalGlyph(boxes[m].ch) : shownChar(boxes[m].ch, runFace);
+      if (stands) glyphs.push(glyph);
+      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : glyph;
       if (boxes[m].ch === '­') xs.pop();
       m += 1;
     }
