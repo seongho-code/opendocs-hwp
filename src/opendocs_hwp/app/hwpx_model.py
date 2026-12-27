@@ -77,6 +77,11 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _s32(value: str | None) -> int:
+    """A signed offset: [관찰] 한글 writes a negative one as an unsigned number (-3738 as 4294963558) in some files."""
+    return (_int(value) + 0x80000000) % 0x100000000 - 0x80000000
+
+
 def _int(value: str | None, default: int = 0) -> int:
     try:
         return int(value) if value not in (None, "") else default
@@ -959,7 +964,7 @@ class HwpxAdapter:
             "zOrder": _int(el.get("zOrder")),
             "pos": {"vertRelTo": g(pos, "vertRelTo", "PARA"), "vertAlign": g(pos, "vertAlign", "TOP"),
                     "horzRelTo": g(pos, "horzRelTo", "COLUMN"), "horzAlign": g(pos, "horzAlign", "LEFT"),
-                    "vertOffset": _int(g(pos, "vertOffset")), "horzOffset": _int(g(pos, "horzOffset")),
+                    "vertOffset": _s32(g(pos, "vertOffset")), "horzOffset": _s32(g(pos, "horzOffset")),
                     "flowWithText": g(pos, "flowWithText") == "1", "allowOverlap": g(pos, "allowOverlap") == "1",
                     "textWrap": el.get("textWrap", "TOP_AND_BOTTOM"), "textFlow": el.get("textFlow", "BOTH_SIDES")},
             "outMargin": [_int(g(out, k)) for k in ("left", "right", "top", "bottom")],

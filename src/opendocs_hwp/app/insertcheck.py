@@ -13,7 +13,7 @@ from .insertfile import LABELS, OPTIONS, convert_document, count_items
 
 SECTION_EXTRAS = (("masterPages", "바탕쪽"), ("noteShapes", "각주/미주 모양"), ("pageBorder", "쪽 테두리"),
                   ("lineNumbers", "줄 번호"))
-MAX_SOLO_TRIALS = 300
+MAX_TRIALS = 300  # of groups of controls
 
 
 def _scratch_model(scratch, payload: dict, keep: bool) -> dict:
@@ -103,19 +103,28 @@ def check_payload(payload: dict, make_scratch: Callable[[], Any], validate: Call
     if _try(make_scratch, payload, validate) is None:
         payload["dropped"] = _merge(payload["dropped"], extra)
         return
-    # 2. one control at a time, each in a paragraph of its own
+    # 2. the controls, each in a paragraph of its own: groups of them, and a group that fails in halves down to one
     keep = payload["keepPage"]
     bad: set[int] = set()
     tried = 0
     for s in payload["sections"]:
-        for p, i in list(_controls(s["paragraphs"])):
-            it = p["items"][i]
+        shell = {k: v for k, v in s.items() if k not in ("paragraphs", "masterPages")}
+        found = [(p, p["items"][i]) for p, i in _controls(s["paragraphs"])]
+        groups = [found] if found else []
+        while groups:
+            group = groups.pop()
             tried += 1
-            why = "끼워 넣을 개체가 너무 많아 확인하지 못했습니다" if tried > MAX_SOLO_TRIALS else _try(make_scratch, {
+            why = "끼워 넣을 개체가 너무 많아 확인하지 못했습니다" if tried > MAX_TRIALS else _try(make_scratch, {
                 "defs": payload["defs"], "keepPage": keep, "dropped": [],
-                "sections": [{**{k: v for k, v in s.items() if k not in ("paragraphs", "masterPages")},
-                              "paragraphs": [{**{k: v for k, v in p.items() if k != "items"}, "items": [it]}]}]}, validate)
-            if why is not None:
+                "sections": [{**shell, "paragraphs": [{**{k: v for k, v in p.items() if k != "items"}, "items": [it]}
+                                                      for p, it in group]}]}, validate)
+            if why is None:
+                continue
+            if len(group) > 1 and tried <= MAX_TRIALS:
+                half = len(group) // 2
+                groups += [group[half:], group[:half]]  # the first half is next
+                continue
+            for _p, it in group:
                 payload.setdefault("reasons", []).append(f"{it.get('kind')}: {why}")
                 bad.add(id(it))
                 extra[(LABELS.get(it.get("kind"), str(it.get("kind"))), "이 문서에 넣을 수 없어 빼고 끼워 넣었습니다")] += 1

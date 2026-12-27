@@ -624,6 +624,7 @@ class Hwp5Adapter:
     format = "hwp"
 
     def __init__(self, file: HwpFile) -> None:
+        self._faces: tuple[bytes, list[list[str]]] | None = None  # (ID_MAPPINGS, font names), see _face_id
         self.file = file
         self.reg = Registry("h")
         self.raw: dict[str, bytes] = {}  # control key → its 8 WCHARs in the text
@@ -1478,6 +1479,7 @@ class Hwp5Adapter:
 
     def apply(self, model: dict) -> None:
         self.style_map = {}
+        self._faces = None
         check_unique_keys(model)
         check_furniture(model)
         marks.check_model(model, self.mark_names)
@@ -1614,11 +1616,14 @@ class Hwp5Adapter:
         rec.data = bytes(data)
 
     def _face_id(self, lang: int, face: str) -> int:
-        info = DocInfo(self.file.docinfo)
-        names = info.faces[lang]
+        recs = self.file.docinfo
+        # the names are parsed once per save: an inserted document adds hundreds of character shapes, seven fonts each
+        counts = next((r.data[4:32] for r in recs if r.tag == R.TAG_ID_MAPPINGS), b"")  # of the fonts, per language
+        if self._faces is None or self._faces[0] != counts:
+            self._faces = (counts, DocInfo(recs).faces)
+        names = self._faces[1][lang]
         if face in names:
             return names.index(face)
-        recs = self.file.docinfo
         faces = [i for i, r in enumerate(recs) if r.tag == R.TAG_FACE_NAME]
         if not faces:
             raise EditError("the document has no font list")
@@ -1629,7 +1634,9 @@ class Hwp5Adapter:
         data = struct.pack("<BH", 1, len(enc) // 2) + enc  # 1 = TrueType, name only
         recs.insert(at, R.Record(R.TAG_FACE_NAME, recs[faces[0]].level, data))
         self._bump_mapping(1 + lang)
-        return len(names)
+        names.append(face)
+        self._faces = (next(r for r in recs if r.tag == R.TAG_ID_MAPPINGS).data[4:32], self._faces[1])
+        return len(names) - 1
 
     # -- new and edited bullets and numberings (app/numbering.py) --
 
@@ -1753,16 +1760,19 @@ class Hwp5Adapter:
             check_border_refs(added, set(range(sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL) + 1)), kind)
             if kind == "para":
                 check_tab_refs(added, sum(1 for r in recs if r.tag == R.TAG_TAB_DEF))
+            where = [i for i, r in enumerate(recs) if r.tag == tag]
             for _new_id, base, changes in added:
-                where = [i for i, r in enumerate(recs) if r.tag == tag]
                 source = recs[where[base]]
                 data = bytearray(source.data)
+                size = len(recs)
                 if kind == "char":
                     self._set_char(data, changes)
                 else:
                     self._set_para(data, changes)
-                last = max(i for i, r in enumerate(recs) if r.tag == tag)  # new fonts may have moved it
-                recs.insert(last + 1, R.Record(tag, source.level, bytes(data)))
+                if len(recs) != size:  # new fonts moved them
+                    where = [i for i, r in enumerate(recs) if r.tag == tag]
+                where.append(where[-1] + 1)
+                recs.insert(where[-1], R.Record(tag, source.level, bytes(data)))
                 self._bump_mapping(slot)
                 changed = True
         if changed:

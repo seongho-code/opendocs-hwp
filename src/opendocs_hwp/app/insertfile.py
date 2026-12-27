@@ -350,6 +350,13 @@ class Definitions:
 # -- paragraphs and controls ----------------------------------------------------------------------------------------
 
 
+def _middle_color(gradient: dict) -> str:
+    """One colour for a gradient: between its first and its last."""
+    colors = [c for c in gradient.get("colors") or () if _is_color(c)] or ["#FFFFFF"]
+    a, b = ([int(c[k:k + 2], 16) for k in (1, 3, 5)] for c in (colors[0], colors[-1]))
+    return "#" + "".join(f"{(x + y) // 2:02X}" for x, y in zip(a, b))
+
+
 class Converter:
     def __init__(self, defs: Definitions, other_adapter, uploads, options: dict, at: dict, taken: set[str],
                  report: Report, new_tmp: Callable[[], str], fmt: str = "hwpx") -> None:
@@ -530,6 +537,9 @@ class Converter:
             if isinstance(fill, dict) and fill.get("image"):
                 fill.pop("image", None)
                 self.report.drop("그림 채우기", "도형의 그림 채우기는 빼고 끼워 넣었습니다")
+            if isinstance(fill, dict) and fill.get("gradient"):  # new shapes are filled with one colour (objects.py)
+                self.report.drop("그러데이션 채우기", "도형의 그러데이션은 가운데 색 하나로 바꿨습니다")
+                sh["fill"] = {"color": _middle_color(fill["gradient"])}
             for ch in sh.get("children") or ():
                 visit(ch)
 
