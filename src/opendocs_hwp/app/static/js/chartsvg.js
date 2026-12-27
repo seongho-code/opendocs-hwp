@@ -557,7 +557,7 @@ function cartesianSvg(ctx) {
   s += '<g data-part="grid">';
   const grid = (sc, ax, horizVal) => {
     if (ax.hidden && !ax.gridMajor && !ax.gridMinor) return;
-    const draw = (vals, color) => { for (const v of vals) { const p = horizVal ? px0 + sc.pos(v) * pw : py1 - sc.pos(v) * ph; s += horizVal ? gridLine(p, py0, p, py1, color, 10) : gridLine(px0, p, px1, p, color, 60); } };
+    const draw = (vals, color) => { for (const v of vals) { const p = horizVal ? px0 + sc.pos(v) * pw : py1 - sc.pos(v) * ph; s += horizVal ? gridLine(p, py0, p, py1, color, 60) : gridLine(px0, p, px1, p, color, 60); } };
     if (ax.gridMinor) draw(sc.minor, '#ececec');
     if (ax.gridMajor) draw(sc.ticks, AXIS_GREY);
   };
