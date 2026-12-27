@@ -2,8 +2,9 @@
 
 The result is a new unsaved document: the editor opens it and the user saves it as .hwpx or .hwp. Styles of the source
 become styles of the document (under their own names), lists become 문단 번호 / 글머리표 definitions, hyperlinks become
-HYPERLINK fields, bookmarks 책갈피, footnotes/endnotes 각주/미주, headers/footers 머리말/꼬리말 (page numbers as 쪽 번호
-auto numbers).
+HYPERLINK fields, comments 메모 (MEMO fields), bookmarks 책갈피, footnotes/endnotes 각주/미주, headers/footers 머리말/꼬리말
+(page numbers as 쪽 번호 auto numbers). A different first page header/footer, which 한글 does not have, becomes "첫 쪽
+감추기" plus a borderless text box on that page.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from ..hwpx.document import HwpxDocument
 from ..hwpx.header import Bullet, BorderFill, BorderLine, Numbering, ParaHead, ParaPr, Strikeout, Style, Underline, WinBrush, LANGS, per_lang
 from ..hwpx.notes import NoteNode
 from ..hwpx.picture import PictureNode
-from ..hwpx.section import AutoNumber, HeaderFooterNode, LineBreak, PageSetup, ParagraphNode, RunNode, Tab, WriteContext
+from ..hwpx.section import (AutoNumber, HeaderFooterNode, LineBreak, PageSetup, ParagraphNode, RunNode, Tab, WriteContext,
+                            sub_list)
 from ..hwpx.table import CellNode, DEFAULT_CELL_MARGIN, MIN_CELL_HEIGHT, TableNode
 from ..hwpx.xmlwriter import Element
 from . import ir
@@ -77,6 +79,58 @@ class _FieldEnd:
         return Element("hp:ctrl", children=[Element("hp:fieldEnd", {"beginIDRef": self.fid, "fieldid": FIELD_IDS_HWPX["HYPERLINK"]})])
 
 
+class _MemoBegin:
+    """A memo as the editor writes it (app/marks.py, app/memo.py)."""
+
+    def __init__(self, fid: int, number: int, author: str, date: str, paragraphs: list) -> None:
+        self.fid, self.number, self.author, self.date, self.paragraphs = fid, number, author, date, paragraphs
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        from ..app.memo import hwpx_params
+
+        params = [Element("hp:stringParam" if string else "hp:integerParam", {"name": name}, [text])
+                  for name, text, string in hwpx_params(self.number, self.author, self.date)]
+        begin = Element("hp:fieldBegin", {"id": self.fid, "type": "MEMO", "name": "", "editable": 1, "dirty": 0, "zorder": -1,
+                                          "fieldid": self.fid},
+                        [Element("hp:parameters", {"cnt": len(params), "name": ""}, params), sub_list(self.paragraphs, ctx)])
+        return Element("hp:ctrl", children=[begin])
+
+
+class _MemoEnd:
+    def __init__(self, fid: int) -> None:
+        self.fid = fid
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        return Element("hp:ctrl", children=[Element("hp:fieldEnd", {"beginIDRef": self.fid, "fieldid": self.fid})])
+
+
+@dataclass
+class _PageBox:
+    """A borderless text box at a fixed place of the paper (the first page header or footer)."""
+
+    paragraphs: list
+    x: int
+    y: int
+    width: int
+    height: int
+    valign: str
+    wrap: str
+
+    def to_element(self, ctx: WriteContext) -> Element:
+        from ..app.objects import hwpx_element
+
+        pos = {"textWrap": self.wrap, "textFlow": "BOTH_SIDES", "flowWithText": False, "allowOverlap": True, "vertRelTo": "PAPER",
+               "horzRelTo": "PAPER", "vertAlign": "TOP", "horzAlign": "LEFT", "vertOffset": self.y, "horzOffset": self.x}
+        box = hwpx_element({"type": "rect", "width": self.width, "height": self.height, "inline": False, "pos": pos,
+                            "outMargin": [0, 0, 0, 0], "line": None, "fill": None, "radius": 0, "orig": (self.width, self.height),
+                            "text": {"margin": [0, 0, 0, 0], "vAlign": self.valign}}, ctx)
+        draw = next(c for c in box.children if c.tag == "hp:drawText")
+        holder = next(c for c in draw.children if c.tag == "hp:subList")
+        for p in self.paragraphs:
+            holder.append(p.to_element(ctx))
+        return box
+
+
 @dataclass
 class _AnchoredPicture(PictureNode):
     anchor: dict | None = None
@@ -109,6 +163,8 @@ class _Builder:
         self.text_width = 0
         self.cur_page = PageSetup()
         self.note_style = {"footnote": "각주", "endnote": "미주"}
+        self.memos: dict[int, int] = {}  # comment id -> field id of the open memo
+        self.memo_count = 0
 
     # -- fonts, char and paragraph shapes --------------------------------------------------------------------
 
@@ -301,6 +357,27 @@ class _Builder:
                 run_for(ir.CharFmt()).content.append(_FieldEnd(fid))
             elif isinstance(it, ir.Bookmark):
                 run_for(ir.CharFmt()).content.append(_Bookmark(it.name))
+            elif isinstance(it, ir.CommentStart):
+                self.fid += 1
+                self.memo_count += 1
+                self.memos[it.id] = self.fid
+                run_for(ir.CharFmt()).content.append(
+                    _MemoBegin(self.fid, self.memo_count, it.author, it.date, self.memo_paragraphs(it.blocks)))
+            elif isinstance(it, ir.CommentEnd):
+                fid = self.memos.pop(it.id, None)
+                if fid is not None:
+                    run_for(ir.CharFmt()).content.append(_MemoEnd(fid))
+
+    def memo_paragraphs(self, blocks: list) -> list[ParagraphNode]:
+        """A memo holds plain text, in 한글's 메모 style."""
+        sid = self.hdr.find_style("메모")
+        st = self.hdr.styles[sid]
+        out = []
+        for b in blocks:
+            text = "".join(i.text for i in b.inlines if isinstance(i, ir.Text)) if isinstance(b, ir.Paragraph) else ""
+            out.append(ParagraphNode(para_pr_id=st.para_pr_id, style_id=sid, char_pr_id=st.char_pr_id,
+                                     runs=[RunNode(st.char_pr_id, [text])] if text else []))
+        return out
 
     def flatten_table(self, t: ir.Table, default: int) -> list[ParagraphNode]:
         out: list[ParagraphNode] = []
@@ -381,6 +458,86 @@ class _Builder:
         return out or [ParagraphNode(para_pr_id=0, style_id=self.style_ids.get(self.doc.default_style or "", 0),
                                      char_pr_id=self.hdr.styles[self.style_ids.get(self.doc.default_style or "", 0)].char_pr_id)]
 
+    # -- first page header / footer --------------------------------------------------------------------------
+
+    def first_page(self, sec: ir.Section, ps: PageSetup, anchor: ParagraphNode) -> None:
+        """한글 can only hide the header and footer on a section's first page. What Word shows there instead goes into a
+        text box in the header or footer area, anchored to the section's first paragraph; floating pictures keep their
+        own place on the paper. [추정]: that 한글 counts a page number inside such a box."""
+        paper_h = ps.width if ps.landscape else ps.height
+        left = ps.margin_left + ps.margin_gutter
+        runs: list[RunNode] = []
+        for kind, store in (("머리말", sec.headers), ("꼬리말", sec.footers)):
+            blocks = store.get("first") or []
+            top = kind == "머리말"
+            area = ps.margin_header if top else ps.margin_footer
+            area_y = ps.margin_top if top else paper_h - ps.margin_bottom - ps.margin_footer
+            kept, floats = [], []
+            for b in blocks:
+                if isinstance(b, ir.Paragraph):
+                    moved = [i for i in b.inlines if isinstance(i, ir.Image) and not i.inline and i.anchor]
+                    floats += moved
+                    if moved:
+                        b = replace(b, inlines=[i for i in b.inlines if not any(i is m for m in moved)])
+                kept.append(b)
+            for img in floats:
+                holder = ParagraphNode()
+                self.inlines(holder, [replace(img, anchor=self.on_paper(img, left, area_y))], anchor.char_pr_id, ir.CharFmt())
+                runs += holder.runs
+            if not _visible(kept):
+                continue
+            default = self.hdr.find_style("머리말")
+            paragraphs = [self.paragraph(b, default) if isinstance(b, ir.Paragraph) else self.table(b, 1, False) for b in kept]
+            need = self.height_of(kept, ps.text_width)
+            height = max(area, need, 500)
+            over = need > area + 300
+            if over:
+                self.doc.warn(f"첫 쪽 {kind}이 {kind} 영역보다 커서 본문이 밀리거나 겹칠 수 있습니다")
+            y = area_y if top else max(0, area_y + area - height)
+            runs.append(RunNode(anchor.char_pr_id, [_PageBox(paragraphs, left, y, max(ps.text_width, 1000), height,
+                                                               "TOP" if top else "BOTTOM",
+                                                               "TOP_AND_BOTTOM" if over else "IN_FRONT_OF_TEXT")]))
+            self.doc.warn(f"첫 쪽 {kind}은 첫 쪽에 놓은 글상자로 옮겼습니다")
+        anchor.runs[:0] = runs
+
+    def on_paper(self, img: ir.Image, left: int, area_y: int) -> dict:
+        """The anchor of a floating picture of a header, measured from the paper."""
+        a = dict(img.anchor)
+        if a.get("h_rel") != "page":
+            spare = self.text_width - img.w
+            a["h_off"] = left + {"center": spare // 2, "right": spare}.get(a.get("h_align"), a.get("h_off") or 0)
+            a["h_rel"], a["h_align"] = "page", None
+        if a.get("v_rel") != "page":
+            a["v_off"] = area_y + (a.get("v_off") or 0)
+            a["v_rel"], a["v_align"] = "page", None
+        return a
+
+    def height_of(self, blocks: list, width: int, depth: int = 0) -> int:
+        """A rough height of header content, to see whether it fits its area."""
+        total = 0
+        for b in blocks if depth <= MAX_DEPTH else ():
+            if isinstance(b, ir.Table):
+                for row in b.rows:
+                    total += max([row.height or 0] + [self.height_of(c.blocks, max(c.width, 1000), depth + 1) + 282
+                                                      for c in row.cells])
+                continue
+            _sid, st = self.style_of(b)
+            char = self.doc.default_char.over(st.char if st else ir.CharFmt())
+            fmt = (st.para if st else ir.ParaFmt()).over(b.fmt)
+            size, used, lines, tallest = char.size or 10, 0.0, 1, 0
+            for it in ir.walk_inlines(b.inlines):
+                if isinstance(it, ir.Text):
+                    own = it.fmt.size or size
+                    used += sum(own * (100 if ord(c) > 0x2E7F else 55) for c in it.text)
+                elif isinstance(it, ir.Br):
+                    lines += 1
+                elif isinstance(it, ir.Image) and it.inline:
+                    tallest = max(tallest, it.h)
+            lines += int(used // max(width, 1000))
+            line = fmt.line if fmt.line and fmt.line_kind in ("fixed", "atleast") else round(size * (fmt.line or 100))
+            total += max(lines * line, tallest) + (fmt.before or 0) + (fmt.after or 0)
+        return total
+
     # -- document --------------------------------------------------------------------------------------------
 
     def build(self) -> bytes:
@@ -406,7 +563,7 @@ class _Builder:
             node.paragraphs[:] = self.blocks_to_paragraphs(sec.blocks, 0, top=True)
             for kind, store in (("header", sec.headers), ("footer", sec.footers)):
                 for typ, apply in (("default", "BOTH"), ("even", "EVEN")):
-                    if typ in store and store[typ]:
+                    if typ in store and store[typ] and (typ == "default" or sec.even_odd):  # else Word ignores it
                         if typ == "default" and sec.even_odd:
                             apply = "ODD"
                         hf = HeaderFooterNode(kind, apply)
@@ -414,8 +571,18 @@ class _Builder:
                         hf.paragraphs = [self.paragraph(b, default) if isinstance(b, ir.Paragraph) else self.table(b, 1, False)
                                          for b in store[typ]]
                         node.headers.append(hf)
+            if sec.title_page:
+                node.hide_first = True
+                self.first_page(sec, ps, node.paragraphs[0])
             node.headers.sort(key=lambda x: x.kind != "header")
         return hd.to_bytes()
+
+
+def _visible(blocks: list) -> bool:
+    """Whether header content shows anything."""
+    return any(isinstance(b, ir.Table) or any(
+        isinstance(i, (ir.Image, ir.PageField, ir.Ruby)) or isinstance(i, ir.Text) and i.text.strip()
+        for i in ir.walk_inlines(b.inlines)) for b in blocks)
 
 
 def build(doc: ir.Doc) -> bytes:

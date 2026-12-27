@@ -291,6 +291,7 @@ class Section:
     columns: int = 1
     column_gap: int = 0
     page_start: Optional[int] = None
+    title_page: bool = False  # the first page has its own header/footer: headers["first"], footers["first"], or none
 
 
 @dataclass

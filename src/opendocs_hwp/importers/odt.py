@@ -10,7 +10,8 @@ Read: master pages and page layouts (size, margins, header/footer, columns; a pa
 starts a new section), paragraphs and headings with their styles (parent chain resolved), text properties, lists
 (``text:list-style`` and the outline numbering), tables (spans, repeated columns/rows, borders, backgrounds, vertical
 alignment, heading rows), frames with pictures (as-char and anchored), text boxes (as one-cell tables), footnotes and
-endnotes, hyperlinks, bookmarks, page-number fields, tabs, line breaks, spaces. Unknown elements are skipped (their
+endnotes, hyperlinks, bookmarks, comments (as 메모, with replies: ``importers.comments``), first page headers/footers,
+page-number fields, tabs, line breaks, spaces. Unknown elements are skipped (their
 text is kept where it is a field or a container).
 """
 
@@ -25,6 +26,7 @@ from ..office import ir
 from ..office.ir import cm_to_hu
 from ..office.safe import OfficeError, local, parse_xml, read_zip
 from ..office.to_hwpx import build
+from . import comments as cm
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -272,6 +274,7 @@ class _Odt:
         self.cells = 0
         self.images = 0
         self.list_defs: dict[str, str] = {}
+        self.comments: dict[str, cm.Comment] = {}
 
     def skip(self, what: str) -> None:
         self.skipped[what] = self.skipped.get(what, 0) + 1
@@ -313,6 +316,7 @@ class _Odt:
             sec = self.section(master or (self.st.master_order[0] if self.st.master_order else None))
             sec.blocks = blocks
             doc.sections.append(sec)
+        cm.place(doc, self.comments)
         for what, n in self.skipped.items():
             doc.warn(f"{what} {n}개는 가져오지 않았습니다")
 
@@ -446,6 +450,7 @@ class _Odt:
                     size += length_hu(hp.get(q("fo", "margin-bottom" if key == "header" else "margin-top"))) or 0
                 setattr(pg, key, size)
         sec.even_odd = False
+        first: dict[str, ET.Element] = {}  # ODF 1.3 (and LibreOffice's loext) header-first / footer-first
         for c in mp:
             n = local(c.tag)
             if n in ("header", "footer", "header-left", "footer-left"):
@@ -456,6 +461,15 @@ class _Odt:
                     sec.even_odd = True
                 else:
                     store["default"] = blocks
+            elif n in ("header-first", "footer-first") and c.get(q("style", "display")) != "false":
+                first[n[:6]] = c
+        if first:  # one of the two differs: the other is shown on the first page as on the others
+            sec.title_page = True
+            for kind, store in (("header", sec.headers), ("footer", sec.footers)):
+                if kind in first:
+                    store["first"] = [b for b, _m in self.blocks(list(first[kind]), 1)]
+                elif "default" in store:
+                    store["first"] = store["default"]
         return sec
 
     # -- blocks ----------------------------------------------------------------------------------------------
@@ -613,11 +627,15 @@ class _Odt:
                 out.append(ir.PageField("pages", "decimal", fmt))
             elif n == "frame":
                 self.frame(ch, out, pending, depth, fmt)
+            elif n == "annotation":
+                self.annotation(ch, out)
+            elif n == "annotation-end":
+                out.append(ir.CommentEnd(ch.get(q("office", "name")) or ""))
             elif n == "ruby":
                 said = ["".join(part.itertext()) if part is not None else ""
                         for part in (ch.find(q("text", "ruby-base")), ch.find(q("text", "ruby-text")))]
                 out.extend(ir.ruby_or_text(said[0], said[1], fmt))
-            elif n in ("annotation", "annotation-end", "tracked-changes", "change", "change-start", "change-end", "soft-page-break",
+            elif n in ("tracked-changes", "change", "change-start", "change-end", "soft-page-break",
                        "bookmark-end", "reference-mark", "reference-mark-start", "reference-mark-end", "index-mark", "toc-mark"):
                 pass
             elif n in ("line-break", "tab"):
@@ -628,6 +646,27 @@ class _Odt:
             if ch.tail and n not in ():
                 out.append(ir.Text(ch.tail, fmt))
         return
+
+    def annotation(self, el: ET.Element, out: list) -> None:
+        """A comment: it starts its range (an ``annotation-end`` of the same name closes it) and points at itself."""
+        if len(self.comments) >= cm.MAX_COMMENTS:
+            self.doc.warn(f"메모는 {cm.MAX_COMMENTS}개까지만 가져왔습니다")
+            return
+        key = el.get(q("office", "name")) or f"#{len(self.comments)}"
+        if key in self.comments:
+            return
+        ext = {local(k): v for k, v in el.attrib.items()}  # parent-name, resolved: LibreOffice's extension attributes
+        author, date = el.find(q("dc", "creator")), el.find(q("dc", "date"))
+        lines: list[str] = []
+        for p in el.iter():
+            if p.tag in (q("text", "p"), q("text", "h")):
+                lines += _plain_lines(p)
+        if any(True for _ in el.iter(q("draw", "frame"))):
+            self.doc.warn("메모 안의 그림·개체는 가져오지 않았습니다")
+        self.comments[key] = cm.Comment(cm.clean_author(author.text if author is not None else ""),
+                                        cm.clean_date(date.text if date is not None else ""), lines,
+                                        ext.get("parent-name"), ext.get("resolved") == "true")
+        out += [ir.CommentStart(key), cm.Ref(key)]
 
     def note(self, el: ET.Element, out: list, depth: int) -> None:
         cls = el.get(q("text", "note-class"), "footnote")
@@ -828,6 +867,32 @@ def ir_inlines(items: list):
         yield it
         if isinstance(it, ir.Link):
             yield from ir_inlines(it.children)
+
+
+def _plain_lines(p: ET.Element) -> list[str]:
+    """The text of one paragraph of a comment, cut at its line breaks."""
+    out = [p.text or ""]
+    stack: list = list(p)[::-1]
+    while stack:
+        el = stack.pop()
+        if isinstance(el, str):
+            out[-1] += el
+            continue
+        n = local(el.tag)
+        stack.append(el.tail or "")
+        if n == "s":
+            try:
+                out[-1] += " " * max(0, min(int(el.get(q("text", "c"), "1")), 1000))
+            except ValueError:
+                out[-1] += " "
+        elif n == "tab":
+            out[-1] += " "
+        elif n == "line-break":
+            out.append("")
+        elif n not in ("note", "annotation", "frame"):
+            stack.extend(list(el)[::-1])
+            stack.append(el.text or "")
+    return out
 
 
 def read(data: bytes) -> ir.Doc:
