@@ -211,6 +211,7 @@ HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다.
 
 ### OLE 개체와 차트
 
+- [관찰: 한글 뷰어] 편집기가 만든 OLE 개체는 HWPX·HWP 모두 열리고, `\x02OlePres000`의 WMF·EMF는 그려지며 DIB는 빈자리, 스트림이 없으면 X 표시 회색 상자입니다. 루트 CLSID가 없어도 그림은 같습니다.
 - 편집기가 만드는 OLE 항목 [관찰: basic_ole.hwp와 같은 배치]: `\x01Ole`는 20바이트(버전 0x02000001, 나머지 0), `\x01CompObj`는 머리 28바이트 + 사용자 형식, 클립 형식 없음(0), ProgID, `0x71B239F4`와 0 셋, `\x02OlePres000`는 아래 머리 뒤 WMF. `\x01Ole10Native`의 Package 배치(전체 크기, 2, 이름, 원본 경로, 0, 3, 임시 경로, 데이터, UTF-16 이름 셋)는 공개 문서가 없어 알려진 분석에 따른 것입니다 [추정]. 자세한 것은 `editor-notes.md`의 "OLE 개체 넣기".
 
 - [스펙] 개체 `CTRL_HEADER 'gso '` 아래 `SHAPE_COMPONENT`(ID `$ole`) + `SHAPE_COMPONENT_OLE`. [관찰: basic_ole.hwp, basic_차트.hwp] 레코드는 속성 u32(그리기 모양 0~7비트, 모니커 8비트, 기준선 9~15비트, 종류 16~21비트: 0 알 수 없음·1 포함·2 연결·3 정적·4 수식), 크기 확장 i32 x2, BinData 번호 u16(오프셋 12), 테두리(색 u32, 굵기 i32, 선 속성 u32). 실제 차트는 종류 0, 크기 7200x7200이었습니다.

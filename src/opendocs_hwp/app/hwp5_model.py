@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
+from ..hwp5.cfb import CompoundFile
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
 from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction, text_direction_name, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
@@ -644,6 +645,8 @@ class Hwp5Adapter:
         self.dropped_cells: dict[str, tuple[Node, Node]] = {}  # cell key → (table, its first paragraph) taken out of it
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.ole_base: dict[str, str] = {}  # embedded object key → its src at export (app/oleobj.py)
+        self.ole_tracked: dict = {}  # data of the embedded objects this session has had: ref → True
+        self.ole_stash: dict = {}  # … those taken out of the file at a save (undo brings them back)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -688,7 +691,6 @@ class Hwp5Adapter:
         self.note_base = {}
         self.obj_base = {}
         self.chart_base = {}
-        self.ole_base = {}
         self.cols_base = {}
         self.eq_base = {}
         self.form_base = {}
@@ -1319,19 +1321,27 @@ class Hwp5Adapter:
 
     def _ole_storage(self, bin_id: int) -> tuple[str, bytes] | None:
         """(stream name, the OLE item's bytes) of a BinData storage, or None."""
+        if bin_id in self.ole_stash:
+            name, raw = self.ole_stash[bin_id]
+            return name, self._ole_inflate(bin_id, raw)
         want = f"bindata/bin{bin_id:04x}."
         name = next((n for n in self.file.cfb.streams() if n.lower().startswith(want)), None)
         if name is None:
             return None
-        info = getattr(self, "info", None) or DocInfo(self.file.docinfo)
+        return name, self._ole_inflate(bin_id, self.file.cfb.read(name))
+
+    def _ole_compressed(self, bin_id: int) -> bool:
+        info = DocInfo(self.file.docinfo)
         item = next((b for b in info.bin_items if b.get("id") == bin_id), {"compress": 0})
-        data = self.file.cfb.read(name)
-        if item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed):
+        return item.get("compress") == 1 or (item.get("compress") == 0 and self.file.header.compressed)
+
+    def _ole_inflate(self, bin_id: int, data: bytes) -> bytes:
+        if self._ole_compressed(bin_id):
             try:
-                data = R.decompress(data)
+                return R.decompress(data)
             except Exception:  # some writers store it uncompressed anyway
                 pass
-        return name, data
+        return data
 
     @staticmethod
     def _video_record(node: Node, comp: Node) -> dict | None:
@@ -1458,6 +1468,33 @@ class Hwp5Adapter:
             return None
         return found[1] if found else None
 
+    def _track_objects(self) -> None:
+        for src in self.ole_base.values():
+            ref = int(src[4:]) if src.startswith("ole~") else self.upload_bins.get(src)
+            if ref is not None:
+                self.ole_tracked[ref] = True
+
+    def _restore_objects(self) -> None:
+        for name, raw in self.ole_stash.values():
+            self.file.cfb.write(name, raw)
+        self.ole_stash.clear()
+
+    def _purge_objects(self) -> None:
+        """A tracked object's data that no OLE object refers to any more is replaced by an empty compound file. Its
+        stream and BIN_DATA record stay, so no other item's number moves."""
+        if not self.ole_tracked:
+            return
+        used = {struct.unpack_from("<H", r.data, 12)[0] for name in self.streams for r in self.file.records(name)
+                if r.tag == R.TAG_SHAPE_COMPONENT_OLE and len(r.data) >= 14}
+        empty = OLE.with_size(CompoundFile().to_bytes())
+        for bin_id in [b for b in self.ole_tracked if b not in used]:
+            found = self._ole_storage(bin_id)
+            if found is None or found[1] == empty:
+                continue
+            name = found[0]
+            self.ole_stash[bin_id] = (name, self.file.cfb.read(name))
+            self.file.cfb.write(name, R.compress(empty) if self._ole_compressed(bin_id) else empty)
+
     def _store_object(self, up) -> int:
         if up.id not in self.upload_bins:
             self.upload_bins[up.id] = self._add_storage(up.storage)
@@ -1555,6 +1592,14 @@ class Hwp5Adapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
+        self._restore_objects()
+        self._track_objects()
+        self._apply_model(model)
+        self._track_objects()
+        self._purge_objects()
+
+    def _apply_model(self, model: dict) -> None:
         self.style_map = {}
         self._faces = None
         check_unique_keys(model)

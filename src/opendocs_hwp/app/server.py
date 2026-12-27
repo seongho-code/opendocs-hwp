@@ -1342,7 +1342,8 @@ class Session:
 def carry_state(adapter) -> dict:
     """What an adapter holds that is not in its bytes: the editor's keys and the images it uploaded."""
     return {"uploads": adapter.uploads, "log": list(adapter.reg.log), "next": adapter.reg.next_number,
-            "maps": {name: dict(getattr(adapter, name)) for name in ("upload_items", "upload_bins") if hasattr(adapter, name)},
+            "maps": {name: dict(getattr(adapter, name)) for name in ("upload_items", "upload_bins", "ole_tracked", "ole_stash")
+                     if hasattr(adapter, name)},
             "sections": (list(adapter.sec_keys), adapter.sec_counter) if hasattr(adapter, "sec_keys") else None}
 
 

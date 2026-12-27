@@ -67,6 +67,7 @@ CTRL_KINDS = {"colPr": "cold", "header": "header", "footer": "footer", "footNote
               "autoNum": "autoNum", "newNum": "newNum", "pageNum": "pageNum", "pageHiding": "pageHiding",
               "pageNumCtrl": "pageOddEven", "fieldBegin": "fieldBegin", "fieldEnd": "fieldEnd",
               "bookmark": "bookmark", "indexmark": "indexMark", "hiddenComment": "comment"}
+OPF = "{http://www.idpf.org/2007/opf/}"
 OBJECT_KINDS = {"tbl": "table", "pic": "picture", "equation": "equation", "ole": "ole", "rect": "shape",
                 "line": "shape", "ellipse": "shape", "arc": "shape", "polygon": "shape", "curve": "shape",
                 "connectLine": "shape", "container": "shape", "textart": "shape", "compose": "compose",
@@ -239,6 +240,8 @@ class HwpxAdapter:
         self.form_base: dict[str, tuple] = {}  # form object control key → forms.snapshot at export
         self.chart_base: dict[str, dict] = {}  # chart control key → chart model at export (app/ole.py)
         self.ole_base: dict[str, str] = {}  # embedded object key → its src at export (app/oleobj.py)
+        self.ole_tracked: dict = {}  # data of the embedded objects this session has had: ref → True
+        self.ole_stash: dict = {}  # … those taken out of the file at a save (undo brings them back)
         self.meta_base: dict | None = None  # document information at export (docinfo.py)
         self.cap_base: dict[str, tuple | None] = {}  # object/table control key → caption (side, width, gap) at export
         self.uploads = UploadStore()  # images uploaded by the editor (see pictures.py)
@@ -536,7 +539,6 @@ class HwpxAdapter:
         self.eq_base = {}
         self.form_base = {}
         self.chart_base = {}
-        self.ole_base = {}
         self.cap_base = {}
         self.zone_next = 0
         self.master_new = []
@@ -1044,6 +1046,14 @@ class HwpxAdapter:
     # -- apply --
 
     def apply(self, model: dict) -> None:
+        """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
+        self._restore_objects()
+        self._track_objects()
+        self._apply_model(model)
+        self._track_objects()
+        self._purge_objects()
+
+    def _apply_model(self, model: dict) -> None:
         self.style_map = {}
         check_unique_keys(model)
         check_furniture(model)
@@ -2193,6 +2203,8 @@ class HwpxAdapter:
     # -- OLE objects and charts (app/ole.py) --
 
     def _ole_bytes(self, ref: str) -> bytes | None:
+        if ref in self.ole_stash:
+            return self.ole_stash[ref][1]
         for m in self.file.package.manifest():
             if m.id == ref and m.href in self.file.package:
                 return self.file.package.read(m.href)
@@ -2276,6 +2288,50 @@ class HwpxAdapter:
     def ole_item_bytes(self, ref: str) -> bytes | None:
         """The OLE item (size and compound file) of a manifest id."""
         return self._ole_bytes(ref)
+
+    def _track_objects(self) -> None:
+        for src in self.ole_base.values():
+            ref = src[4:] if src.startswith("ole~") else self.upload_items.get(src)
+            if ref:
+                self.ole_tracked[ref] = True
+
+    def _restore_objects(self) -> None:
+        pkg = self.file.package
+        for ref, (href, data, attrs) in list(self.ole_stash.items()):
+            pkg.write(href, data)
+            if not any(m.id == ref for m in pkg.manifest()):
+                pkg.add_manifest_item(ref, href, attrs.get("media-type", "application/ole"), embedded=False)
+                next(m for m in pkg.manifest() if m.id == ref).element.attrib.update(attrs)
+        self.ole_stash.clear()
+
+    def _referenced_binaries(self) -> set[str] | None:
+        """Every ``binaryItemIDRef`` of the XML parts; None when a part cannot be read (then nothing is removed)."""
+        pkg = self.file.package
+        used: set[str] = set()
+        for name in pkg.names():
+            if name.startswith("Contents/") and name.endswith(".xml"):
+                try:
+                    root = pkg.xml(name).root
+                except Exception:  # noqa: BLE001
+                    return None
+                used.update(v for el in root.iter() for k, v in el.attrib.items() if _local(k) == "binaryItemIDRef")
+        return used
+
+    def _purge_objects(self) -> None:
+        """A tracked object's data that nothing refers to any more leaves the package and the manifest."""
+        used = self._referenced_binaries()
+        if used is None:
+            return
+        pkg = self.file.package
+        for ref in [r for r in self.ole_tracked if r not in used]:
+            item = self._manifest_item(ref)
+            if item is None:
+                continue
+            self.ole_stash[ref] = (item.href, pkg.read(item.href), dict(item.element.attrib))
+            pkg.xml("Contents/content.hpf").root.find(OPF + "manifest").remove(item.element)
+            pkg.mark_dirty("Contents/content.hpf")
+            if not any(m.href == item.href for m in pkg.manifest()):
+                pkg.remove(item.href)
 
     def _store_object(self, up) -> str:
         """The upload's OLE item as ``BinData/oleN.ole`` (한글 lists it with isEmbeded="0"); its manifest id."""

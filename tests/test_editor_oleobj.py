@@ -5,6 +5,7 @@ input (never a server error). The browser side is in test_editor_oleobj_e2e.py."
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import random
@@ -12,11 +13,14 @@ import struct
 import threading
 import urllib.parse
 import uuid
+import zipfile
+import zlib
 from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
 
+from opendocs_hwp import history as H
 from opendocs_hwp import ole as OLE
 from opendocs_hwp import ole_embed as EMB
 from opendocs_hwp import ole_picture as PIC
@@ -33,6 +37,7 @@ from opendocs_hwp.hwpx.validate import validate_hwpx
 import ole_lib
 from test_editor_ole import oles_of, pos, with_items
 from test_editor_pictures import check, make_file
+from test_editor_server import request
 from test_editor_tables import FORMATS, open_doc, save
 
 XLSX = ole_lib.xlsx()
@@ -491,3 +496,123 @@ def test_the_paint_object_of_a_sample_gives_its_bitmap_and_stays(server, tmp_pat
     after = load(path.read_bytes())
     (again,) = oles_of(after.export())
     assert after.ole_item_bytes(again["src"][4:]) == item  # the object's data is not touched
+
+
+# -- what was deleted or replaced leaves the file ---------------------------------------
+
+
+SECRET = b"SECRET-ROW-" * 500  # does not compress to itself: looked for after unpacking everything
+
+
+def everything(data: bytes) -> bytes:
+    """All the bytes a file holds, with every ZIP member, stream and deflated stream unpacked."""
+    out = [data]
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            parts = [z.read(n) for n in z.namelist()]
+    else:
+        cf = CompoundFile.open(data)
+        parts = [cf.read(s) for s in cf.streams()]
+    for part in parts:
+        try:
+            part = zlib.decompress(part, -15)
+        except zlib.error:
+            pass
+        out.append(part)
+    return b"".join(out)
+
+
+def objects_of(model):
+    return [i["embed"]["name"] for i in oles_of(model)]
+
+
+@FORMATS
+def test_a_deleted_file_leaves_the_document_and_undo_brings_it_back(server, tmp_path, hwp):
+    path = make_file(tmp_path, hwp)
+    doc = open_doc(server, path)
+    _, keep = post_object(server, doc["id"], b"keep me " * 100, "keep.txt")
+    _, gone = post_object(server, doc["id"], SECRET, "gone.txt")
+    both = with_items(doc, new_object(keep, "o1"), new_object(gone, "o2"))
+    save(server, doc, both)
+    assert SECRET in everything(path.read_bytes())
+    doc = open_doc(server, path)
+    with_both = doc["model"]
+    without = copy.deepcopy(with_both)
+    for p in without["sections"][0]["paragraphs"]:
+        p["items"] = [i for i in p["items"] if i.get("kind") != "ole" or i["embed"]["name"] != "gone.txt"]
+    save(server, doc, without)
+    data = path.read_bytes()
+    assert SECRET not in everything(data) and b"keep me " * 100 in everything(data)
+    assert objects_of(check(path, hwp)) == ["keep.txt"]
+    # the editor can still show and save what it can undo to
+    src = next(i["src"] for i in oles_of(with_both) if i["embed"]["name"] == "gone.txt")
+    assert take_out(server, doc["id"], src)[2] == SECRET
+    assert http(server, "GET", f"/api/doc/{doc['id']}/bin/{src}")[0] == 200
+    save(server, doc, with_both)  # undo
+    assert objects_of(check(path, hwp)) == ["keep.txt", "gone.txt"] and SECRET in everything(path.read_bytes())
+    save(server, doc, without)  # redo
+    assert SECRET not in everything(path.read_bytes())
+    # a later object gets its own place, and a second save changes nothing
+    _, more = post_object(server, doc["id"], b"more", "more.txt")
+    newer = copy.deepcopy(without)
+    host = next(p for p in newer["sections"][0]["paragraphs"] if any(i.get("kind") == "ole" for i in p["items"]))
+    host["items"].append(new_object(more, "o9"))
+    save(server, doc, newer)
+    assert objects_of(check(path, hwp)) == ["keep.txt", "more.txt"] and SECRET not in everything(path.read_bytes())
+
+
+@FORMATS
+def test_a_replaced_file_leaves_the_document_also_after_a_failed_save(server, tmp_path, hwp):
+    path, _, _ = saved(server, tmp_path, hwp, data=SECRET, name="old.txt")
+    doc = open_doc(server, path)
+    original = doc["model"]
+    _, up = post_object(server, doc["id"], b"new", "new.txt")
+    replaced = copy.deepcopy(original)
+    (it,) = oles_of(replaced)
+    it.update(src=up["id"], className=up["className"])
+    bad = copy.deepcopy(replaced)
+    oles_of(bad)[0]["width"] = 0
+    save(server, doc, bad, expect=400)
+    assert SECRET in everything(path.read_bytes())
+    save(server, doc, replaced)
+    assert SECRET not in everything(path.read_bytes()) and objects_of(check(path, hwp)) == ["new.txt"]
+    save(server, doc, bad, expect=400)
+    save(server, doc, original)
+    assert SECRET in everything(path.read_bytes()) and objects_of(check(path, hwp)) == ["old.txt"]
+
+
+@FORMATS
+def test_a_shared_file_stays_until_its_last_object_goes(server, tmp_path, hwp):
+    path = make_file(tmp_path, hwp)
+    doc = open_doc(server, path)
+    _, up = post_object(server, doc["id"], SECRET, "a.txt")
+    two = with_items(doc, new_object(up, "o1"), new_object(up, "o2"))
+    save(server, doc, two)
+    doc = open_doc(server, path)
+    one = copy.deepcopy(doc["model"])
+    host = next(p for p in one["sections"][0]["paragraphs"] if len([i for i in p["items"] if i.get("kind") == "ole"]) == 2)
+    del host["items"][next(k for k, i in enumerate(host["items"]) if i.get("kind") == "ole")]
+    save(server, doc, one)
+    assert SECRET in everything(path.read_bytes()) and objects_of(check(path, hwp)) == ["a.txt"]
+    host["items"] = [i for i in host["items"] if i.get("kind") != "ole"]
+    save(server, doc, one)
+    assert SECRET not in everything(path.read_bytes())
+
+
+@FORMATS
+def test_versions_and_unreferenced_data_of_the_file_are_left_alone(server, tmp_path, hwp):
+    path, doc, _ = saved(server, tmp_path, hwp, data=SECRET, name="old.txt")
+    doc = open_doc(server, path)
+    status, body, _ = request(server, "POST", f"/api/doc/{doc['id']}/history/save",
+                              {"model": doc["model"], "author": "a", "description": "with the file"})
+    assert status == 200, body
+    without = copy.deepcopy(doc["model"])
+    for p in without["sections"][0]["paragraphs"]:
+        p["items"] = [i for i in p["items"] if i.get("kind") != "ole"]
+    save(server, doc, without)
+    adapter = load(path.read_bytes())
+    c = H.open_bytes(path.read_bytes())
+    assert H.has_history(c)
+    assert SECRET not in everything(H.strip(path.read_bytes()))
+    assert SECRET in everything(H.read_snapshot(c, 1)[0])  # the version still holds the file
+    assert objects_of(adapter.export()) == []
