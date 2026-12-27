@@ -144,7 +144,8 @@ def hidden_comment(paras: list, end: str = "char"):
     return special_blob(15), b"\x00" * 8 + encode_paragraphs(paras, end)
 
 
-def table(cells: list, kind: int = 0, end: str = "char", caption: list | None = None, caption_pos: int = 0):
+def table(cells: list, kind: int = 0, end: str = "char", caption: list | None = None, caption_pos: int = 0,
+          looks: dict | None = None):
     """cells: [(x, y, w, h, [Para...])] in hunit. Returns the (blob, trailing) part for a Para."""
     info = bytearray(84)
     struct.pack_into("<HH", info, 42, max(c[0] + c[2] for c in cells), max(c[1] + c[3] for c in cells))
@@ -158,6 +159,8 @@ def table(cells: list, kind: int = 0, end: str = "char", caption: list | None = 
         struct.pack_into("<6H", c, 4, x, y, w, h, 0, 0)
         c[19] = 1
         c[20:24] = bytes([1, 1, 1, 1])
+        for offset, value in (looks or {}).get(k, {}).items():  # cell number -> {byte offset: value}
+            c[offset] = value
         trailing += c
     for *_, paras in cells:
         trailing += encode_paragraphs(paras, end)

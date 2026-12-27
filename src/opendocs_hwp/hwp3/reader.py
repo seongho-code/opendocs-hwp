@@ -135,6 +135,8 @@ class Cell:
     borders: tuple
     shade: int
     paragraphs: list = field(default_factory=list)
+    center: bool = False  # text in the middle of the cell's height
+    diagonal: int = 0  # 1 \, 2 /, 3 both
 
 
 @dataclass
@@ -453,7 +455,7 @@ class _Reader:
             c = b.take(27)  # [스펙] table 42
             x, y, w, h, _text_height, cell_height = struct.unpack_from("<6H", c, 4)
             cells.append(Cell((c[0], c[1]), x, y, w, h, cell_height, struct.unpack_from("<H", c, 2)[0],
-                              tuple(c[20:24]), c[24]))
+                              tuple(c[20:24]), c[24], center=c[19] != 0, diagonal=c[25] & 3))
         for cell in cells:
             cell.paragraphs = self.para_list()
         caption = self.para_list()

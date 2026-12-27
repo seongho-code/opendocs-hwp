@@ -436,3 +436,29 @@ def test_editor_keeps_captions_and_hidden_comments_on_save(server, tmp_path):
         root = section_xml(hx)
         assert texts(root.find(f".//{HP}hiddenComment")) == "숨은 말"
         assert texts(root.find(f".//{HP}tbl/{HP}caption")) == "표 설명"
+
+
+def test_cell_alignment_lines_and_diagonals():
+    # [스펙] table 42: byte 19 centre, 20-23 left/right/top/bottom line, 25 diagonal
+    looks = {0: {19: 0, 20: 0, 21: 2, 22: 3, 23: 4, 25: 1}, 1: {25: 2}}
+    doc, warnings = to_document(B.build([B.Para([B.table(two_cells(), looks=looks)])]))
+    assert warnings == [] and validate_hwp(doc.to_hwp_bytes()) == []
+    with zipfile.ZipFile(io.BytesIO(doc.to_bytes())) as z:
+        head = ET.fromstring(z.read("Contents/header.xml"))
+        section = ET.fromstring(z.read("Contents/section0.xml"))
+    fills = {el.get("id"): el for el in head.iter() if el.tag.endswith("}borderFill")}
+    first, second = section.iter(HP + "tc")
+    assert [c.find(HP + "subList").get("vertAlign") for c in (first, second)] == ["TOP", "CENTER"]
+    a, b = (({el.tag.split("}")[1]: el for el in fills[c.get("borderFillIDRef")]}) for c in (first, second))
+    assert [a[k + "Border"].get("type") for k in ("left", "right", "top", "bottom")] == ["NONE", "SOLID", "DOT",
+                                                                                       "DOUBLE_SLIM"]
+    assert a["rightBorder"].get("width") == "0.4 mm"
+    assert (a["backSlash"].get("type"), a["slash"].get("type")) == ("CENTER", "NONE")
+    assert (b["backSlash"].get("type"), b["slash"].get("type")) == ("NONE", "CENTER")
+
+
+@pytest.mark.parametrize("style, warned", [(0, False), (1, True)])
+def test_only_a_used_style_of_the_users_own_is_reported(style, warned):
+    # the file defines 바탕글 and 스타일1; only using the second is a loss
+    _, warnings = to_document(B.build([B.Para(["가"], style=style)], styles=2))
+    assert any("스타일" in w for w in warnings) == warned and len(warnings) == int(warned)

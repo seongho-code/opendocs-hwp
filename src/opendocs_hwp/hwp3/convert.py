@@ -10,6 +10,7 @@ from os import PathLike
 from pathlib import Path
 
 from ..hwpx.document import HwpxDocument
+from ..hwpx.header import BorderFill, BorderLine, Header, SlashLine, WinBrush
 from ..hwpx.picture import image_info
 from ..hwpx.section import AutoNumber, PageSetup
 from . import reader as R
@@ -32,6 +33,10 @@ _NUMBERS = {0: "PAGE", 3: "PICTURE", 4: "TABLE", 5: "EQUATION"}
 #: written as a cell. A table may have MAX_GRID positions and MAX_COLS columns (한글's limit [추정]); positions
 #: beyond four per cell also come out of one SPARE_GRID for the whole document. Other tables become lines.
 MAX_GRID, MAX_COLS, SPARE_GRID = 20000, 256, 20000
+#: [스펙] table 42, cell line types: none, solid, thick, dotted, double (widths are our choice)
+_LINES = [("NONE", "0.1 mm"), ("SOLID", "0.12 mm"), ("SOLID", "0.4 mm"), ("DOT", "0.12 mm"), ("DOUBLE_SLIM", "0.5 mm")]
+#: the style names a new document has anyway: losing one of these names is no loss
+_BUILTIN_STYLES = {s.name for s in Header.default().styles}
 
 
 def _hu(v: int) -> int:
@@ -130,6 +135,9 @@ class _Converter:
     def paragraph(self, container, para: R.Para) -> None:
         """One HWP 3.0 paragraph becomes one or more HWPX paragraphs (a table or picture splits it)."""
         self.check_shape(para)
+        name = self.src.styles[para.style].name if para.style < len(self.src.styles) else ""
+        if name and name not in _BUILTIN_STYLES:
+            self.warnings.append("사용자가 만든 스타일의 이름은 옮기지 않았습니다(모양은 그대로입니다)")
         fmt = self.para_format(para.shape)
         current = None  # the HWPX paragraph being filled
         started = False
@@ -290,11 +298,23 @@ class _Converter:
             self.paragraphs(cell, c.paragraphs)
             if not cell._node.paragraphs:
                 cell.add_paragraph("")
-            if c.shade and c.fill:
-                gray = 255 - round(255 * min(c.shade, 100) / 100)
-                cell.background = f"#{gray:02X}{gray:02X}{gray:02X}"
+            self.cell_look(cell, c, t.kind)
         if self.has_caption(t):
             self.paragraphs(table.add_caption(self.caption_side(t)), t.caption)
+
+    def cell_look(self, cell, c: R.Cell, kind: int) -> None:
+        """Vertical alignment, the four border lines, diagonals and shade."""
+        cell.vertical_align = "center" if c.center else "top"
+        left, right, top, bottom = (BorderLine(*_LINES[v if v < len(_LINES) else 1]) for v in c.borders)
+        fill = None
+        if c.shade and c.fill:
+            gray = 255 - round(255 * min(c.shade, 100) / 100)
+            fill = WinBrush(face_color=f"#{gray:02X}{gray:02X}{gray:02X}")
+        look = BorderFill(left=left, right=right, top=top, bottom=bottom, fill=fill,
+                          back_slash=SlashLine("CENTER" if c.diagonal & 1 else "NONE"),
+                          slash=SlashLine("CENTER" if c.diagonal & 2 else "NONE"),
+                          diagonal=BorderLine("SOLID", "0.1 mm"))
+        cell._node.border_fill_id = self.doc.header.add_border_fill(look)
 
     def fits(self, cols: int, rows: int, ncells: int) -> bool:
         extra = max(0, cols * rows - 4 * ncells)
