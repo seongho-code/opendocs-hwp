@@ -97,9 +97,9 @@ def test_open_markdown_and_html(server, chrome, tmp_path, name, text, first):
 
 def test_what_a_save_or_export_left_out_is_listed(server, chrome, tmp_path):
     path = tmp_path / "lossy.hwpx"
-    path.write_bytes(source())  # a cell with a field name, which HWP 5.0 cannot keep
+    path.write_bytes(source())  # 줄 번호, which HWP 5.0 cannot keep
     page = Page(chrome, server, path)
-    for name, said in (("lossy.hwp", "셀 필드 이름 1개"), ("lossy.txt", None)):
+    for name, said in (("lossy.hwp", "줄 번호"), ("lossy.txt", None)):
         open_save_as(chrome)
         choose(chrome, name)
         chrome.js("document.querySelector('#fd-ok').click(); 1")
