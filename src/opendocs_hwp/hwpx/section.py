@@ -433,6 +433,7 @@ class SectionNode:
     paragraphs: list[ParagraphNode] = field(default_factory=list)
     headers: list[HeaderFooterNode] = field(default_factory=list)  # headers and footers
     page_number: PageNumber | None = None
+    hide_first: bool = False  # 첫 쪽에만 머리말·꼬리말 감추기
 
     def to_element(self, ctx: WriteContext) -> Element:
         root = Element("hs:sec", root_namespace_attrs())
@@ -441,6 +442,9 @@ class SectionNode:
             controls = None
             if index == 0:
                 controls = section_controls(self.page)
+                if self.hide_first:
+                    visibility = next(c for c in controls[0].children if c.tag == "hp:visibility")
+                    visibility.attrs.update(hideFirstHeader=1, hideFirstFooter=1)
                 controls.extend(h.to_element(ctx, self.page) for h in self.headers)
                 if self.page_number is not None:
                     controls.append(self.page_number.to_element())

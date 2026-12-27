@@ -9,8 +9,8 @@ nothing is fetched from anywhere.
 Read: page setup per section, paragraphs and styles (with ``basedOn`` and document defaults resolved), runs (fonts,
 size, bold, italic, underline, strike, colour, highlight/shading, super/subscript, spacing), numbering and bullets,
 tables (grid, merged cells, borders and fills from the table, its style and the cell, vertical alignment, heading rows),
-pictures (inline and anchored; PNG/JPEG/GIF/BMP), headers/footers (default, even), PAGE/NUMPAGES fields, hyperlinks,
-bookmarks, footnotes/endnotes, text boxes (as one-cell tables), equations (as their text), breaks. Unknown parts and
+pictures (inline and anchored; PNG/JPEG/GIF/BMP), headers/footers (default, even, first page), PAGE/NUMPAGES fields,
+hyperlinks, bookmarks, comments (as 메모, with replies: ``importers.comments``), footnotes/endnotes, text boxes (as one-cell tables), equations (as their text), breaks. Unknown parts and
 elements are skipped.
 """
 
@@ -25,6 +25,7 @@ from ..office import ir
 from ..office.ir import emu_to_hu, twips_to_hu
 from ..office.safe import OfficeError, local, parse_xml, read_zip
 from ..office.to_hwpx import build
+from . import comments as cm
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -33,6 +34,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 # the strict variants of the namespaces use other URIs; the transitional ones are what Word and LibreOffice write
 MAX_DEPTH = 30
 MAX_CELLS = 250_000
@@ -332,8 +335,11 @@ class _Docx:
         self.xml_cache: dict[str, ET.Element] = {}
         self.footnotes: dict[str, dict[str, ET.Element]] = {}
         self.note_cache: dict[tuple, list] = {}
+        self.note_parts: dict[str, str] = {}
         self.in_note = False
         self.bookmarks: set[str] = set()
+        self.comments: dict[str, cm.Comment] = {}
+        self.marks: list = []  # comment marks between blocks, for the next paragraph
 
     # -- package ---------------------------------------------------------------------------------------------
 
@@ -390,6 +396,7 @@ class _Docx:
         self.load_notes("endnotes", "endnote")
         self.read_meta()
         self.make_styles()
+        self.load_comments()
         # body: blocks, cut into sections at the paragraphs that carry a sectPr
         sections: list[tuple[list, ET.Element | None]] = []
         cur: list = []
@@ -404,12 +411,18 @@ class _Docx:
             sections.append((cur, final))
         elif final is not None and len(sections) == 1 and not sections[0][1]:
             sections[0] = (sections[0][0], final)
+        if self.marks:  # comment marks after the last paragraph (before the headers are read, which would take them)
+            last = next((b for blocks, _ in reversed(sections) for b in reversed(blocks) if isinstance(b, ir.Paragraph)), None)
+            if last is not None:
+                last.inlines += self.marks
+            self.marks = []
         prev: ir.Section | None = None
         for blocks, sect in sections:
             sec = self.section(sect, prev)
             sec.blocks = blocks
             doc.sections.append(sec)
             prev = sec
+        cm.place(doc, self.comments)
         for what, n in self.skipped.items():
             doc.warn(f"{what} {n}개는 가져오지 않았습니다")
 
@@ -490,35 +503,55 @@ class _Docx:
                     typ = ref.get(q("type"), "default")
                     rid = ref.get(q("id", R))
                     rel = self.rel.get(rid)
-                    if not rel or typ == "first":
+                    if not rel:
                         continue
                     part = self.xml(rel[1])
                     if part is None:
                         continue
-                    blocks = [b for k, b, _s in self.body_items(list(part), 0) if k == "block"]
-                    store["default" if typ == "default" else "even"] = blocks
+                    blocks = self.part_blocks(rel[1], list(part), 0)
+                    store[typ if typ in ("default", "first") else "even"] = blocks
             sec.even_odd = self.even_odd
-        if prev is not None:  # a section without its own headers keeps the previous ones
+            sec.title_page = bool(onoff(sect.find(q("titlePg"))))
+        if prev is not None:  # each kind a section does not name is the previous section's (ECMA-376 17.10.5)
             for store, old in ((sec.headers, prev.headers), (sec.footers, prev.footers)):
-                if not store and old:
-                    store.update(old)
+                for typ, blocks in old.items():
+                    store.setdefault(typ, blocks)
         return sec
 
     # -- blocks ----------------------------------------------------------------------------------------------
+
+    def part_blocks(self, part: str, elements: list[ET.Element], depth: int) -> list:
+        """The blocks of a header, footer or note: its pictures and links are named in its own relationships."""
+        main, self.rel = self.rel, self.rels(part)
+        try:
+            return [b for k, b, _s in self.body_items(elements, depth) if k == "block"]
+        finally:
+            self.rel = main
 
     def body_items(self, elements: list[ET.Element], depth: int):
         """Yield ("block", Paragraph|Table, sectPr or None) for the block-level children."""
         if depth > MAX_DEPTH:
             self.skip("너무 깊게 중첩된 내용")
             return
+        last: ir.Paragraph | None = None
         for el in elements:
             name = local(el.tag)
             if name == "p":
-                yield from self.paragraph(el, depth)
+                for item in self.paragraph(el, depth):
+                    if isinstance(item[1], ir.Paragraph):
+                        last = item[1]
+                    yield item
             elif name == "tbl":
                 t = self.table(el, depth)
                 if t is not None:
+                    last = None
                     yield ("block", t, None)
+            elif name in ("commentRangeStart", "commentRangeEnd"):
+                mark = self.mark(el, name)
+                if name == "commentRangeEnd" and last is not None:
+                    last.inlines.append(mark)
+                else:
+                    self.marks.append(mark)
             elif name in ("sdt", "sdtContent", "customXml", "ins", "smartTag"):
                 content = el.find(q("sdtContent")) if name == "sdt" else el
                 if content is not None:
@@ -550,6 +583,7 @@ class _Docx:
                 fmt.left = left
         outline = x.get("outline") or (style.outline if style else None)
         cx = _Cx()
+        cx.base, self.marks = self.marks, []
         pending: list = []  # blocks that come after the paragraph (text boxes)
         fields: list[dict] = []
         self.inline_children(list(p), cx, fields, pending, depth, st_c)
@@ -562,8 +596,9 @@ class _Docx:
                 pieces.append(([], it.kind))
             else:
                 pieces[-1][0].append(it)
-        if len(pieces) > 1 and not pieces[0][0]:
-            first_break = pieces.pop(0)  # nothing before the break: the break belongs to the next piece
+        if len(pieces) > 1 and all(cm.is_mark(it) for it in pieces[0][0]):
+            marks = pieces.pop(0)[0]  # nothing before the break: the break belongs to the next piece
+            pieces[0] = (marks + pieces[0][0], pieces[0][1])
         paras: list[ir.Paragraph] = []
         for i, (inl, brk) in enumerate(pieces):
             pf = fmt if i == 0 else ir.ParaFmt(**{k: v for k, v in vars(fmt).items() if k not in ("break_before",)})
@@ -623,7 +658,9 @@ class _Docx:
                 choice = ch.find(q("Choice", MC))
                 if choice is not None:
                     self.inline_children(list(choice), cx, fields, pending, depth, st_c)
-            elif n in ("del", "moveFrom", "pPr", "proofErr", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd"):
+            elif n in ("commentRangeStart", "commentRangeEnd"):
+                cx.add(self.mark(ch, n))
+            elif n in ("del", "moveFrom", "pPr", "proofErr", "bookmarkEnd", "permStart", "permEnd"):
                 pass
 
     def run_fmt(self, r: ET.Element, st_c: ir.CharFmt) -> ir.CharFmt:
@@ -670,6 +707,8 @@ class _Docx:
                 blocks = self.note_blocks(kind, ch.get(q("id")))
                 if blocks is not None:
                     cx.add(ir.Note(kind, blocks))
+            elif n == "commentReference":
+                cx.add(cm.Ref(ch.get(q("id")) or ""))
             elif n in ("footnoteRef", "endnoteRef"):
                 cx.add(ir.NoteRef())
             elif n in ("drawing", "pict", "object"):
@@ -712,6 +751,7 @@ class _Docx:
     def load_notes(self, part: str, kind: str) -> None:
         root = self.xml(self._part(part))
         self.footnotes[kind] = {}
+        self.note_parts[kind] = self._part(part)
         if root is None:
             return
         for n in root:
@@ -726,10 +766,54 @@ class _Docx:
         if key not in self.note_cache:
             self.in_note = True
             try:
-                self.note_cache[key] = [b for k, b, _s in self.body_items(list(el), 1) if k == "block"]
+                self.note_cache[key] = self.part_blocks(self.note_parts[kind], list(el), 1)
             finally:
                 self.in_note = False
         return self.note_cache[key]
+
+    # -- comments --------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def mark(el: ET.Element, name: str):
+        key = el.get(q("id")) or ""
+        return ir.CommentStart(key) if name == "commentRangeStart" else ir.CommentEnd(key)
+
+    def load_comments(self) -> None:
+        try:
+            root = self.xml(self._part("comments"))
+        except OfficeError:
+            self.doc.warn("메모 파일(comments.xml)이 손상되어 메모를 가져오지 못했습니다")
+            return
+        if root is None:
+            return
+        by_para: dict[str, str] = {}  # w14:paraId of a comment's paragraphs -> its id
+        for el in root:
+            key = el.get(q("id"))
+            if local(el.tag) != "comment" or key is None or key in self.comments:
+                continue
+            if len(self.comments) >= cm.MAX_COMMENTS:
+                self.doc.warn(f"메모는 {cm.MAX_COMMENTS}개까지만 가져왔습니다")
+                break
+            lines = []
+            for p in el.iter(q("p")):
+                by_para[p.get(q("paraId", W14)) or ""] = key
+                lines += _plain_lines(p)
+            if any(True for tag in ("drawing", "pict", "object") for _ in el.iter(q(tag))):
+                self.doc.warn("메모 안의 그림·개체는 가져오지 않았습니다")
+            self.comments[key] = cm.Comment(cm.clean_author(el.get(q("author"))), cm.clean_date(el.get(q("date"))), lines)
+        by_para.pop("", None)
+        try:
+            ext = self.xml(self._part("commentsExtended"))
+        except OfficeError:
+            ext = None
+            self.doc.warn("commentsExtended.xml이 손상되어 메모의 답글 관계를 알 수 없습니다")
+        for el in ext if ext is not None else ():
+            key = by_para.get(el.get(q("paraId", W15)) or "")
+            if key is None:
+                continue
+            c = self.comments[key]
+            c.parent = by_para.get(el.get(q("paraIdParent", W15)) or "")
+            c.done = el.get(q("done", W15)) in ("1", "true", "on")
 
     # -- drawings --------------------------------------------------------------------------------------------
 
@@ -932,6 +1016,26 @@ class _Docx:
         for r in table.rows[lead:]:
             r.header = False
         return table
+
+
+def _plain_lines(p: ET.Element) -> list[str]:
+    """The text of one paragraph of a comment, cut at its line breaks."""
+    out: list[str] = [""]
+    stack = list(p)[::-1]
+    while stack:
+        el = stack.pop()
+        n = local(el.tag)
+        if n == "t":
+            out[-1] += el.text or ""
+        elif n == "tab" and not len(el):
+            out[-1] += " "
+        elif n in ("br", "cr"):
+            out.append("")
+        elif n == "noBreakHyphen":
+            out[-1] += "‑"
+        elif n not in ("del", "moveFrom", "pPr", "rPr", "Fallback", "txbxContent", "p"):
+            stack.extend(list(el)[::-1])
+    return out
 
 
 def _field_kind(instr: str) -> tuple[str, str] | None:
