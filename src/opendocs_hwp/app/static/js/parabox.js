@@ -37,15 +37,17 @@ export function addParaBoxes(out, env) {
     if (e.k !== 'line') return;
     const ps = e.L.ps;
     if (!ps || !visibleBorderFill(env.bf(ps.borderFill))) return;
+    // (a vertical line: the box is worked out in the list's logical frame and turned when drawn)
+    const at = e.vert || e;
     const key = `${e.list}|${e.pi}|${e.cx0}|${e.cser}`;
     let g = groups.get(key);
     if (!g) {
-      g = { key, index, e, ps, y0: Infinity, y1: -Infinity, list: e.list, pi: e.pi };
+      g = { key, index, e, at, ps, y0: Infinity, y1: -Infinity, list: e.list, pi: e.pi };
       groups.set(key, g);
       order.push(g);
     }
-    g.y0 = Math.min(g.y0, e.y);
-    g.y1 = Math.max(g.y1, e.y + (e.line?.height ?? 0));
+    g.y0 = Math.min(g.y0, at.y);
+    g.y1 = Math.max(g.y1, at.y + (e.line?.height ?? 0));
     g.index = Math.min(g.index, index);
   });
   // connect neighbours (same list, consecutive paragraphs, equal border settings)
@@ -54,13 +56,13 @@ export function addParaBoxes(out, env) {
     const prev = boxes[boxes.length - 1];
     const off = g.ps.borderOffset || [0, 0, 0, 0];
     if (prev && g.ps.borderConnect && prev.ps.borderConnect && prev.list === g.list && prev.lastPi + 1 === g.pi
-      && prev.ps.borderFill === g.ps.borderFill && same(prev.off, off) && prev.cx0 === g.e.cx0 && prev.x === g.e.x) {
+      && prev.ps.borderFill === g.ps.borderFill && same(prev.off, off) && prev.cx0 === g.at.cx0 && prev.x === g.at.x) {
       prev.y1 = g.y1;
       prev.lastPi = g.pi;
       prev.index = Math.min(prev.index, g.index);
       continue;
     }
-    boxes.push({ ps: g.ps, list: g.list, lastPi: g.pi, off, cx0: g.e.cx0, x: g.e.x, width: g.e.L.width, y0: g.y0, y1: g.y1, index: g.index });
+    boxes.push({ ps: g.ps, list: g.list, lastPi: g.pi, off, cx0: g.at.cx0, x: g.at.x, vert: g.e.vert, width: g.e.L.width, y0: g.y0, y1: g.y1, index: g.index });
   }
   const inserts = boxes.map(b => {
     const [ol, or, ot, ob] = b.off;
@@ -68,7 +70,7 @@ export function addParaBoxes(out, env) {
     const x1 = b.x + b.width - (b.ps.right || 0) + or;
     return {
       index: b.index,
-      entry: { k: 'pbox', x: x0, y: b.y0 - ot, w: Math.max(x1 - x0, 0), h: Math.max(b.y1 - b.y0 + ot + ob, 0), bf: env.bf(b.ps.borderFill) },
+      entry: { k: 'pbox', x: x0, y: b.y0 - ot, w: Math.max(x1 - x0, 0), h: Math.max(b.y1 - b.y0 + ot + ob, 0), bf: env.bf(b.ps.borderFill), vert: b.vert },
     };
   }).sort((a, b) => b.index - a.index);
   const flat = out.slice();

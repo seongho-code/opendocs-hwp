@@ -30,11 +30,13 @@ from ..hwpx import namespaces as ns
 from ..hwpx.section import WriteContext
 from ..hwpx.xmlwriter import Element
 from ..hwp5 import shape_ext as SX
+from ..hwp5.writer import text_direction
 from . import picfx as PFX
 from . import shapes3 as S3
 from .. import dropcap as DC
 from . import textwm as TW
-from .common import BORDER_TYPES, EditError
+from .common import BORDER_TYPES, EditError, text_dir
+from . import lineends as LE
 
 HP = "{%s}" % ns.HP
 HC = "{%s}" % ns.HC
@@ -116,8 +118,12 @@ def snapshot(it: dict) -> dict:
     if isinstance(sh, dict) and sh.get("type") in STYLE_TYPES:
         snap["style"] = (sh.get("line"), sh.get("fill"))
         snap["shadow"] = sh.get("shadow")
+    if isinstance(sh, dict) and sh.get("type") in S3.EDITABLE:
+        snap["geo"] = S3.geometry_snapshot(sh)
     snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
     snap["z"] = it.get("zOrder") or 0
+    if it.get("kind") == "shape":  # 글자 방향 of the text boxes, in the order of their lists
+        snap["textDir"] = tuple(lst.get("textDir") or "" for lst in it.get("lists") or () if not lst.get("caption"))
     if it.get("kind") == "picture":
         crop = it.get("crop")
         snap["crop"] = tuple(crop) if crop else None
@@ -193,6 +199,8 @@ def changes(base: dict, it: dict) -> dict:
             if not ok or tuple(out["size"]) != rot_bbox(cur[0], cur[1], out["rot"]["angle"]):
                 raise EditError("an object cannot be resized and rotated in one step")
             del out["size"]
+            # resized before it was turned (not saved in between): the adapters size it to this first
+            out["rot"]["cur"] = (cur[0], cur[1])
     # only an explicit change of the order (zSet) counts: new objects carry a provisional zOrder in the editor
     if it.get("zSet") and now["z"] != base.get("z", now["z"]):
         z = it.get("zOrder")
@@ -201,6 +209,10 @@ def changes(base: dict, it: dict) -> dict:
         out["z"] = z
     if now.get("crop") is not None and now["crop"] != base.get("crop", now["crop"]):
         out["crop"] = check_crop(it)
+    if "textDir" in base and len(now.get("textDir", ())) == len(base["textDir"]):
+        turned = {k: text_dir({"textDir": v}) for k, (v, was) in enumerate(zip(now["textDir"], base["textDir"])) if v != was}
+        if turned:
+            out["textDir"] = turned
     if "pic" in base:
         pic = PFX.changes(base["pic"], it)
         if pic:
@@ -210,6 +222,8 @@ def changes(base: dict, it: dict) -> dict:
         out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)
     if "shadow" in base and now.get("shadow") != base["shadow"]:
         out["shadow"] = {"value": S3.check_shadow(it["shape"].get("shadow"))}
+    if "geo" in base and now.get("geo") != base["geo"]:
+        out["geo"] = S3.geometry_change(base["geo"], it)
     return out
 
 
@@ -272,14 +286,13 @@ def check_caption(it: dict, kind_ok: bool = True) -> dict | None:
 def check_style(sh: dict, *, line_changed: bool = True, fill_changed: bool = True) -> dict:
     """{"line", "fill", "line_changed", "fill_changed"} from a shape model; only the changed parts are checked.
 
-    line: {color, width, style} | None; fill: {color} | None (gradient and picture fills cannot be made here)."""
+    line: {color, width, style, head?, tail?} (app/lineends.py) | None; fill: {color} | None (gradient and picture fills cannot be made here)."""
     line, fill = sh.get("line"), sh.get("fill")
     if line_changed and line is not None:
         if not isinstance(line, dict) or not _color_ok(line.get("color")) or line.get("style") not in LINE_STYLES \
                 or not (_is_int(line.get("width")) and 0 <= line["width"] <= MAX_LINE_WIDTH):
             raise EditError(f"bad line of a shape: {line!r}")
-        if line["style"] == "NONE":
-            line = None
+        line = None if line["style"] == "NONE" else LE.check(line)
     if fill_changed and fill is not None:
         if not isinstance(fill, dict) or set(fill) - {"color", "alpha"} or not _color_ok(fill.get("color")):
             raise EditError(f"bad fill of a shape: {fill!r}")
@@ -336,6 +349,9 @@ def check_new_shape(it: dict) -> dict:
             spec["m"] = [cw / spec["orig"][0], 0.0, 0.0, 0.0, ch / spec["orig"][1], 0.0]
     if typ in S3.NEW_TYPES:
         S3.check_extra(typ, sh, spec["orig"][0], spec["orig"][1], spec, it)
+        raw = sh.get("line")
+        if typ == "connectLine" and spec["line"] and not any(end in raw for end in LE.ENDS):
+            spec["line"] = LE.of_connector(sh.get("connType") or "", spec["line"])
         if typ != "container" and any(not lst.get("caption") for lst in it.get("lists") or ()):
             raise EditError("only a text box holds paragraph lists")
         _check_wm(it, spec)
@@ -373,7 +389,7 @@ def check_new_shape(it: dict) -> dict:
         if not isinstance(text, dict):
             raise EditError("bad text box")
         spec["text"] = {"margin": _check_margin(text.get("margin", DEFAULT_MARGIN), "text margin"),
-                        "vAlign": lists[0].get("vAlign", "CENTER")}
+                        "vAlign": lists[0].get("vAlign", "CENTER"), "textDir": text_dir(lists[0])}
         if spec["text"]["vAlign"] not in ("TOP", "CENTER", "BOTTOM"):
             raise EditError("bad vertical alignment")
     elif any(not lst.get("caption") for lst in it.get("lists") or ()):
@@ -481,7 +497,8 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
         _matrix("hc:rotMatrix")])
     if typ == "container":
         for child in spec["children"]:
-            el.append(hwpx_element(child, ctx, level + 1))
+            # an object taken as it is leaves a placeholder; the adapter puts its copy there (grouping.py)
+            el.append(Element("hp:taken") if "from" in child else hwpx_element(child, ctx, level + 1))
     else:
         el.append(hwpx_line(spec["line"]))
         if spec["fill"]:
@@ -490,7 +507,7 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
     if spec.get("text"):
         m_ = spec["text"]["margin"]
         draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
-        draw.sub("hp:subList", {"id": "", "textDirection": "HORIZONTAL", "lineWrap": "BREAK",
+        draw.sub("hp:subList", {"id": "", "textDirection": spec["text"].get("textDir", "HORIZONTAL"), "lineWrap": "BREAK",
                                 "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
                                 "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
         draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m_)))
@@ -539,10 +556,15 @@ def _mnum(v: float) -> str | int:
 
 def hwpx_line(line: dict | None) -> Element:
     line = line or {"color": "#000000", "width": 0, "style": "NONE"}
-    return Element("hp:lineShape", {"color": line["color"].upper(), "width": line["width"], "style": line["style"],
+    el = Element("hp:lineShape", {"color": line["color"].upper(), "width": line["width"], "style": line["style"],
                                     "endCap": "FLAT", "headStyle": "NORMAL", "tailStyle": "NORMAL", "headfill": 1,
                                     "tailfill": 1, "headSz": "MEDIUM_MEDIUM", "tailSz": "MEDIUM_MEDIUM",
                                     "outlineStyle": "NORMAL", "alpha": 0})
+    for end in LE.ENDS:
+        if end in line:
+            el.attrs.update({f"{end}Style": line[end]["style"], f"{end}Sz": line[end]["size"],
+                             f"{end}fill": int(line[end]["filled"])})
+    return el
 
 
 def hwpx_fill(color: str) -> Element:
@@ -614,6 +636,7 @@ def _hwpx_style(el: ET.Element, style: dict) -> None:
             ls.set("color", line["color"].upper())
             ls.set("width", str(line["width"]))
             ls.set("style", line["style"])
+            LE.apply_element(ls, line)
     if not style["fill_changed"]:
         return
     brush = el.find(HC + "fillBrush")
@@ -700,7 +723,10 @@ def line_bytes(line: dict | None, old: bytes | None = None) -> bytes:
     attr, outline = LINE_ATTR, 0
     if old is not None:
         attr, outline = struct.unpack_from("<IB", old, 8)
-    return struct.pack("<IiIB", color, width, (attr & ~0x3F) | style, outline)
+    attr = (attr & ~0x3F) | style
+    if line is not None:
+        attr = LE.apply_attr(attr, line)
+    return struct.pack("<IiIB", color, width, attr, outline)
 
 
 def hwp5_apply_style(data: bytes, style: dict) -> bytes:
@@ -748,9 +774,9 @@ def hwp5_geometry(spec: dict) -> tuple[int, bytes]:
     return R.TAG_SHAPE_COMPONENT_LINE, struct.pack("<4iI", x1, y1, x2, y2, 0)  # 20 bytes in 한글's files
 
 
-def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int) -> bytes:
+def hwp5_list_header(count: int, v_align: str, margin: list[int], width: int, direction: str = "HORIZONTAL") -> bytes:
     """LIST_HEADER of a text box [관찰: 33 bytes in 한글's files, 30 before]."""
-    attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5
+    attr = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}[v_align] << 5 | text_direction(direction)
     return struct.pack("<HHI4HI", count, 0, attr, *margin, width) + bytes(13)
 
 

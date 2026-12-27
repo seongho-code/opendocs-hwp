@@ -43,10 +43,10 @@ import struct
 import xml.etree.ElementTree as ET
 
 from ..hwp5 import records as R
-from ..hwp5.writer import _cid, _ctrl_chars
+from ..hwp5.writer import _cid, _ctrl_chars, text_direction, text_direction_name
 from ..hwpx import namespaces as ns
 from .columns import check_cols
-from .common import AUTO_NUMBER_TYPES, EditError, _int_in
+from .common import AUTO_NUMBER_TYPES, EditError, _int_in, text_dir
 
 HP = "{%s}" % ns.HP
 OPF = "{%s}" % ns.OPF
@@ -135,9 +135,25 @@ def assign_keys(ad, count: int) -> list[str]:
     return keys
 
 
+def _starts_with_secd(sec: dict) -> bool:
+    """[관찰] 한글-saved forms put the column definition before the section definition in the first paragraph
+    (cold, secd, ...): the section definition need only come among the leading controls, before any text."""
+    paragraphs = sec.get("paragraphs") or []
+    for it in (paragraphs[0]["items"] if paragraphs else []):
+        if "t" in it:
+            break
+        if it.get("kind") == "secd":
+            return True
+    return False
+
+
 def keyed(ad, key: str, sec: dict) -> dict:
     """The exported section with its key first; remembers its page for ``check_model``."""
     ad.page_base[key] = dict(sec["page"])
+    bare = ad.__dict__.setdefault("bare_sections", set())
+    bare.discard(key)
+    if not _starts_with_secd(sec):
+        bare.add(key)
     return {"key": key} | sec
 
 
@@ -195,29 +211,25 @@ def check_item(it: dict) -> None:
             raise EditError(f"a new {kind} needs the control it copies (from)")
 
 
-def check_model(model: dict, base: dict | None = None) -> None:
+def check_model(model: dict, base: dict | None = None, bare: set[str] = frozenset()) -> None:
     """Pages, new sections and where the new controls of this module may go. ``base`` maps section keys to the
-    pages as exported: a page that is as the file has it is not checked (an odd file is not the editor's fault)."""
+    pages as exported: a page that is as the file has it is not checked (an odd file is not the editor's fault).
+    ``bare`` names the sections that had no section definition when read: they need not get one."""
     for sec in model["sections"]:
         if "page" in sec and not (base and sec.get("key") in base and isinstance(sec["page"], dict)
                                   and same_page(base[sec["key"]], sec["page"])):
             check_page(sec["page"])
         if "grid" in sec:
             check_grid(sec["grid"])
+        if "textDir" in sec:
+            text_dir(sec)
         paragraphs = sec.get("paragraphs") or []
         if "key" not in sec and sec.get("tmp"):
             lead = [it for it in paragraphs[0]["items"] if "t" not in it] if paragraphs else []
             if not any(it.get("kind") == "secd" and "c" not in it for it in lead):
                 raise EditError("a new section must start with a section definition")
-        # [관찰] 한글-saved forms put the column definition before the section definition in the first paragraph
-        # (cold, secd, ...): the section definition need only come among the leading controls, before any text.
-        lead = []
-        for it in (paragraphs[0]["items"] if paragraphs else []):
-            if "t" in it:
-                break
-            lead.append(it)
-        if not any(it.get("kind") == "secd" for it in lead):
-            raise EditError("a section's first paragraph must start with its section definition")
+        if not _starts_with_secd(sec) and sec.get("key") not in bare:
+            raise EditError("구역의 첫 문단은 구역 정의로 시작해야 합니다. 구역 정의를 지웠거나 그 앞에 내용을 넣었으면 되돌려 주세요.")
 
         def visit(paras: list[dict], top: bool) -> None:
             for p in paras:
@@ -270,12 +282,15 @@ def hwpx_sec_pr(root: ET.Element) -> ET.Element | None:
     return sec_pr if sec_pr is not None else root.find(f".//{HP}secPr")
 
 
-def hwpx_write_page(root: ET.Element, page: dict) -> bool:
-    """Write ``page`` into the section's ``hp:pagePr`` when it differs; True when something changed."""
+def hwpx_write_page(root: ET.Element, page: dict, base: dict | None = None) -> bool:
+    """Write ``page`` into the section's ``hp:pagePr`` when it differs; True when something changed.
+    ``base`` is the page the editor was given (the default one for a section without a page definition)."""
     sec_pr = hwpx_sec_pr(root)
     page_pr = sec_pr.find(HP + "pagePr") if sec_pr is not None else None
     if page_pr is None:
-        raise EditError("the section has no page definition")
+        if base is not None and isinstance(page, dict) and same_page(base, page):
+            return False
+        raise EditError("이 구역에는 쪽 설정이 없어 용지 설정을 바꿀 수 없습니다.")
     if isinstance(page, dict) and same_page(hwpx_page(page_pr), page):
         return False
     new = check_page(page)
@@ -320,6 +335,31 @@ def hwpx_write_grid(root: ET.Element, grid: dict) -> bool:
     el.set("lineGrid", str(new["line"]))
     el.set("charGrid", str(new["char"]))
     el.set("wonggojiFormat", "1" if new["wonggoji"] else "0")
+    return True
+
+
+def hwpx_text_dir(sec_pr: ET.Element | None) -> str:
+    """The section's 글자 방향 in the model: "" (horizontal), "VERTICAL" or "VERTICALALL"."""
+    value = sec_pr.get("textDirection") if sec_pr is not None else None
+    return value if value in ("VERTICAL", "VERTICALALL") else ""
+
+
+def hwpx_write_text_dir(root: ET.Element, sec: dict) -> bool:
+    """Write the section's 글자 방향 into ``hp:secPr`` when it differs; True when something changed."""
+    value = text_dir(sec)
+    sec_pr = hwpx_sec_pr(root)
+    head = None
+    if "textDirHead" in sec and sec_pr is not None:
+        head = "1" if sec["textDirHead"] else "0"
+        if head == sec_pr.get("textVerticalWidthHead", "0"):
+            head = None
+    if (hwpx_text_dir(sec_pr) or "HORIZONTAL") == value and head is None:
+        return False
+    if sec_pr is None:
+        raise EditError("the section has no section definition")
+    sec_pr.set("textDirection", value)
+    if head is not None:
+        sec_pr.set("textVerticalWidthHead", head)
     return True
 
 
@@ -438,6 +478,29 @@ def hwp5_grid(data: bytes) -> dict:
     (attr,) = struct.unpack_from("<I", data, 4)
     line, char = struct.unpack_from("<HH", data, 10)
     return {"line": line, "char": char, "wonggoji": bool(attr >> 22 & 1)}
+
+
+def hwp5_text_dir(data: bytes) -> str:
+    """The 글자 방향 of a ``secd`` control header (with its control id): bits 16-18 of its properties."""
+    if len(data) < 8:
+        return ""
+    value = struct.unpack_from("<I", data, 4)[0] >> 16 & 7
+    return text_direction_name(value) if value else ""
+
+
+def hwp5_write_text_dir(roots, sec: dict) -> bool:
+    value = text_direction(text_dir(sec))
+    secd = hwp5_secd(roots)
+    have = text_direction(hwp5_text_dir(secd.rec.data)) if secd is not None else 0
+    if have == value:
+        return False
+    if secd is None or len(secd.rec.data) < 8:
+        raise EditError("the section has no section definition")
+    d = bytearray(secd.rec.data)
+    (attr,) = struct.unpack_from("<I", d, 4)
+    struct.pack_into("<I", d, 4, attr & ~(7 << 16) | value << 16)
+    secd.rec.data = bytes(d)
+    return True
 
 
 def hwp5_secd(roots) -> object | None:

@@ -15,7 +15,11 @@ import pytest
 
 from opendocs_hwp import HwpFile, HwpxDocument, validate_hwp
 from opendocs_hwp.hwp5 import records as R
+from opendocs_hwp.hwp5.to_hwpx import convert_ex
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
+from opendocs_hwp.hwpx import namespaces as ns
+from opendocs_hwp.hwpx.archive import HwpxPackage
+from opendocs_hwp.hwpx.validate import validate_hwpx
 from opendocs_hwp.hwpx import namespaces as ns
 
 RUN = '<hp:run charPrIDRef="0"><hp:t>MARK</hp:t></hp:run>'
@@ -583,3 +587,130 @@ def test_hatch_style_numbers_are_zero_based_both_ways():
                           '<hc:winBrush faceColor="#C75252" hatchColor="#000000" alpha="0"/></hc:fillBrush>')
     assert struct.unpack_from("<i", fill_bytes(plain), 12)[0] == -1
     assert "hatchStyle" not in to_xml_bytes(fill_brush(Rd(fill_bytes(plain)), lambda _id: None)).decode()
+
+
+# -- values and shapes of 한글's own HWPX files --------------------------------------
+
+
+def test_highlighter_around_controls():
+    """한글 puts hp:markpenBegin/End directly in a run, around a table or a field."""
+    _, f = convert('<hp:run charPrIDRef="0"><hp:markpenBegin color="#FFFF00"/><hp:t>가나</hp:t><hp:markpenEnd/></hp:run>')
+    rec = next(r for r in records(f) if r.tag == R.TAG_PARA_RANGE_TAG)
+    assert struct.unpack("<III", rec.data) == (16, 18, 2 << 24 | 0x00FFFF)
+    _, f = convert('<hp:run charPrIDRef="0"><hp:markpenBegin color="#FFFF00"/><hp:markpenEnd/><hp:t>가</hp:t></hp:run>')
+    assert not any(r.tag == R.TAG_PARA_RANGE_TAG for r in records(f))  # it covers nothing
+
+
+BOX = ('<hp:run charPrIDRef="0"><hp:rect id="1" zOrder="0" numberingType="PICTURE" textWrap="SQUARE">'
+       '<hp:offset x="4294967295" y="0"/><hp:orgSz width="1000" height="1000"/>'
+       '<hp:drawText lastWidth="1000" name=""><hp:subList/></hp:drawText>'
+       '<hp:sz width="1000" height="1000"/><hp:pos vertOffset="4294964867" horzOffset="4294967295"/>'
+       '<hp:outMargin left="4294967295" right="0" top="0" bottom="0"/></hp:rect></hp:run>')
+
+
+def test_wrapped_offsets_and_a_text_box_without_paragraphs():
+    hwp, f = convert(BOX)
+    (_, ctrl), = find(f, "gso ")
+    assert struct.unpack_from("<ii", ctrl.data, 8) == (-2429, -1)
+    assert struct.unpack_from("<H", ctrl.data, 28)[0] == 0xFFFF
+    back = convert_ex(hwp)[0]  # the empty text box got an empty paragraph, so it can be read again
+    assert validate_hwpx(back) == []
+
+
+def test_cell_margin_of_minus_one_takes_the_table_margin():
+    doc = HwpxDocument()
+    doc.add_table(1, 1)
+    buf = io.BytesIO()
+    doc.save(buf, format="hwpx")
+    pkg = HwpxPackage.open(buf.getvalue())
+    name = pkg.section_names()[0]
+    root = pkg.xml(name).root
+    hp = "{%s}" % ns.HP
+    inner = next(root.iter(hp + "inMargin"))
+    cell = next(root.iter(hp + "cellMargin"))
+    for side in ("left", "right", "top", "bottom"):
+        cell.set(side, "4294967295")
+    pkg.mark_dirty(name)
+    out = io.BytesIO()
+    pkg.save(out)
+    f = HwpFile.open(hwpx_to_hwp(out.getvalue()))
+    cell_list = next(r for r in records(f) if r.tag == R.TAG_LIST_HEADER)
+    assert list(struct.unpack_from("<4H", cell_list.data, 24)) == [int(inner.get(k)) for k in ("left", "right", "top", "bottom")]
+
+
+def test_a_value_no_field_holds_is_refused_in_korean():
+    with pytest.raises(R.HwpError, match="저장할 수|담을 수"):
+        convert(BOX.replace('left="4294967295"', 'left="70000"'))
+
+
+def test_outline_and_numbering_zero_stay_zero():
+    doc = HwpxDocument()
+    doc.add_paragraph("MARK")
+    buf = io.BytesIO()
+    doc.save(buf, format="hwpx")
+    pkg = HwpxPackage.open(buf.getvalue())
+    name = pkg.section_names()[0]
+    next(pkg.xml(name).root.iter("{%s}secPr" % ns.HP)).set("outlineShapeIDRef", "0")
+    head = pkg.xml(pkg.header_name()).root
+    for heading in head.iter("{%s}heading" % ns.HH):
+        if heading.get("type") == "NONE":
+            heading.set("type", "NUMBER")
+    pkg.mark_dirty(name)
+    pkg.mark_dirty(pkg.header_name())
+    out = io.BytesIO()
+    pkg.save(out)
+    hwp = hwpx_to_hwp(out.getvalue())
+    f = HwpFile.open(hwp)
+    (_, secd), = find(f, "secd")
+    assert struct.unpack_from("<H", secd.data, 20)[0] == 0
+    assert validate_hwpx(convert_ex(hwp)[0]) == []
+
+
+def test_section_without_its_definition_is_refused():
+    doc = HwpxDocument()
+    doc.add_paragraph("MARK")
+    buf = io.BytesIO()
+    doc.save(buf, format="hwpx")
+    pkg = HwpxPackage.open(buf.getvalue())
+    name = pkg.section_names()[0]
+    root = pkg.xml(name).root
+    for p in list(root):
+        root.remove(p)
+    pkg.mark_dirty(name)
+    out = io.BytesIO()
+    pkg.save(out)
+    with pytest.raises(R.HwpError, match="구역"):
+        hwpx_to_hwp(out.getvalue())
+
+
+def test_other_xml_parts_in_the_spine_are_not_sections():
+    doc = HwpxDocument()
+    doc.add_paragraph("본문")
+    buf = io.BytesIO()
+    doc.save(buf, format="hwpx")
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "Contents/content.hpf":
+                data = data.replace(b"</opf:manifest>", b'<opf:item id="bib" href="Custom/bibliography.xml" '
+                                    b'media-type="application/xml"/></opf:manifest>')
+                data = data.replace(b"</opf:spine>", b'<opf:itemref idref="bib" linear="yes"/></opf:spine>')
+            dst.writestr(info, data)
+        dst.writestr("Custom/bibliography.xml", '<?xml version="1.0"?><Sources/>')
+    assert validate_hwpx(out.getvalue()) == []
+    assert HwpxPackage.open(out.getvalue()).section_names() == ["Contents/section0.xml"]
+    assert validate_hwp(hwpx_to_hwp(out.getvalue())) == []
+
+
+def test_text_art_keeps_a_font_style_name_and_line_breaks():
+    xml = ('<hp:run charPrIDRef="0"><hp:textart id="1" zOrder="0" text="첫 줄\u240d\u240a둘째">'
+           '<hp:orgSz width="1000" height="1000"/><hp:curSz width="1000" height="1000"/>'
+           '<hp:textartPr fontName="함초롬바탕" fontStyle="진하게" fontType="TTF" textShape="RECTANGLE"/>'
+           '<hp:sz width="1000" height="1000"/><hp:pos/></hp:textart></hp:run>')
+    hwp, f = convert(xml)
+    rec = next(r for r in records(f) if r.name == "SHAPE_COMPONENT_TEXTART")
+    assert "첫 줄\r\n둘째".encode("utf-16-le") in rec.data and "진하게".encode("utf-16-le") in rec.data
+    with zipfile.ZipFile(io.BytesIO(convert_ex(hwp)[0])) as z:
+        back = z.read("Contents/section0.xml").decode("utf-8")
+    assert 'fontStyle="진하게"' in back and "첫 줄\u240d\u240a둘째" in back

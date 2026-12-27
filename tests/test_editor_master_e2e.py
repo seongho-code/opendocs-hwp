@@ -201,7 +201,7 @@ def labels(chrome):
 
 
 def numbers(chrome):
-    return [x for x in labels(chrome) if x.isnumeric()]
+    return chrome.js("[...editor.env.noteText.values()]")
 
 
 def rule_of(chrome, i=0):
@@ -213,7 +213,7 @@ def test_note_shape_dialog_follows_in_layout_and_saves_hwpx(server, chrome, tmp_
     path = two_pages(tmp_path / "n.hwpx")
     page = Page(chrome, server, path)
     note_at_end(chrome, 0, "첫 주석")
-    assert labels(chrome)[:1] == ["1"] and "1)" in labels(chrome)  # the default: 1, and 1) inside the note
+    assert labels(chrome)[:2] == ["1)", "1)"]  # the default, in the text and in the note [관찰: 한글 뷰어]
     h0 = chrome.js("editor.layout.pages[0].notesH")
     base = rule_of(chrome)
     assert base[1] is not None  # the section has a shape: its line is drawn by it
@@ -226,7 +226,7 @@ def test_note_shape_dialog_follows_in_layout_and_saves_hwpx(server, chrome, tmp_
       set('fn-lineType', 'DASH'); set('fn-lineColor', '#ff0000'); set('fn-lineMode', 'custom'); set('fn-lineMm', '30');
       set('fn-above', '12'); document.getElementById('noteshape-dialog-ok').click(); })()""")
     chrome.wait("!document.getElementById('noteshape-dialog')")
-    assert labels(chrome)[:1] == ["I"] and "[I]" in labels(chrome)
+    assert labels(chrome)[:2] == ["[I]", "[I]"]
     w, line = rule_of(chrome)
     assert line["type"] == "DASH" and line["color"] == "#ff0000"
     assert abs(w - 30 * 7200 / 25.4) < 2
@@ -237,6 +237,25 @@ def test_note_shape_dialog_follows_in_layout_and_saves_hwpx(server, chrome, tmp_
     assert validate_hwpx(path.read_bytes()) == []
     got = check(path, False)["sections"][0]["noteShapes"]["footnote"]
     assert got["format"] == "ROMAN_CAPITAL" and got["prefix"] == "[" and got["suffix"] == "]" and got["lineType"] == "DASH"
+    assert page.errors() == []
+
+
+def test_the_separator_lengths_of_hangul(server, chrome, tmp_path):
+    """-1 .. -4 are 한글's choices: 5 cm, 2 cm, a third of the column, the column [관찰: 한글 뷰어]."""
+    page = Page(chrome, server, two_pages(tmp_path / "r.hwpx"))
+    note_at_end(chrome, 0, "주석")
+    width = chrome.js("(p => p.width - p.left - p.right)(editor.doc.sections[0].page)")
+    for value, want in ((-1, 14173), (-2, 5669), (-3, width / 3), (-4, width), (7200, 7200)):
+        chrome.js(f"editor.setNoteShapes([0], {{ footnote: {{ ...editor.noteShapes(0).footnote, lineLength: {value} }} }}); 1")
+        assert abs(rule_of(chrome)[0] - want) < 3, value
+    # the dialog shows the choice and leaves it alone
+    chrome.js("editor.setNoteShapes([0], { footnote: { ...editor.noteShapes(0).footnote, lineLength: -4 } }); 1")
+    chrome.js("registry.run('page.noteShape')")
+    chrome.wait("document.getElementById('noteshape-dialog') !== null")
+    assert chrome.js("document.getElementById('fn-lineMode').value") == "full"
+    chrome.js("document.getElementById('noteshape-dialog-ok').click(); 1")
+    chrome.wait("!document.getElementById('noteshape-dialog')")
+    assert chrome.js("editor.noteShapes(0).footnote.lineLength") == -4
     assert page.errors() == []
 
 
@@ -270,7 +289,7 @@ def test_note_shape_saves_hwp(server, chrome, tmp_path):
     note_at_end(chrome, 0, "주석")
     chrome.js("""editor.setNoteShapes([0], { footnote: { ...editor.noteShapes(0).footnote, format: 'HANGUL_SYLLABLE',
       suffix: '.', start: 3, lineType: 'DOT' } })""")
-    assert labels(chrome)[:1] == ["다"]
+    assert labels(chrome)[:1] == ["다."]
     page.save()
     got = check(path, True)["sections"][0]["noteShapes"]["footnote"]
     assert got["format"] == "HANGUL_SYLLABLE" and got["suffix"] == "." and got["start"] == 3 and got["lineType"] == "DOT"

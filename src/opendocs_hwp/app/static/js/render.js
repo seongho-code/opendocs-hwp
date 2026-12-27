@@ -1,17 +1,20 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, ksAlign, width100 } from './fonts.js';
-import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
+import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, ksAlign, width100, langOf } from './fonts.js';
+import { flatten, formatNumber, MM, matMul, matApply, textWidth } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
 import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
 import { renderVideoEntry } from './video.js';
 import { renderTextObj } from './textobj-draw.js';
-import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
+import { arcPath, arcPoints, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
+import { endsSvg, trimEnds } from './lineends.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 import { decoratePicture, fillImage } from './picfx.js';
+import { hasMarks, paraMarkState, displayFor } from './trackmodel.js';
+import { upright, uprightOffset, verticalGlyph, isReplaced, fillsSquare, localEntry, turnMatrix } from './vertical.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -193,6 +196,14 @@ function renderCharBorders(boxes, ox, baseline, env, ctx) {
   return s;
 }
 
+// An upright character of a vertical line, inside the line's turned group: `x` is where its square starts along the
+// line. It is turned back about the middle of the square; 장평 narrows it (`ratio`); dx, dy: offsets on the page.
+export function uprightText(ch, x, baseline, size, ratio, attrs, dx = 0, dy = 0) {
+  const [ox, oy] = uprightOffset(ch, size);
+  const scale = ratio !== 1 ? ` scale(${r1(ratio * 100) / 100} 1)` : '';
+  return `<text transform="translate(${r1(x + size / 2 + dy)} ${r1(baseline - size * 0.35 - dx)}) rotate(-90)${scale}" x="${r1(ox / ratio)}" y="${r1(oy)}" text-anchor="middle" ${attrs}>${esc(ch)}</text>`;
+}
+
 function renderLine(e, env, page, ctx) {
   const { line, x: ox, y: top } = e;
   const baseline = top + line.ascent;
@@ -204,6 +215,16 @@ function renderLine(e, env, page, ctx) {
       // a picture bullet: the image as high as the character, resting on the baseline
       const size = line.prefix.tw;
       s += `<image href="${esc(ctx.binUrl(line.prefix.image))}" x="${r1(px)}" y="${r1(baseline - size * 0.85)}" width="${r1(size)}" height="${r1(size)}" preserveAspectRatio="xMidYMid meet" class="bullet-img"/>`;
+    } else if (e.vert && [...line.prefix.text].some(ch => fillsSquare(ch, e.vert.mode))) {
+      let at = px;
+      for (const ch of shownText(line.prefix.text)) {
+        const up = upright(ch, e.vert.mode);
+        const lang = langOf(ch.codePointAt(0));
+        const attrs = `style="${fontStyle(shape, lang, shape.size)}" ${textFill(shape, lang)}`;
+        const glyph = verticalGlyph(ch);
+        s += up ? uprightText(glyph, at, baseline, shape.size, 1, attrs) : `<text x="${r1(at)}" y="${r1(baseline)}" ${attrs}>${esc(glyph)}</text>`;
+        at += fillsSquare(ch, e.vert.mode) ? shape.size : textWidth(ch, shape);
+      }
     } else {
       s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(shownText(line.prefix.text))}</text>`;
     }
@@ -236,11 +257,15 @@ function renderLine(e, env, page, ctx) {
     const runFace = runShape.faces[b.lang] || runShape.faces[0] || '';
     const runRatio = (runShape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(runFace, b.lang) * (b.sq || 1);
     let text = '';
-    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
+    const stands = e.vert ? upright(b.ch, e.vert.mode) : false;
+    const glyphs = []; // the characters of a run of upright ones, each drawn in its own square
+    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)
+      && (!e.vert || upright(boxes[m].ch, e.vert.mode) === stands)) {
       // a character whose advance is known for a substituted face (fonts.js ksWidth: the KS fonts' cells, 함초롬's own
       // widths): the glyph, drawn at runRatio, sits in the middle of it (an opening quote or bracket against the right
       // side, a closing one against the left), and a wider glyph overhangs it the same way
-      const ks = boxes[m].ch !== ' ' ? ksWidth(runFace, boxes[m].ch) : null;
+      const replaced = !!e.vert && isReplaced(boxes[m].ch);
+      const ks = boxes[m].ch !== ' ' && !replaced ? ksWidth(runFace, boxes[m].ch) : null;
       let pad = 0;
       if (ks) {
         const cell = ks * b.size * (runShape.ratio?.[b.lang] ?? 100) / 100 * (b.sq || 1);
@@ -248,8 +273,10 @@ function renderLine(e, env, page, ctx) {
         const side = ksAlign(boxes[m].ch);
         pad = side > 0 ? free : side < 0 ? 0 : free / 2;
       }
-      xs.push(ox + boxes[m].x + pad + (boxes[m].gx || 0));
-      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch, runFace);
+      xs.push(ox + boxes[m].x + (stands ? 0 : pad) + (boxes[m].gx || 0));
+      const glyph = replaced ? verticalGlyph(boxes[m].ch) : shownChar(boxes[m].ch, runFace);
+      if (stands) glyphs.push(glyph);
+      text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : glyph;
       if (boxes[m].ch === '­') xs.pop();
       m += 1;
     }
@@ -270,10 +297,11 @@ function renderLine(e, env, page, ctx) {
     const ratio = (shape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(shape.faces[b.lang] || shape.faces[0] || '', b.lang) * (b.sq || 1);
     const style = fontStyle(shape, b.lang, size);
     s += renderRun({ shape, lang: b.lang, size, text, xs, boxes: boxes.slice(k, m), y, baseline, ratio, style, x1, x2, ox,
-      fill: textFill(shape, b.lang, size) });
+      fill: textFill(shape, b.lang, size), upright: stands ? glyphs : null });
     k = m;
   }
-  if (ctx.view?.paraMarks) s += paragraphMarks(e, line, ox, baseline);
+  const tracked = line.last ? trackedBreak(e.L.p, env) : null;
+  if (ctx.view?.paraMarks || tracked) s += paragraphMarks(e, line, ox, baseline, ctx.view?.paraMarks, tracked);
   if (line.hyphen) {
     const last = [...boxes].reverse().find(b => b.type === 'ch');
     if (last) {
@@ -284,17 +312,27 @@ function renderLine(e, env, page, ctx) {
   return s;
 }
 
+// An inserted or deleted paragraph mark in the view that shows changes: {kind: 'i' | 'd', color} or null.
+function trackedBreak(p, env) {
+  if (env.trackView !== 'all' || !hasMarks(p)) return null;
+  const { ins, del } = paraMarkState(p);
+  return ins.length || del.length ? displayFor(env.doc, { ins, del }, 'all') : null;
+}
+
 // 문단 부호: ↵ at a forced line break and ¶ at the end of a paragraph. Screen only (`view.paraMarks`); they take no room.
-function paragraphMarks(e, line, ox, baseline) {
+// The ¶ of a tracked change is part of the change: it is drawn (struck or underlined) on paper too.
+function paragraphMarks(e, line, ox, baseline, all, tracked) {
   let out = '';
   const size = Math.max(line.ascent * 0.8, 300);
   const mark = (x, ch, cls) => `<text class="pmark ${cls}" x="${r1(x)}" y="${r1(baseline)}" font-size="${r1(size)}" fill="#4a78d0" pointer-events="none" style="font-family:${esc(fontStack(''))}">${ch}</text>`;
   const boxes = line.boxes;
-  for (const b of boxes) if (b.type === 'br') out += mark(ox + b.x, '↵', 'br');
+  if (all) for (const b of boxes) if (b.type === 'br') out += mark(ox + b.x, '↵', 'br');
   if (line.last) {
     const last = boxes[boxes.length - 1];
     const x = last ? (last.type === 'br' ? last.x + size * 0.9 : last.x + last.w) : (line.x0 ?? 0);
-    out += mark(ox + x + size * 0.1, '¶', 'para');
+    if (tracked) {
+      out += `<text class="pmark para trk" x="${r1(ox + x + size * 0.1)}" y="${r1(baseline)}" font-size="${r1(size)}" fill="${tracked.color}" text-decoration="${tracked.kind === 'd' ? 'line-through' : 'underline'}" pointer-events="none" style="font-family:${esc(fontStack(''))}">¶</text>`;
+    } else out += mark(ox + x + size * 0.1, '¶', 'para');
   }
   return out;
 }
@@ -350,6 +388,7 @@ function renderShape(e, ctx) {
         if (sh.arc) {
           const { d } = arcPath(sh, T);
           sink.push(`<path d="${d}" fill="${(sh.arcType || 'NORMAL') === 'NORMAL' ? 'none' : fill}" ${stroke}/>`);
+          if (line && (sh.arcType || 'NORMAL') === 'NORMAL') sink.push(endsSvg(arcPoints(sh).map(([px, py]) => T(px, py)), line, sw, lineColor));
           break;
         }
       }
@@ -373,6 +412,7 @@ function renderShape(e, ctx) {
         const pts = (sh.points || []).map(([px, py]) => T(px, py));
         if (pts.length < 2) break;
         sink.push(`<path d="${curvePath(pts, sh.segs)}" fill="none" ${stroke}/>`);
+        if (line) sink.push(endsSvg(pts, line, sw, lineColor));
         break;
       }
       case 'connectLine': {
@@ -386,9 +426,11 @@ function renderShape(e, ctx) {
         break;
       }
       case 'line': case 'polygon': {
-        const pts = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => P(px, py)).join(' ');
-        if (sh.closed) sink.push(`<polygon points="${pts}" fill="${fill}" ${stroke}/>`);
-        else sink.push(`<polyline points="${pts}" fill="none" ${stroke}/>`);
+        const at = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => T(px, py));
+        const path = list => list.map(([qx, qy]) => `${r1(qx)},${r1(qy)}`).join(' ');
+        if (sh.closed) sink.push(`<polygon points="${path(at)}" fill="${fill}" ${stroke}/>`);
+        else sink.push(`<polyline points="${path(trimEnds(at, line, sw))}" fill="none" ${stroke}/>`);
+        if (line && !sh.closed) sink.push(endsSvg(at, line, sw, lineColor));
         break;
       }
       case 'container':
@@ -396,9 +438,19 @@ function renderShape(e, ctx) {
         break;
       case 'pic': {
         if (!sh.src || ov) break;
-        const [ax, ay] = matApply(m, 0, 0);
-        const [bx, by] = matApply(m, w0, h0);
-        sink.push(`<image href="${esc(ctx.binUrl(sh.src))}" x="${r1(x + Math.min(ax, bx))}" y="${r1(y + Math.min(ay, by))}" width="${r1(Math.abs(bx - ax))}" height="${r1(Math.abs(by - ay))}" preserveAspectRatio="none"/>`);
+        // drawn in its own coordinates through its matrix (a turned or flipped one too), cropped like a picture
+        const c = sh.crop;
+        const dim = sh.imgDim;
+        const href = esc(ctx.binUrl(sh.src));
+        let image = `<image href="${href}" x="0" y="0" width="${w0}" height="${h0}" preserveAspectRatio="none"/>`;
+        if (c && dim && c[2] > c[0] && c[3] > c[1] && (c[0] > 0 || c[1] > 0 || c[2] < dim[0] || c[3] < dim[1])) {
+          const id = `${ctx.prefix}crop${ctx.n++}`;
+          const kx = w0 / (c[2] - c[0]);
+          const ky = h0 / (c[3] - c[1]);
+          ctx.defs += `<clipPath id="${id}"><rect x="0" y="0" width="${w0}" height="${h0}"/></clipPath>`;
+          image = `<g clip-path="url(#${id})"><image href="${href}" x="${r1(-c[0] * kx)}" y="${r1(-c[1] * ky)}" width="${r1(dim[0] * kx)}" height="${r1(dim[1] * ky)}" preserveAspectRatio="none"/></g>`;
+        }
+        sink.push(`<g transform="translate(${r1(x)} ${r1(y)}) matrix(${m[0]} ${m[3]} ${m[1]} ${m[4]} ${m[2]} ${m[5]})">${image}</g>`);
         break;
       }
       default: {
@@ -471,8 +523,8 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
       case 'cell': s += renderCell(e, ctx); break;
       case 'zone': s += renderCell({ ...e, zoneOnly: true }, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
-      case 'pbox': s += renderParaBox(e, ctx); break;
-      case 'line': s += renderLine(e, env, page, ctx); break;
+      case 'pbox': s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${renderParaBox(e, ctx)}</g>` : renderParaBox(e, ctx); break;
+      case 'line': s += e.vert ? `<g class="vline" transform="${turnMatrix(e.vert)}">${renderLine(localEntry(e), env, page, ctx)}</g>` : renderLine(e, env, page, ctx); break;
       case 'picture': s += (e.item?.kind === 'ole' && (renderVideoEntry(e, ctx) || renderOleEntry(e, ctx))) || renderPicture(e, binUrl, ctx); break;
       case 'object': {
         if (e.item?.kind === 'form' && e.item.form) {
@@ -501,16 +553,17 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
         const shape = env.cs(e.cs);
         const em = shape.size * 0.5;
         const body = e.text.split(' ').map((part, k) => k ? `<tspan dx="${r1(em)}">${esc(part)}</tspan>` : esc(part)).join('');
-        s += `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
+        const text = `<text x="${r1(e.x)}" y="${r1(e.y)}" text-anchor="${e.anchor}" style="${fontStyle(shape, 1, shape.size)}" ${textFill(shape, 1)}>${body}</text>`;
+        s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${text}</g>` : text; // (세로쓰기: line numbers, a turned page number)
         break;
       }
-      case 'colsep':
-        for (const x of e.xs) s += border(e.line, x, e.y0, x, e.y1);
+      case 'colsep': case 'rule': {
+        const line = e.k === 'colsep' ? e.xs.map(x => border(e.line, x, e.y0, x, e.y1)).join('')
+          : e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
+            : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
+        s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${line}</g>` : line; // a page of 세로쓰기
         break;
-      case 'rule':
-        s += e.line ? border(e.line, e.x, e.y, e.x + e.w, e.y)
-          : `<line x1="${r1(e.x)}" y1="${r1(e.y)}" x2="${r1(e.x + e.w)}" y2="${r1(e.y)}" stroke="#000" stroke-width="34"/>`;
-        break;
+      }
       default: break;
     }
   }

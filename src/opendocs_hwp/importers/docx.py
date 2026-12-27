@@ -134,6 +134,8 @@ def ppr_to_fmt(ppr: ET.Element | None) -> tuple[ir.ParaFmt, dict]:
     f.keep_next = onoff(ppr.find(q("keepNext")))
     f.keep_lines = onoff(ppr.find(q("keepLines")))
     f.widow = onoff(ppr.find(q("widowControl")))
+    if onoff(ppr.find(q("suppressLineNumbers"))):
+        f.suppress_ln = True
     if onoff(ppr.find(q("pageBreakBefore"))):
         f.break_before = "page"
     np_ = ppr.find(q("numPr"))
@@ -495,6 +497,14 @@ class _Docx:
             if cols is not None and (num(cols.get(q("num")), 1) or 1) > 1:
                 sec.columns = min(num(cols.get(q("num")), 1), 16)
                 sec.column_gap = twips_to_hu(num(cols.get(q("space")), 720))
+            ln = sect.find(q("lnNumType"))
+            if ln is not None and num(ln.get(q("countBy"))):  # without countBy Word shows no numbers
+                sec.line_numbers = {
+                    "restart": {"newSection": "section", "continuous": "continuous"}.get(ln.get(q("restart")), "page"),
+                    "count_by": max(1, min(num(ln.get(q("countBy"))), 100)),
+                    # no distance is Word's automatic one (0.25 in)
+                    "distance": min(max(0, twips_to_hu(num(ln.get(q("distance")), 360))), 56692),
+                    "start": max(1, min(num(ln.get(q("start")), 1), 65535))}
             pn = sect.find(q("pgNumType"))
             if pn is not None and num(pn.get(q("start"))):
                 sec.page_start = num(pn.get(q("start")))

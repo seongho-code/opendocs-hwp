@@ -154,6 +154,7 @@ export function setupSplit({ editor, $, toast }) {
     const el = r && pageEls[r.pageIndex];
     if (!el) return null;
     const s = scale();
+    if (r.vert) return { left: el.offsetLeft + r.x * s, top: el.offsetTop + r.y * s - 0.75, height: 1.5, width: Math.max(r.w * s, 8) };
     return { left: el.offsetLeft + r.x * s, top: el.offsetTop + r.y * s, height: Math.max(r.h * s, 8) };
   }
 
@@ -164,12 +165,14 @@ export function setupSplit({ editor, $, toast }) {
       caretEl.style.left = `${box.left}px`;
       caretEl.style.top = `${box.top}px`;
       caretEl.style.height = `${box.height}px`;
+      caretEl.style.width = box.width ? `${box.width}px` : '';
       if (active === 2) { // the IME textarea sits at the caret of the focused pane
         const inp = editor.input;
         inp.style.left = `${box.left}px`;
         inp.style.top = `${box.top}px`;
-        inp.style.height = `${box.height}px`;
-        inp.style.fontSize = `${Math.max(box.height * 0.8, 8)}px`;
+        const size = box.width || box.height;
+        inp.style.height = `${size}px`;
+        inp.style.fontSize = `${Math.max(size * 0.8, 8)}px`;
       }
     }
     caretEl.style.display = box && collapsed && !editor.cellSel ? '' : 'none';

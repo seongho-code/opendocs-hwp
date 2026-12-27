@@ -11,8 +11,8 @@ repeated characters and ``USER_CHAR`` = ``userChar`` repeated); ``prefix``/``suf
 ``""``; ``start`` the number the section's notes start with; ``numbering`` ``CONTINUOUS`` (앞 구역에 이어서),
 ``ON_SECTION`` (구역마다 새로) or ``ON_PAGE`` (쪽마다 새로, footnotes only); ``place`` ``EACH_COLUMN`` /
 ``MERGED_COLUMN`` / ``RIGHT_MOST_COLUMN`` (footnotes) or ``END_OF_DOCUMENT`` / ``END_OF_SECTION`` (endnotes);
-``beneath`` puts the note straight after the text; ``lineLength`` is HWPUNIT, or a negative preset (-1 is
-the short line of 한글's default [추정: one third of the column; the other negative values are not known]),
+``beneath`` puts the note straight after the text; ``lineLength`` is HWPUNIT, or one of 한글's
+choices [관찰: 한글 뷰어]: -1 = 5 cm (the default), -2 = 2 cm, -3 = a third of the column, -4 = the column;
 ``lineType`` one of the border types, ``lineWidth`` a width of the border widths (``"0.12 mm"``),
 ``above``/``below``/``between`` the spaces above the line, below it and between notes (HWPUNIT).
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from opendocs_hwp import HwpxDocument
+from opendocs_hwp.app import savecheck
 from opendocs_hwp.app.server import ApiError, Session, load
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.validate import validate_hwpx
@@ -77,10 +78,15 @@ def body_texts(model: dict) -> list[str]:
     return ["".join(it["t"] for it in p["items"] if "t" in it) for s in model["sections"] for p in s["paragraphs"]]
 
 
-def check_file(path: Path) -> dict:
+def check_file(path: Path, original: str | None = None) -> dict:
+    """The saved file has no errors; ``original`` names the document it was made from, whose own errors (a sample
+    with dangling next styles, which 한글 accepts) may stay."""
     data = path.read_bytes()
-    issues = validate_hwpx(data) if path.suffix == ".hwpx" else validate_hwp(data)
-    assert [str(i) for i in issues if i.severity == "error"] == []
+    if original is None:
+        issues = validate_hwpx(data) if path.suffix == ".hwpx" else validate_hwp(data)
+        assert [str(i) for i in issues if i.severity == "error"] == []
+    else:
+        assert savecheck.refusals(data, Path(original).read_bytes()) == []
     return load(data).export()
 
 
@@ -371,8 +377,75 @@ def test_every_sample_into_another_sample(tmp_path):
                 payload, model = insert(sess, doc, Path(f), page=(i % 3 == 0))
                 out = tmp_path / ("out" + Path(target).suffix)
                 sess.save(doc, splice(model, payload), str(out))
-                reread = check_file(out)
+                reread = check_file(out, target)
                 assert body_texts(reread) == body_texts(splice(model, payload)), "text changed"
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{os.path.basename(f)} -> {os.path.basename(target)}: {type(exc).__name__}: {str(exc)[:200]}")
     assert failures == []
+
+
+# -- shapes 한글 makes: gradients, unsigned negative offsets; finding the control that cannot be inserted ------------------
+
+
+@pytest.mark.parametrize("dst_fmt", FORMATS)
+def test_a_gradient_shape_stays_with_one_colour_and_an_unsigned_negative_offset_is_negative(tmp_path, dst_fmt):
+    import re
+    import zipfile
+
+    from test_editor_objects import new_shape, shapes_of
+
+    path = make_target(tmp_path, "hwpx", "gradient")
+    sess = Session()
+    d = sess.open(str(path))
+    model = sess.payload(d)["model"]
+    model["sections"][0]["paragraphs"][0]["items"] += [new_shape("rect")]
+    sess.save(d, model, str(path))
+    with zipfile.ZipFile(path) as z:
+        parts = [(i.filename, i.compress_type, z.read(i)) for i in z.infolist()]
+    grad = ('<hc:gradation type="LINEAR" angle="90" centerX="0" centerY="0" step="255" colorNum="2" stepCenter="50" alpha="0">'
+            '<hc:color value="#FF0000"/><hc:color value="#0000FF"/></hc:gradation>')
+    with zipfile.ZipFile(path, "w") as z:
+        for name, kind, data in parts:
+            if name.endswith("section0.xml"):
+                text, n = re.subn(r"<hc:winBrush[^>]*/>", grad, data.decode())
+                text, k = re.subn(r'vertOffset="500"', 'vertOffset="4294963558"', text)
+                assert (n, k) == (1, 1)
+                data = text.encode()
+            z.writestr(name, data, kind)
+    source = shapes_of(load(path.read_bytes()).export())[0]
+    assert source["pos"]["vertOffset"] == -3738 and source["shape"]["fill"]["gradient"]["colors"] == ["#FF0000", "#0000FF"]
+
+    target = make_target(tmp_path, dst_fmt)
+    doc = sess.open(str(target))
+    payload, before = insert(sess, doc, path)
+    assert [(x["what"], x["count"]) for x in payload["dropped"]] == [("그러데이션 채우기", 1)]
+    sess.save(doc, splice(before, payload), None)
+    shape = shapes_of(check_file(target))[0]
+    assert shape["shape"]["fill"]["color"] == "#7F007F" and shape["pos"]["vertOffset"] == -3738
+
+
+def test_the_controls_that_cannot_be_inserted_are_found_in_groups():
+    from opendocs_hwp.app import insertcheck
+    from opendocs_hwp.app.common import EditError
+
+    trials = []
+
+    class Scratch:
+        def export(self):
+            return {"sections": [{"paragraphs": [{"items": []}]}]}
+
+        def apply(self, model):
+            controls = [it for p in model["sections"][0]["paragraphs"] for it in p["items"] if "t" not in it]
+            trials.append(len(controls))
+            if any(it.get("bad") for it in controls):
+                raise EditError("no")
+
+    controls = [{"tmp": f"c{k}", "kind": "equation", "cs": 0, **({"bad": True} if k in (3, 150) else {})} for k in range(200)]
+    defs = {k: [] for k in DEF_KEYS}
+    payload = {"defs": defs, "keepPage": False, "dropped": [],
+               "sections": [{"paragraphs": [{"items": [{"t": "글", "cs": 0}, it]} for it in controls]}]}
+    insertcheck.check_payload(payload, Scratch, lambda scratch: [])
+    left = [it["tmp"] for p in payload["sections"][0]["paragraphs"] for it in p["items"] if "t" not in it]
+    assert left == [f"c{k}" for k in range(200) if k not in (3, 150)]
+    assert [(x["what"], x["count"]) for x in payload["dropped"]] == [("수식", 2)]
+    assert len(trials) < 40

@@ -13,8 +13,11 @@ and at the end HWPX <-> HWP conversions of the result keep text and structure.
 
 from __future__ import annotations
 
+import io
 import json
 import random
+import re
+import zipfile
 import zlib
 
 import pytest
@@ -24,6 +27,7 @@ from fuzz_lib import (
     validate,
 )
 from fuzz_ops import random_ops
+from opendocs_hwp.app import savecheck
 from opendocs_hwp.app.server import ApiError, load
 from opendocs_hwp.hwp5.to_hwpx import convert as hwp_to_hwpx
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
@@ -48,7 +52,8 @@ def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = 
             problems.append(f"{where}: refused: {exc}")
             break
         out = c.path.read_bytes()
-        errors = validate(out, c.format)
+        # a sample may come with problems 한글 accepts (dangling next styles): the save must only add none
+        errors = savecheck.refusals(out, data)
         if errors:
             problems.append(f"{where}: validator: {errors[:3]}")
         again = load(out)
@@ -75,6 +80,11 @@ def run_session(name: str, data: bytes, ext: str, seed: int, *, convert: bool = 
     return problems
 
 
+def masters(data: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return b"".join(z.read(n) for n in z.namelist() if "masterpage" in n.lower())
+
+
 def check_conversions(tag: str, data: bytes, fmt: str) -> list[str]:
     problems = []
     try:
@@ -89,6 +99,8 @@ def check_conversions(tag: str, data: bytes, fmt: str) -> list[str]:
     except Exception as exc:  # a conversion that raises on a valid document is a bug
         if "scroll bar" in str(exc) and fmt == "hwpx":
             return []  # refused on purpose: HWP 5.0 cannot hold a scroll bar (formobj.SCROLLBAR_REFUSED)
+        if "확장 바탕쪽" in str(exc) and fmt == "hwpx" and re.search(rb'type="(LAST|OPTIONAL)_PAGE"', masters(data)):
+            return []  # refused on purpose: where HWP 5.0 keeps these master pages is not known
         return [f"{tag}: conversion raised {type(exc).__name__}: {exc}"]
     original = flat_text(load(data).export())
     for kind, blob in mids:

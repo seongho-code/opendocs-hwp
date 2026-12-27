@@ -154,6 +154,8 @@ class _Writer:
             out.append("<w:widowControl/>" if f.widow else '<w:widowControl w:val="0"/>')
         if num:
             out.append(f'<w:numPr><w:ilvl w:val="{num[1]}"/><w:numId w:val="{num[0]}"/></w:numPr>')
+        if f.suppress_ln:
+            out.append("<w:suppressLineNumbers/>")
         if f.before is not None or f.after is not None or f.line is not None:
             sp = []
             if f.before is not None:
@@ -479,11 +481,16 @@ class _Writer:
         if sec.columns > 1:
             cols = f'<w:cols w:num="{sec.columns}" w:space="{hu_to_twips(sec.column_gap)}"/>'
         start = f'<w:pgNumType w:start="{sec.page_start}"/>' if sec.page_start else ""
+        lines = ""
+        if n := sec.line_numbers:
+            restart = {"page": "newPage", "section": "newSection", "continuous": "continuous"}[n["restart"]]
+            lines = (f'<w:lnNumType w:countBy="{n["count_by"]}" w:start="{n["start"]}" '
+                     f'w:distance="{hu_to_twips(n["distance"])}" w:restart="{restart}"/>')
         return (f'<w:sectPr>{"".join(refs)}<w:pgSz w:w="{hu_to_twips(w)}" w:h="{hu_to_twips(h)}"{orient}/>'
                 f'<w:pgMar w:top="{hu_to_twips(pg.top + pg.header)}" w:right="{hu_to_twips(pg.right)}" '
                 f'w:bottom="{hu_to_twips(pg.bottom + pg.footer)}" w:left="{hu_to_twips(pg.left)}" '
                 f'w:header="{hu_to_twips(pg.top)}" w:footer="{hu_to_twips(pg.bottom)}" w:gutter="{hu_to_twips(pg.gutter)}"/>'
-                f'{start}{cols}</w:sectPr>')
+                f'{lines}{start}{cols}</w:sectPr>')
 
     def notes_xml(self, kind: str, notes: list[list]) -> tuple[bytes, _Part]:
         part = _Part(f"word/{kind}s.xml")

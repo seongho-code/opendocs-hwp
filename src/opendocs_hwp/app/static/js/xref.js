@@ -138,7 +138,7 @@ export function computeXref(ctx, t) {
     }
     case 'number': {
       const note = itemAfter(p, bm.pos.off);
-      if (note && (note.kind === 'footnote' || note.kind === 'endnote')) return { text: env.labels.get(note.c) || '' };
+      if (note && (note.kind === 'footnote' || note.kind === 'endnote')) return { text: env.noteText.get(note.c) || '' }; // without 장식 문자 [추정]
       const label = labelThroughNumber(p, env);
       if (label) return { text: clip(label) };
       const prefix = env.prefixes.get(p);

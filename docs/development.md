@@ -28,6 +28,7 @@ Python 3.10 이상을 씁니다(Homebrew, python.org, `/usr/bin/python3` 순으�
   정보 가져오기 > 다음으로 열기에서 고르고 "모두 변경". 맥 메뉴의 파일 > 최근 문서, 창 제목의 문서 이름·아이콘,
   저장하지 않은 표시(닫기 단추의 점)
 - 인쇄는 맥 인쇄 창(프린터, 용지, 미리 보기, PDF로 저장)으로. 쪽 범위·모아 찍기 같은 편집기의 인쇄 옵션은 그대로
+- 파일 > PDF로 저장은 창 없이 WebKit으로 만듭니다. 창 없이 시험: `ODH_PDF_HTML=쪽.html ODH_PDF_OUT=out.pdf <실행 파일>`
 - 끝낼 때 저장하지 않은 문서가 있으면 물어봄. 편집기 서버는 앱과 함께 끝남(앱이 갑자기 꺼져도)
 - 서버 기록: 도움말 > 편집기 서버 기록 보기(`~/Library/Logs/OpenDocs HWP/server.log`)
 
@@ -132,12 +133,15 @@ src/opendocs_hwp/
                         표 마당·자동 채우기·뒤집기·표로 차트, 개인 정보 보호, 문서 이력, 문서마당, 미리 보기, 글자 워터마크
       js/prefs.js, shortcuts.js, units.js
                         환경 설정, 단축키 바꾸기, 길이 단위
+      js/hanja.js, hanjalib.js
+                        한자 바꾸기 대화상자와 규칙 (자료는 GET /api/hanja)
       js/find.js, findlib.js, blocklib.js, blocktools.js, shapelib.js, drawlib.js, labels.js, pageops.js, fileformats.js
                         찾기·바꾸기, 문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기, 파일 형식 고르기
       js/paths.js, window.js
                         파일 경로 나누기·잇기(Windows 포함), 창 모드에서 창이 떠 있음을 서버에 알리기
       js/macro.js, doctabs.js, split.js, cmd-window.js
                         매크로 기록·실행, 문서 탭, 창 나누기, 창 메뉴
+  hanja/                한글 ↔ 한자: 음·훈·낱말 자료(hanja.xz, tools/make_hanja_data.py가 만듦)와 Python 함수
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, 메뉴·인쇄·파일 열기), build.sh, make_icon.swift
                         (페이지 쪽은 app/static/js/host.js)
@@ -190,6 +194,8 @@ install.sh              맥 앱 한 줄 설치
 맥 앱 만들기·실행(`OPENDOCS_HWP_MAC_APP=1`일 때: 번들 검사, 문서 열기, PDF로 인쇄)을,
 `tests/test_desktop.py`는 `opendocs-hwp app`의 창 열기·이어 열기·끝내기를(`tests/fake_browser.py`가 브라우저를 대신함),
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
+`tests/test_pdf.py`(브라우저 없이: 대체 브라우저 스크립트로 시간 제한·정리·메시지·서버)·`test_pdf_e2e.py`(실제 headless 브라우저, 결과는
+`tests/pdf_lib.py`로 읽음)·`test_pdf_mac.py`(`OPENDOCS_HWP_MAC_APP=1`)는 PDF로 저장을,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
 입력·한글 조합·되돌리기·셀 편집·서식·목록·찾기·인쇄·줄 나눔·다단·저장을 시험합니다
 (Chrome이 없으면 건너뜀, 다른 위치면 `OPENDOCS_HWP_CHROME`에 경로 지정).

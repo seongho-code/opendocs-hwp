@@ -202,10 +202,12 @@ def _check_header(root: ET.Element, section_count: int, report: _Report) -> _Hea
         for heading in el.iter(HH + "heading"):
             kind = heading.get("type")
             ref = _int(heading.get("idRef"))
-            if kind == "NUMBER" and ref not in index.numbering:
+            if kind == "NUMBER" and ref and ref not in index.numbering:
+                # 0 is 한글's own numbering, which no file defines [관찰: 한글 뷰어, hwpxlib error_20230809_test]
                 report.error(part, f"paraPr {pid} heading numbering idRef={ref} does not exist")
             if kind == "BULLET" and ref not in index.bullet:
-                report.error(part, f"paraPr {pid} heading bullet idRef={ref} does not exist")
+                say = report.warning if ref == 0 else report.error
+                say(part, f"paraPr {pid} heading bullet idRef={ref} does not exist")
 
     for el in ref_list.iter(HH + "style"):
         sid = el.get("id")
@@ -245,8 +247,8 @@ _MASTER_TYPES = ("BOTH", "EVEN", "ODD", "LAST_PAGE", "OPTIONAL_PAGE")
 
 
 def _check_master(name: str, root: ET.Element, index: _HeaderIndex, report: _Report, manifest_ids: set[str]) -> None:
-    """A master page part: ``hm:masterPage`` with a type and one ``hp:subList`` of paragraphs [OWPML]."""
-    if root.tag != "{%s}masterPage" % ns.HM:
+    """A master page part: ``masterPage`` with a type and one ``hp:subList`` of paragraphs [OWPML]."""
+    if root.tag not in ns.MASTER_PAGE_TAGS:
         report.error(name, f"root element is {root.tag}, expected hm:masterPage")
         return
     if root.get("type") not in _MASTER_TYPES:
@@ -396,12 +398,21 @@ def validate_hwpx(source: Source) -> list[Issue]:
                 idref = ref.get("idref")
                 if idref not in items:
                     report.error("Contents/content.hpf", f"spine itemref {idref} is not in the manifest")
-                elif idref.startswith("masterpage") and idref != "header":
-                    masters.append(items[idref])
-                    masterpage_ids.add(idref)
-                elif idref != "header" and "xml" in media[idref]:
-                    # The spine can also list scripts (Scripts/headerScripts, JavaScript).
-                    sections.append(items[idref])
+                elif idref != "header" and not idref.startswith("masterpage") and "xml" in media[idref]:
+                    # The spine can also list scripts (Scripts/headerScripts, JavaScript) and other XML parts
+                    # [관찰: hwpxlib error_20240305_2022, Custom/bibliography.xml]: only hs:sec parts are sections.
+                    href = items[idref]
+                    if not idref.startswith("section"):
+                        root = _parse(zf, href, report) if href in names else None
+                        if root is not None and root.tag != HS + "sec":
+                            continue
+                    sections.append(href)
+            # A master page is a manifest item; 한글 does not always list it in the spine
+            # [관찰: hwpxlib error_20250808, error_20260806].
+            for item_id, href in items.items():
+                if item_id and item_id.startswith("masterpage"):
+                    masters.append(href)
+                    masterpage_ids.add(item_id)
             if not sections:
                 report.error("Contents/content.hpf", "spine lists no section")
 

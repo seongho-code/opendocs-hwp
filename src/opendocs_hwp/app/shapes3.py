@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import math
 import struct
+import xml.etree.ElementTree as ET
 
+from ..hwp5 import records as R
 from ..hwp5.shape_ext import (CONNECT_TYPES, TEXTART_ALIAS, SHADOW_TYPES, TEXTART_ALIGNS, TEXTART_SHAPES, TEXTART_STYLES,
-                              TEXTART_TYPES, textart_corners)
+                              TEXTART_TYPES, connect_record, parse_connect, textart_corners, textart_record)
+from ..hwpx import namespaces as ns
 from ..hwpx.xmlwriter import Element
 from .common import EditError
 
@@ -128,8 +131,9 @@ def check_extra(typ: str, sh: dict, width: int, height: int, spec: dict, it: dic
         if not (isinstance(kids, list) and 1 <= len(kids) <= 100):
             raise EditError("a group needs 1 to 100 objects")
         spec["children"] = [check_child(k) for k in kids]
-        if it.get("lists"):
-            raise EditError("a group holds no text")
+        taken = [c for c in spec["children"] if "from" in c]
+        if it.get("lists") and not taken and any(not lst.get("caption") for lst in it["lists"]):
+            raise EditError("a group holds no text of its own")
 
 
 def check_textart(ta: object) -> dict:
@@ -141,8 +145,12 @@ def check_textart(ta: object) -> dict:
     font = ta.get("fontName", "함초롬돋움")
     if not (isinstance(font, str) and 1 <= len(font) <= 60):
         raise EditError("bad text art font")
-    out = {"text": text, "fontName": font}
-    for key, allowed, default in (("fontStyle", TEXTART_STYLES, "REGULAR"), ("fontType", TEXTART_TYPES, "TTF"),
+    style = ta.get("fontStyle", "REGULAR")
+    # besides ours, the font's own style name of a file ("진하게") stays
+    if not (style in TEXTART_STYLES or isinstance(style, str) and len(style) <= 60 and any("가" <= c <= "힣" for c in style)):
+        raise EditError("bad text art fontStyle")
+    out = {"text": text, "fontName": font, "fontStyle": style}
+    for key, allowed, default in (("fontType", TEXTART_TYPES, "TTF"),
                                   ("textShape", TEXTART_SHAPES, "PLAIN"), ("align", TEXTART_ALIGNS, "CENTER")):
         out[key] = ta.get(key, default)
         if out[key] not in allowed:
@@ -158,7 +166,11 @@ def check_textart(ta: object) -> dict:
 
 
 def check_child(k: object) -> dict:
-    """A child of a new group: a shape model whose ``m`` maps into the group's box; only drawing shapes."""
+    """A child of a new group: a shape model whose ``m`` maps into the group's box (only drawing shapes), or an
+    existing or new object taken as it is (``from``, see grouping.py)."""
+    if isinstance(k, dict) and "from" in k:
+        from .grouping import check_from_child  # late: grouping imports objects, which imports this module
+        return check_from_child(k)
     if not isinstance(k, dict) or k.get("type") not in ("rect", "ellipse", "line", "polygon", "arc", "curve",
                                                          "connectLine", "textart", "container"):
         raise EditError("only drawing shapes without text can be grouped")
@@ -266,3 +278,158 @@ def arc_angles(arc: list[float]) -> tuple[float, float]:
     """Angles (degrees, y down) of the two axis points of an arc seen from its centre in the normalised ellipse."""
     cx, cy, ax, ay, bx, by = arc
     return math.degrees(math.atan2(ay - cy, ax - cx)), math.degrees(math.atan2(by - cy, bx - cx))
+
+
+# ---------------------------------------------------------------------------
+# Changing a known arc, text art or connect line
+# ---------------------------------------------------------------------------
+
+#: the fields of ``shape`` that may change, per type
+EDITABLE = {"arc": ("arcType",), "textart": ("textart",), "connectLine": ("connType", "points", "start", "end", "ctrl")}
+
+
+def geometry_snapshot(sh: dict) -> dict:
+    return {k: sh.get(k) for k in EDITABLE[sh["type"]]}
+
+
+def geometry_change(base: dict, it: dict) -> dict:
+    """The checked change of an arc's kind, a text art's settings or a connect line's ends: {"type", ...}. A connect
+    line whose end points moved also has "box" (its new size): its own coordinates then are the object's."""
+    sh = it["shape"]
+    typ = sh["type"]
+    if typ == "arc":
+        if sh.get("arcType") not in ARC_TYPES:
+            raise EditError(f"bad arc type: {sh.get('arcType')!r}")
+        return {"type": typ, "arcType": sh["arcType"]}
+    if typ == "textart":
+        ta = check_textart(sh.get("textart"))
+        old = base.get("textart") or {}
+        if ta["pts"] is not None and ta["textShape"] != old.get("textShape") and ta["pts"] == old.get("pts"):
+            ta["pts"] = None  # the corners follow the new shape
+        return {"type": typ, "textart": ta, "orig": list(sh.get("orig") or [0, 0])}
+    moved = sh.get("points") != base.get("points")
+    w, h = it.get("width"), it.get("height")
+    if moved:
+        if sh.get("m") != [1, 0, 0, 0, 1, 0] or sh.get("orig") != [w, h]:
+            raise EditError("a connect line with new end points is given in its own box")
+    else:  # the points stay as they are (they may lie outside the box of a line 한글 made)
+        w, h = 10**8, 10**8
+    spec: dict = {}
+    check_extra(typ, {**sh, "points": sh.get("points") if moved else [[0, 0], [0, 0]]}, w, h, spec, it)
+    out = {"type": typ, "connType": spec["connType"], "start": spec["start"], "end": spec["end"], "ctrl": spec["ctrl"]}
+    if moved:
+        out["points"], out["box"] = spec["points"], (w, h)
+    return out
+
+
+def hwpx_apply_geometry(el: ET.Element, geo: dict) -> None:
+    HP, HC = "{%s}" % ns.HP, "{%s}" % ns.HC
+    typ = geo["type"]
+    if el.tag != HP + typ:
+        raise EditError(f"the object is not a {typ}")
+    if typ == "arc":
+        el.set("type", geo["arcType"])
+        return
+
+    def child(tag: str) -> ET.Element:
+        e = el.find(tag)
+        if e is None:  # before the size and position elements
+            at = next((i for i, c in enumerate(el) if c.tag in (HP + "sz", HP + "pos")), len(el))
+            e = ET.Element(tag)
+            el.insert(at, e)
+        return e
+
+    if typ == "textart":
+        ta = geo["textart"]
+        el.set("text", ta["text"])
+        pr = child(HP + "textartPr")
+        pr.set("fontName", ta["fontName"])
+        pr.set("fontStyle", ta["fontStyle"])
+        pr.set("fontType", "HFT" if ta["fontType"] == "HTF" else ta["fontType"])
+        pr.set("textShape", TEXTART_ALIAS.get(ta["textShape"], ta["textShape"]))
+        for key in ("lineSpacing", "charSpacing", "align"):
+            pr.set(key, str(ta[key]))
+        for k, (x, y) in enumerate(ta["pts"] or textart_corners(ta["textShape"], *geo["orig"])):
+            corner = child(HC + f"pt{k}")
+            corner.set("x", str(x))
+            corner.set("y", str(y))
+        return
+    el.set("type", geo["connType"])
+    for tag, ref, k in ((HP + "startPt", geo["start"], 0), (HP + "endPt", geo["end"], 1)):
+        e = el.find(tag)
+        if e is None:
+            e = el.find(HC + tag.split("}")[1])
+        if e is None:
+            e = child(tag)
+        if "points" in geo:
+            e.set("x", str(geo["points"][k][0]))
+            e.set("y", str(geo["points"][k][1]))
+        e.set("subjectIDRef", str(ref["ref"] if ref else 0))
+        e.set("subjectIdx", str(ref["idx"] if ref else 0))
+    old = el.find(HP + "controlPoints")
+    if geo["ctrl"]:
+        cp = old if old is not None else child(HP + "controlPoints")
+        for c in list(cp):
+            cp.remove(c)
+        for x, y, t in geo["ctrl"]:
+            ET.SubElement(cp, HP + "point", {"x": str(x), "y": str(y), "type": str(t)})
+    elif old is not None:
+        el.remove(old)
+    if "box" not in geo:
+        return
+    # new end points: the line's own box is the object's box, unscaled and unturned [추정]
+    w, h = (max(v, 1) for v in geo["box"])
+    for tag, attrs in (("orgSz", {"width": w, "height": h}), ("curSz", {"width": w, "height": h}),
+                       ("sz", {"width": w, "height": h}), ("offset", {"x": 0, "y": 0}),
+                       ("flip", {"horizontal": 0, "vertical": 0}),
+                       ("rotationInfo", {"angle": 0, "centerX": w // 2, "centerY": h // 2})):
+        e = el.find(HP + tag)
+        if e is not None:
+            for key, value in attrs.items():
+                e.set(key, str(value))
+    info = el.find(HP + "renderingInfo")
+    if info is not None:
+        for c in list(info):
+            info.remove(c)
+        for name in ("transMatrix", "scaMatrix", "rotMatrix"):
+            ET.SubElement(info, HC + name, {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"})
+
+
+def hwp5_apply_geometry(ctrl, comp, geo: dict) -> None:
+    """The same change in the records below a gso control: ``comp`` is its SHAPE_COMPONENT node."""
+    from .grouping import Component  # late: grouping imports objects, which imports this module
+    typ = geo["type"]
+    tag = {"arc": R.TAG_SHAPE_COMPONENT_ARC, "textart": R.TAG_SHAPE_COMPONENT_TEXTART,
+           "connectLine": R.TAG_SHAPE_COMPONENT_LINE}[typ]
+    node = comp.child(tag)
+    if node is None:
+        raise EditError(f"the object is not a {typ}")
+    d = node.rec.data
+    if typ == "arc":
+        if len(d) % 4 != 1:  # only the layout with a one byte kind is known [관찰: basic_호-곡선.hwp]
+            raise EditError("이 호의 저장 형식은 알 수 없어 종류를 바꿀 수 없습니다.")
+        node.rec.data = bytes([ARC_TYPES.index(geo["arcType"])]) + d[1:]
+    elif typ == "textart":
+        # the shadow and outline after the settings stay as they are
+        pos = 32
+        for _ in range(3):
+            pos += 2 + 2 * struct.unpack_from("<H", d, pos)[0]
+        tail = d[pos + 20:]
+        new = textart_record(geo["textart"], tuple(geo["orig"]))
+        node.rec.data = new[:-20] + tail if len(tail) >= 20 else new
+    else:
+        old = parse_connect(d)
+        if old is None:
+            raise EditError("이 연결선의 저장 형식은 알 수 없어 고칠 수 없습니다.")
+        node.rec.data = connect_record({**old, **{k: geo[k] for k in ("connType", "start", "end", "ctrl")},
+                                        "points": geo.get("points", old["points"])})
+        if "box" in geo:
+            w, h = geo["box"]
+            c = Component(comp.rec.data)
+            c.x = c.y = c.angle = 0
+            c.ow, c.oh, c.cw, c.ch, c.cx, c.cy = w, h, w, h, w // 2, h // 2
+            c.attr &= ~3
+            identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            c.trans, c.pairs = list(identity), [(list(identity), list(identity))]
+            comp.rec.data = c.data(True)
+            ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", w, h) + ctrl.rec.data[24:]

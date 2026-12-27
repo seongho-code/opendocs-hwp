@@ -139,7 +139,7 @@ def _hwpx_masters(ad, section) -> list[tuple[ET.Element, object, ET.Element]]:
         if item is None or item.href not in pkg:
             continue
         root = pkg.xml(item.href).root
-        if root.tag == HM + "masterPage" and root.find(HP + "subList") is not None:
+        if root.tag in ns.MASTER_PAGE_TAGS and root.find(HP + "subList") is not None:
             out.append((ref, item, root))
     return out
 
@@ -188,6 +188,8 @@ def hwpx_apply(ad, section, sec: dict, page: dict) -> bool:
             kept.add(key)
     sec_pr = hwpx_sec_pr(section.root)
     if sec_pr is None:
+        if not mps:
+            return False
         raise EditError("the section has no section definition")
     changed = False
     for key, (ref, item, root) in have.items():

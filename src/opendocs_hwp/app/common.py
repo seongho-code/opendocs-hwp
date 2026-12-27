@@ -67,6 +67,7 @@ import copy
 import json
 from typing import Any
 
+from ..hwp5.writer import TEXT_DIRECTIONS
 from ..linenames import LineNames
 
 NUM_FORMATS = ["DIGIT", "CIRCLED_DIGIT", "ROMAN_CAPITAL", "ROMAN_SMALL", "LATIN_CAPITAL", "LATIN_SMALL",
@@ -518,8 +519,8 @@ def check_border_refs(added: list[tuple[int, int, dict]], valid: set[int], kind:
 #
 # ``model["tabDefs"]`` is a list indexed by id (a paragraph shape's ``tabDef``). Like the shapes it only grows: the
 # editor appends ``{"id", "autoLeft", "autoRight", "tabs": [{"pos", "type", "leader"}]}`` (pos in HWPUNIT from the
-# paragraph's left margin, type one of TAB_TYPES, leader a border line type; NONE = no fill) and saving adds every
-# entry past the document's own, in order.
+# paragraph's left margin (한글 files can hold negative ones), type one of TAB_TYPES, leader a border line type;
+# NONE = no fill) and saving adds every entry past the document's own, in order.
 
 MAX_TABS = 64
 
@@ -543,7 +544,7 @@ def new_tab_defs(entries: Any, count: int) -> list[tuple[int, dict]]:
         seen = set()
         clean = []
         for t in tabs:
-            if (not isinstance(t, dict) or not _int_in(t.get("pos"), 0, 2_000_000) or t.get("type") not in TAB_TYPES
+            if (not isinstance(t, dict) or not _int_in(t.get("pos"), -2_000_000, 2_000_000) or t.get("type") not in TAB_TYPES
                     or t.get("leader") not in BORDER_TYPES):
                 raise EditError(f"bad tab stop in tab definition {i}: {t!r}")
             if t["pos"] in seen:
@@ -719,10 +720,18 @@ def table_struct(item: dict) -> dict:
         "height": item.get("height"), "repeatHeader": bool(item.get("repeatHeader")),
         "borderFill": item.get("borderFill"),
         "cells": [[c.get("key") or c.get("tmp"), c.get("row"), c.get("col"), c.get("rowSpan"), c.get("colSpan"),
-                   c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"),
+                   c.get("width"), c.get("height"), c.get("margin"), c.get("borderFill"), c.get("vAlign"), c.get("textDir") or "",
                    bool(c.get("header")), bool(c.get("protect")), bool(c.get("oneLine")), c.get("name") or ""]
                   for c in table_cells(item)],
     }
+
+
+def text_dir(lst: dict) -> str:
+    """The 글자 방향 of a cell or a text box list as the files name it; absent or "" is horizontal."""
+    value = lst.get("textDir") or "HORIZONTAL"
+    if value not in TEXT_DIRECTIONS:
+        raise EditError(f"bad text direction: {value!r}")
+    return value
 
 
 def check_table(item: dict) -> None:
@@ -748,6 +757,7 @@ def check_table(item: dict) -> None:
             raise EditError("bad cell size")
         if c.get("vAlign", "TOP") not in V_ALIGNS:
             raise EditError("bad cell alignment")
+        text_dir(c)
         if not _int_in(c.get("borderFill"), 0, 65535):
             raise EditError("bad cell border fill")
         m = c.get("margin")

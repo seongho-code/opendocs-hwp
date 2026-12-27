@@ -13,7 +13,7 @@
 
 - **편집**: 표·그림·도형·수식·차트, 머리말·각주·쪽 번호, 변경 추적, 메일 머지까지 한글과 비슷한 메뉴로 고칩니다
 - **양식 채우기**: 한글로 만든 양식의 누름틀과 표를 채웁니다. 건드리지 않은 부분은 원본 그대로 남습니다
-- **변환**: HWP ↔ HWPX, 그리고 DOCX·ODT·HTML·Markdown·TXT로 내보내기와 가져오기
+- **변환**: HWP ↔ HWPX, DOCX·ODT·HTML·Markdown·TXT로 내보내기와 가져오기, PDF로 저장
 - **내 컴퓨터에서만**: 문서를 인터넷으로 보내지 않습니다. 계정도 필요 없습니다
 
 ## 설치
@@ -68,11 +68,12 @@ opendocs-hwp app            # 편집기 창 열기 (Chrome·Edge·웨일이 없�
 
 | | 할 수 있는 것 |
 |---|---|
-| 글과 문단 | 글자·문단 모양, 스타일, 글머리표·번호, 탭, 다단, 찾기·바꾸기(서식·정규식) |
+| 글과 문단 | 글자·문단 모양, 스타일, 글머리표·번호, 탭, 다단, 세로쓰기, 한자 바꾸기, 찾기·바꾸기(서식·정규식) |
 | 표 | 만들기, 합치기·나누기, 테두리·배경, 계산식, 정렬, 자동 채우기, 표로 차트 만들기 |
-| 개체 | 그림(자르기·효과), 도형·글상자·글맵시, 수식, 차트, 양식 개체, 동영상 |
-| 쪽 | 편집 용지, 머리말·꼬리말, 각주·미주, 쪽 번호, 바탕쪽, 워터마크, 원고지 |
+| 개체 | 그림(자르기·효과), 도형·글상자·글맵시, 수식, 차트, 양식 개체, 동영상, 묶기, 맞춤·배분 |
+| 쪽 | 편집 용지, 머리말·꼬리말, 각주·미주, 쪽 번호, 줄 번호, 바탕쪽, 워터마크, 원고지 |
 | 검토 | 메모, 변경 추적, 문서 비교, 개인 정보 찾아 가리기 |
+| 인쇄와 PDF | 인쇄 옵션(범위·모아 찍기 등), 인쇄 창 없이 PDF로 저장 |
 | 도구 | 차례, 상호 참조, 메일 머지, 라벨, 매크로, 서식 13가지, 문서 탭, 자동 저장과 복구 |
 
 저장할 때는 고친 문단만 다시 씁니다. 저장하기 전에 결과를 검사해, 오류가 있으면 원본을 건드리지 않습니다.
@@ -112,6 +113,7 @@ doc.save("신청서_홍길동.hwp")
 opendocs-hwp app 문서.hwp                     # 편집기 창으로 열기
 opendocs-hwp edit 문서.hwp                    # 기본 브라우저의 탭으로 열기
 opendocs-hwp convert 문서.hwp 문서.hwpx        # .hwp ↔ .hwpx, .docx, .odt, .md, .html, .txt
+opendocs-hwp convert 문서.hwp 문서.pdf         # 인쇄할 모양 그대로 PDF (Edge·Chrome 계열 브라우저 필요)
 opendocs-hwp fill 신청서.hwp 결과.hwp 성명=홍길동 # 누름틀 채우기
 opendocs-hwp text 문서.hwp                    # 본문 글자 뽑기
 opendocs-hwp validate 문서.hwp                # 파일 구조 검사
@@ -123,16 +125,16 @@ opendocs-hwp validate 문서.hwp                # 파일 구조 검사
 |---|---|
 | 암호가 걸린 문서, DRM 문서 | 열지 못합니다. 암호를 걸어 저장할 수도 없습니다 |
 | 배포용 문서 풀기 | 읽기 전용으로만 엽니다 |
-| 한글 ↔ 한자 바꾸기, 맞춤법 검사, 사전 | 없습니다 |
-| PDF로 저장 | 인쇄 창에서 PDF로 저장합니다 |
-| 세로쓰기 | 설정은 보존하지만 화면에는 가로로 보입니다 |
-| 교정 부호 넣기, 줄 번호, 개체끼리 맞춤·배분, 전자 서명 | 없습니다 |
+| 맞춤법 검사, 사전 | 없습니다. 한글 ↔ 한자 바꾸기의 낱말은 뜻풀이 없이 한자만 보여 주고(글자 훈음은 보임), 다섯 글자 이상의 낱말은 나누어 바꿉니다 |
+| 구역(쪽 전체) 세로쓰기의 일부 | HWPX는 한글 뷰어에서 잰 배치를 따릅니다. 글 속의 표는 쪽에서 나누지 않고, 바탕쪽은 돌리지 않으며, 떠 있는 개체는 끌어 옮길 수 없습니다. HWP 5.0 파일은 한글 뷰어에서 가로로 보입니다 |
+| 교정 부호 넣기, 전자 서명 | 없습니다 |
 | 양식 개체의 매크로 | 실행하지 않습니다 |
+| 변경 내용 기록 중의 서식·표 구조·개체 속성·쪽 설정 변경 | 기록하지 않고 알려 줍니다 |
 
 형식을 바꿀 때 빠지는 것도 있습니다.
 
-- **HWP(.hwp)로 저장**: 변경 추적은 최종본이나 원본 가운데 하나로 저장합니다. 개체에 건 하이퍼링크, 줄 번호, 글상자 연결,
-  한글의 문서 이력은 옮기지 못하며, 저장할 때 알려 줍니다. 양식의 스크롤 막대나 마지막 쪽·임의 쪽 바탕쪽이 있으면 HWPX로만 저장할 수 있습니다.
+- **HWP(.hwp)로 저장**: 변경 추적은 최종본이나 원본 가운데 하나로 저장합니다. 개체에 건 하이퍼링크, 줄 번호 설정, 글상자 연결,
+  한글의 문서 이력, 그리고 금칙 문자·인쇄 설정 같은 몇 가지 작은 설정은 옮기지 못하며, 저장할 때 알려 줍니다. 양식의 스크롤 막대나 마지막 쪽·임의 쪽 바탕쪽이 있으면 HWPX로만 저장할 수 있습니다.
   새로 넣은 차트는 한글 뷰어에서 그려지지 않으니, 차트가 있으면 HWPX로 저장하세요.
 - **DOCX·ODT 등으로 내보내기**: 변경 추적은 최종본으로 내보냅니다. 각주 안의 각주는 바깥 각주에 괄호로 넣습니다.
 - **DOCX 가져오기**: 댓글은 메모로, 첫 쪽만 다른 머리말·꼬리말은 첫 쪽의 글상자로 들어옵니다. 댓글의 "해결됨" 표시와 댓글 안의 그림은 빠집니다.
@@ -168,6 +170,7 @@ opendocs-hwp 정보에 있습니다.) 한글, HWP, 한컴은 한글과컴퓨터�
 - 바이트 배치와 값의 뜻은 공개 구현인 [hwplib](https://github.com/neolord0/hwplib)·[hwpxlib](https://github.com/neolord0/hwpxlib)(Apache-2.0),
   [python-hwpx](https://github.com/airmang/python-hwpx)(Apache-2.0)의 문서, rhwp의 공개 설명으로 확인했습니다. 이 프로젝트들의 코드나 시험 파일은
   저장소에 넣지 않았습니다.
+- 한자 바꾸기의 사전은 [libhangul](https://github.com/libhangul/libhangul)의 `hanja.txt`(BSD 3-Clause)로 만들었습니다. 조건 글은 NOTICE에 있습니다.
 - 한글이 저장한 문서와 한컴 글꼴 파일도 저장소에 없습니다. 컴퓨터에 한컴 프로그램이 있으면 편집기가 그 글꼴을 읽어 씁니다.
 
 ## English
@@ -180,5 +183,5 @@ HWP 5.0. It is built only from Hancom's published format documents and has no ru
 - **macOS** (12 or later): `curl -fsSL https://raw.githubusercontent.com/seongho-code/opendocs-hwp/main/install.sh | bash`
 - **Linux, or anywhere with Python 3.10+**: `pip install https://github.com/seongho-code/opendocs-hwp/archive/main.zip`, then `opendocs-hwp app`
 
-It converts between HWP, HWPX, DOCX, ODT, HTML and Markdown, fills in form fields, and edits documents in a WYSIWYG editor (Korean interface).
+It converts between HWP, HWPX, DOCX, ODT, HTML and Markdown, saves PDF, fills in form fields, and edits documents in a WYSIWYG editor (Korean interface).
 Hangul, HWP and Hancom are trademarks of Hancom Inc.; this project is independent of Hancom.

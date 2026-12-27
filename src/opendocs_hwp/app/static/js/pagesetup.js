@@ -9,6 +9,7 @@
 
 import * as M from './model.js';
 import * as U from './units.js';
+import { TEXT_DIRS, textDirOf } from './textdir.js';
 
 // Lengths in the dialogs are shown in the unit of 환경 설정 (js/units.js; mm unless changed): the names keep their old spelling.
 export const mmOf = U.fromUnits;
@@ -75,10 +76,14 @@ const methods = {
   },
 
   // Set the page definition of the caret's section, or of every section. The pages are laid out again.
-  setPage(changes, all = false, grid = null) {
+  // `textDir`: the 글자 방향 of the section ('' horizontal, else js/vertical.js), null to leave it.
+  // `textDirHead`: header, footer and page number turned too (only with 세로쓰기), null to leave it.
+  setPage(changes, all = false, grid = null, textDir = null, textDirHead = null) {
     const si = this.pageSection();
+    const turned = s => (textDir !== null && textDirOf(s) !== textDir) || (textDirHead !== null && !!s.textDirHead !== textDirHead);
     const sections = this.doc.sections.map((s, i) => (all || i === si
-      ? { ...s, page: { ...s.page, ...changes }, ...(grid ? { grid: { ...(s.grid || {}), ...grid } } : {}) } : s));
+      ? { ...s, page: { ...s.page, ...changes }, ...(grid ? { grid: { ...(s.grid || {}), ...grid } } : {}),
+        ...(turned(s) ? { textDir: textDir ?? s.textDir ?? '', textDirHead: textDirHead ?? !!s.textDirHead, paragraphs: s.paragraphs.map(p => ({ ...p, lines: null })) } : {}) } : s));
     this.commit({ ...this.doc, sections }, this.sel);
     return true;
   },
@@ -119,7 +124,8 @@ const methods = {
     const head = { ...first, items: [...items, ...first.items] };
     const created = {
       tmp: M.newTmp(), page: { ...sec.page }, tabStop: sec.tabStop, outline: sec.outline, pageStart: 0,
-      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}), paragraphs: [head, ...rest],
+      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}),
+      ...(sec.lineNumbers ? { lineNumbers: { ...sec.lineNumbers } } : {}), paragraphs: [head, ...rest],
     };
     const sections = [...doc.sections.slice(0, si), { ...sec, paragraphs: before }, created, ...doc.sections.slice(si + 1)];
     const caret = { list: `s${si + 1}`, para: 0, off: M.canonical(head, 0) };
@@ -262,8 +268,14 @@ export function openPageSetupDialog(editor) {
     row(U.tr('줄 격자 (mm, 0 = 쓰지 않음)'), mm('ps-linegrid', grid0.line || 0)),
     row(U.tr('글자 격자 (mm, 0 = 쓰지 않음)'), mm('ps-chargrid', grid0.char || 0)),
     row('원고지 정서법', h('input', { id: 'ps-wonggoji', type: 'checkbox', checked: !!grid0.wonggoji })),
+    row('글자 방향', select('ps-textdir', TEXT_DIRS, textDirOf(editor.doc.sections[si].textDir))),
+    row('', h('label', { class: 'inline' }, h('input', { id: 'ps-texthead', type: 'checkbox', checked: !!editor.doc.sections[si].textDirHead }),
+      ' 머리말/꼬리말도 세로로 (세로쓰기)')),
     row('적용 범위', select('ps-scope', [['section', `현재 구역 (${si + 1}구역)`], ['all', '문서 전체']], 'section')),
   ];
+  if (editor.doc.format === 'hwp' || editor.fileFormat === 'hwp') {
+    rows.push(h('div', { class: 'info', id: 'ps-textdir-hwp', text: '구역 세로쓰기는 HWP 5.0 규격대로 적지만 한글 뷰어에서는 가로로 보입니다. 세로로 쓰려면 HWPX로 저장하세요.' }));
+  }
   const dlg = openDialog(editor, {
     id: 'page-dialog', title: '편집 용지', rows, okLabel: '설정',
     onApply: d => {
@@ -279,7 +291,12 @@ export function openPageSetupDialog(editor) {
       const gc = Number(q('ps-chargrid').value);
       if (!(gl >= 0 && gc >= 0 && unitsOf(gl) < 200 * 7200 / 25.4 && unitsOf(gc) < 200 * 7200 / 25.4)) return '격자 간격은 0 이상 200 mm 미만이어야 합니다.';
       const grid = { line: exact(gl, grid0.line), char: exact(gc, grid0.char), wonggoji: q('ps-wonggoji').checked };
-      editor.setPage(r.page, q('ps-scope').value === 'all', grid);
+      const all = q('ps-scope').value === 'all';
+      // (a direction that was not touched leaves the other sections' own)
+      const dir = q('ps-textdir').value;
+      const head = q('ps-texthead').checked;
+      editor.setPage(r.page, all, grid, dir === textDirOf(editor.doc.sections[si].textDir) ? null : dir,
+        head === !!editor.doc.sections[si].textDirHead ? null : head);
       return null;
     },
   });

@@ -18,6 +18,7 @@ from . import records as R
 from . import track as TRACK
 from .document import EXTENDED_CONTROLS, decode_text
 from .to_hwpx_head import Head, Rd, char_of, colorhex, fill_brush, pick
+from .writer import text_direction_name
 from .writer import (ALIGN_STYLES, ARROW_SIZES, ARROWS, BORDER_TYPES, COLOR_EFFECTS, FIELD_IDS, H_ALIGN, NUM_FORMATS,
                      WIDTHS)
 
@@ -162,7 +163,7 @@ class Section:
                  refs: tuple[int, int] = (0, 0)) -> Element:
         prop = struct.unpack_from("<I", header.data, 4)[0] if len(header.data) >= 8 else 0
         el = Element("hp:subList", {
-            "id": "", "textDirection": "VERTICAL" if prop & 7 else "HORIZONTAL",
+            "id": "", "textDirection": text_direction_name(prop & 7),
             "lineWrap": ["BREAK", "SQUEEZE", "KEEP"][min(prop >> 3 & 3, 2)],
             "vertAlign": ["TOP", "CENTER", "BOTTOM"][min(prop >> 5 & 3, 2)],
             "linkListIDRef": 0, "linkListNextIDRef": 0, "textWidth": text_width or 0, "textHeight": text_height,
@@ -561,7 +562,7 @@ class Section:
         if outline and outline > self.head.n_numbering:
             raise R.HwpError(f"section refers to outline numbering {outline}, which does not exist")
         masters = self.list_groups(node.children)
-        el = Element("hp:secPr", {"id": "", "textDirection": "VERTICAL" if attr >> 16 & 7 else "HORIZONTAL",
+        el = Element("hp:secPr", {"id": "", "textDirection": text_direction_name(attr >> 16 & 7),
                                   "spaceColumns": space, "tabStop": tab_stop, "tabStopVal": tab_stop // 2,
                                   "tabStopUnit": "HWPUNIT", "outlineShapeIDRef": outline, "memoShapeIDRef": 0,
                                   "textVerticalWidthHead": 0, "masterPageCnt": len(masters)})

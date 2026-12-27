@@ -93,6 +93,7 @@ class ParaFmt(_Fmt):
     keep_lines: Optional[bool] = None
     widow: Optional[bool] = None
     break_before: Optional[str] = None  # page | column
+    suppress_ln: Optional[bool] = None  # 줄 번호에서 제외
 
 
 # -- inline items ---------------------------------------------------------------------------------------------------
@@ -291,6 +292,7 @@ class Section:
     columns: int = 1
     column_gap: int = 0
     page_start: Optional[int] = None
+    line_numbers: Optional[dict] = None  # 줄 번호: restart (page|section|continuous), count_by, distance (HWPUNIT), start
     title_page: bool = False  # the first page has its own header/footer: headers["first"], footers["first"], or none
 
 

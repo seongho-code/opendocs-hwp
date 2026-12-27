@@ -731,10 +731,12 @@ export function setupMarksUi({ editor, toast, $ }) {
     let dlgRef = null;
     const paint = () => {
       grid.replaceChildren(...[...groups[Number(cats.value)].chars].map(ch => {
-        const b = h('button', { type: 'button', class: 'cm-ch', text: ch, title: `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}` });
+        const hex = `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+        const note = editor.hanjaUi?.describe(ch) || ''; // 훈음 of a 한자 (js/hanja.js)
+        const b = h('button', { type: 'button', class: 'cm-ch', text: ch, title: note ? `${hex} ${note}` : hex });
         b.addEventListener('click', () => {
           buffer.value += ch;
-          info.textContent = `${ch}  U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+          info.textContent = `${ch}  ${hex}${note ? `  ${note}` : ''}`;
         });
         b.addEventListener('dblclick', () => {
           buffer.value = buffer.value.slice(0, -ch.length) || ch; // the first click already added it
@@ -752,6 +754,7 @@ export function setupMarksUi({ editor, toast, $ }) {
     };
     cats.addEventListener('change', paint);
     paint();
+    editor.hanjaUi?.load().then(data => { if (data && grid.isConnected) paint(); });
     dlgRef = openForm(editor, {
       id: 'charmap-dialog', title: '문자표', okLabel: '넣기', wide: true,
       body: h('div', { class: 'cm' }, h('div', { class: 'cm-top' }, cats, grid), info, row('입력할 문자', buffer)),

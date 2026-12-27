@@ -1,7 +1,7 @@
 // 검토 > 문서 비교: another HWPX / HWP file compared with this document, the differences shown as tracked changes in a new
 // unsaved document (the server does the comparison, app/compare.py), and the 변경 내용 list of the side pane: every
 // tracked change of the document (click to go there) and, for a comparison result, the formatting changes the file
-// format cannot track (글자·문단 모양, 표 크기 ...).
+// marks do not hold (글자·문단 모양, 표 크기 ...).
 
 import * as M from './model.js';
 import * as T from './trackmodel.js';
@@ -55,6 +55,11 @@ export function changeEntries(doc) {
         }
         off += n;
       });
+      const end = T.paraMarkState(p);
+      for (const tc of [...end.ins, ...end.del]) {
+        const e = out.get(tc);
+        if (e) e.breaks = true;
+      }
     });
   }
   const label = { table: '표', picture: '그림', shape: '도형', equation: '수식', ole: 'OLE 개체', form: '양식 개체', dutmal: '덧말', compose: '글자 겹침', footnote: '각주', endnote: '미주' };
@@ -63,7 +68,7 @@ export function changeEntries(doc) {
     const shown = e.text.replace(/[\t\n\u0000-\u001f]+/g, ' ').trim();
     const text = (shown ? shown.slice(0, EXCERPT) + (e.text.length > EXCERPT ? '…' : '') : '') +
       (e.objects.length ? `${shown ? ' ' : ''}[${[...new Set(e.objects)].map(k => label[k] || k).join(', ')}]` : '');
-    return { ...e, text: text || '(내용 없음)', type: c?.type || 'Insert', author: c?.authorName || '?', date: c?.date || '', color: c?.color };
+    return { ...e, text: text || (e.breaks ? '(문단 나눔)' : '(내용 없음)'), type: c?.type || 'Insert', author: c?.authorName || '?', date: c?.date || '', color: c?.color };
   });
 }
 

@@ -152,6 +152,27 @@ opendocs-hwp convert 보고서.docx 보고서.hwpx    # .odt, .txt, .html, .md�
   `numbers`(개요 번호), HTML·Markdown의 그림 방식 등은 잘못된 키를 주면 오류 메시지에 나옵니다. 명령줄에서는 그림을 파일 안에 담습니다.
 - 가져오기는 HTML·Markdown의 그림을 `data:` 주소나 그 파일이 있는 폴더 안의 파일에서만 읽고, 네트워크에서는 받지 않습니다.
 
+## PDF로 저장
+
+```sh
+opendocs-hwp convert 문서.hwp 문서.pdf                       # .hwpx, HWP 3.0, .docx, .odt, .txt, .html, .md도 같음
+opendocs-hwp convert 문서.hwp 문서.pdf --option pages=1-3,5 --option nup=2
+```
+
+```python
+from opendocs_hwp.pdf import PdfError, to_pdf
+
+to_pdf("문서.hwp", "문서.pdf")                                  # PDF 바이트도 돌려줍니다
+data = to_pdf("문서.hwpx", pages="2-", hide_furniture=True)     # nup, reverse, watermark, memos
+```
+
+- 편집기의 인쇄와 같은 쪽을 만듭니다. 이 컴퓨터의 Chromium 계열 브라우저(Edge, Chrome, 웨일, Brave, Chromium)를 창 없이 띄워 쓰고,
+  다른 것을 쓰려면 `--browser 경로`나 `OPENDOCS_HWP_BROWSER`, `to_pdf(..., browser=...)`로 알려 줍니다. 없으면 메시지를 내고
+  종료 코드 1로 끝납니다(`PdfError`).
+- 브라우저는 임시 프로필로 띄워 DevTools 파이프로만 다루고(포트를 열지 않음), 끝나면 프로필을 지웁니다. 제한 시간은 120초(`timeout=`)입니다.
+- 글꼴은 이 컴퓨터에 있는 것을 씁니다. 용지 크기는 Chromium이 0.24pt 단위로 맞추므로 0.3mm 이내로 다를 수 있습니다.
+- 인쇄 제한이 있는 배포용 문서는 만들지 않습니다.
+
 ## HWP 3.0(한글 3.x/97) 문서 바꾸기
 
 ```sh
@@ -241,3 +262,15 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 문단마다 글자 수·글자 모양·줄 배치·컨트롤 수, 문단 목록의 마지막 문단 표시와 개수를 검사합니다.
 한글이 저장한 파일(HWPX 한글 2018~2024 저장본, HWP 5.0 hwplib 시험 파일 42개)은 오류 없이 통과합니다.
 다만 이 검사를 통과해도 한글이 거부할 수 있으므로 **최종 확인은 한글(뷰어)로 열어 보는 것**입니다.
+
+## 한글 ↔ 한자
+
+```python
+from opendocs_hwp import hanja
+
+hanja.to_hangul("女子와 男女의 理由")   # '여자와 남녀의 이유' (두음 법칙, 여러 음은 낱말로)
+hanja.candidates("한자")               # ['漢字', '漢子', '韓子'] (한 글자면 글자 후보)
+hanja.meaning("漢", "한")              # '한수 한'
+```
+
+자료는 libhangul의 한자 사전(BSD 3-clause)이며 `NOTICE`에 조건이 있습니다.

@@ -9,12 +9,17 @@ API (JSON):
     POST /api/open        {"path"}                    → document
     POST /api/new         {"face"?, "size"?}          → document (face/size: the default font of the new document, pt)
     GET  /api/prefs                                   → {"backup", "recent"} (settings the server must know; never in documents)
+    GET  /api/hanja                                   → the 한자 readings and words (text, opendocs_hwp/hanja)
     GET  /api/localfonts                              → {"fonts": [{"id", "family", "names", "weight", "style", "size"}]}: Hancom's
                                                         fonts found on this computer but not installed (app/localfonts.py)
     GET  /api/localfonts/<id>                         → the font file (font/ttf), cached by the browser for a day
     POST /api/prefs       {"backup"?, "recent"?}      → the settings after the change (400 for a bad value)
     GET  /api/doc/<id>                                → document
     POST /api/doc/<id>/save {"model", "path"?}        → {"created", "path", "name", "format"}
+    POST /api/doc/<id>/pdf  {"path", "root", "css", "fonts", "title"} → {"path", "name", "size"}: the print pages the page
+                                                        built (js/print.js), saved as PDF by a headless browser
+                                                        (app/headless.py); 501 with "code": "no-browser" without one
+    GET  /api/print-job/<key>?t=<token>               → the page that browser loads (only while it prints)
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
     GET  /api/doc/<id>/bin/<key>?t=<token>            → image or video bytes (also uploaded ones, by their id); honours Range
     POST /api/doc/<id>/video (raw mp4/webm/mov/avi/wmv body, up to 20 MB) → {"id", "format", "mime", "size"}
@@ -67,9 +72,11 @@ import base64
 import copy
 import dataclasses
 import hashlib
+import html
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -92,7 +99,9 @@ from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from ..hwp5.to_hwpx import convert_ex as hwp_to_hwpx_ex
-from ..hwp5.writer import hwpx_to_hwp
+from .. import hanja
+from ..hwp5.writer import VERTICAL_NOT_IN_HWP, hwpx_to_hwp
+from ..hwpx import linenumber as LN
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
 from ..hwpx.header import Font, per_lang
@@ -104,15 +113,20 @@ from .localfonts import LocalFonts
 from . import formats as FM
 from . import merge as MG
 from . import officeio as OFFICE
+from . import savecheck as SC
 from . import styleio as SIO
 from . import track as TRK
 from . import templates as TPL
 from .common import EditError, check_structure
+from .desktop import find_browser
+from .headless import READY_JS, TIMEOUT as PDF_TIMEOUT, BrowserError, Headless
 from .hwp5_model import Hwp5Adapter
 from .hwpx_model import HwpxAdapter
 from .pictures import MAX_IMAGE_BYTES
 
 STATIC = Path(__file__).with_name("static")
+NO_BROWSER = ("PDF를 만들 브라우저(Edge, Chrome, Whale, Brave, Chromium)를 찾을 수 없습니다. 하나를 설치하거나, 인쇄에서 "
+              "\"PDF로 저장\"을 고르세요.")
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml"}
 PORTS = range(48391, 48401)  # tried in turn when no port is asked for (see make_server)
@@ -121,9 +135,10 @@ REBASELINE_LATER = 64_000  # bytes: a saved file this big gets its new baseline 
 
 
 class ApiError(Exception):
-    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST, *, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code  # for the page to act on (the message is for the person)
 
 
 def distribution_notice(info) -> str:
@@ -133,6 +148,9 @@ def distribution_notice(info) -> str:
                 "'다른 이름으로 저장'으로 일반 문서 사본을 만들 수 있습니다.")
     return ("배포용 문서입니다. 복사·인쇄 제한이 설정되어 있어 읽기 전용으로 열었고, "
             "복사, 인쇄, 저장과 다른 형식으로 변환할 수 없습니다.")
+
+
+LINES_NOT_IN_HWP = "줄 번호 설정은 HWP 5.0 파일에 저장하지 않았습니다(저장 위치가 공개되어 있지 않습니다. .hwpx로 저장하면 남습니다)."
 
 
 def _left_out(warnings: list[str]) -> str:
@@ -388,7 +406,12 @@ class Session:
             raise ApiError("배포용 문서는 다른 형식으로 내보낼 수 없습니다. 먼저 일반 문서(.hwp/.hwpx)로 저장하세요.")
         data = self.scratch_bytes(doc, model)  # the bytes the editor would save, made on a scratch copy
         try:
+            lost: list[str] = []
+            if doc.adapter.format == "hwp" and LN.shown(model["sections"]):  # .hwp has no place for 줄 번호
+                data, lost = hwp_to_hwpx_ex(data)
+                data = LN.carry(data, model["sections"])
             out, warnings = OFFICE.export_bytes(fmt, data)
+            warnings = lost + warnings
         except ApiError:
             raise
         except Exception as exc:  # noqa: BLE001 - whatever an unusual document does to the converter
@@ -485,6 +508,31 @@ class Session:
         return {"path": str(resolved), "name": target.name, "format": fmt.id, "files": written, "size": len(data),
                 "count": len(warnings), "warnings": warnings[:20]}
 
+    def save_pdf(self, doc: OpenDocument, body: dict, render) -> dict:
+        """파일 > PDF로 저장: `body` holds the print pages the page built (the unsaved changes and the print options are in
+        them); `render(page HTML)` makes the PDF of them with a headless browser."""
+        path = body.get("path")
+        texts = {key: body.get(key) for key in ("root", "css", "fonts", "title")}
+        if not all(isinstance(v, str) for v in texts.values()) or not texts["root"]:
+            raise ApiError("root, css, fonts and title are required")
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ApiError("choose where to save the file")
+        target = Path(path).expanduser()
+        if target.suffix.lower() != ".pdf":
+            raise ApiError("the file name must end in .pdf")
+        if not target.parent.is_dir():
+            raise ApiError(f"no such folder: {target.parent}")
+        if target.is_dir():
+            raise ApiError(f"{target.name} is a folder")
+        if doc.distribution is not None and not doc.distribution.print_allowed:
+            raise ApiError("이 배포용 문서는 인쇄할 수 없어 PDF로 저장할 수 없습니다.")
+        data = render(print_page(**texts))
+        try:
+            _write_atomically(target, data)
+        except OSError as exc:
+            raise ApiError(f"cannot write {target.name}: {exc.strerror or exc}") from None
+        return {"path": str(target.resolve()), "name": target.name, "size": len(data)}
+
     def _backup(self, target: Path) -> None:
         """환경 설정 > 파일 > 백업: the file as it was before this save is copied next to it as ``<name>.bak``."""
         if not self.prefs["backup"] or not target.is_file():
@@ -565,7 +613,7 @@ class Session:
             raise ApiError(str(exc)) from None
         data = self.scratch_bytes(doc, model)
         fmt = "hwpx" if data[:4] == b"PK\x03\x04" else "hwp"
-        errors = [str(i) for i in (validate_hwpx(data) if fmt == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        errors = SC.refusals(data, doc.base)
         if errors:
             raise ApiError("the template would be invalid: " + "; ".join(errors[:5]))
         try:
@@ -628,14 +676,20 @@ class Session:
                             data = hwpx_to_hwp(data, warnings=warnings)
                         else:
                             data, warnings = hwp_to_hwpx_ex(data)
+                    elif doc.adapter.format == "hwp":
+                        if LN.shown(model["sections"]):
+                            warnings.append(LINES_NOT_IN_HWP)
+                        if any(s.get("textDir") for s in model["sections"]):
+                            warnings.append(VERTICAL_NOT_IN_HWP)
+                    if save_format == "hwpx" and doc.adapter.format == "hwp" and LN.shown(model["sections"]):
+                        data = LN.carry(data, model["sections"])
                     if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
                         data = PV.set_flag_bytes(data, want_private)
                 except (EditError, HwpError, H.HistoryError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
-                issues = validate_hwpx(data) if save_format == "hwpx" else validate_hwp(data)
-                errors = [str(i) for i in issues if i.severity == "error"]
+                errors = SC.refusals(data, doc.base)
                 if errors:
-                    raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                    raise ApiError("편집한 결과가 올바르지 않아 저장하지 않았습니다: " + "; ".join(errors[:5]))
                 self._backup(target)
                 _write_atomically(target, data)
             except BaseException:
@@ -740,9 +794,7 @@ class Session:
                 return scratch
 
             def validate(scratch) -> list[str]:
-                data = scratch.to_bytes()
-                issues = validate_hwpx(data) if scratch.format == "hwpx" else validate_hwp(data)
-                return [str(i) for i in issues if i.severity == "error"]
+                return SC.refusals(scratch.to_bytes(), base)
 
             try:
                 return insertcheck.build(raw, req, load=load, uploads=adapter.uploads, make_scratch=make_scratch,
@@ -790,12 +842,17 @@ class Session:
                     warnings: list[str] = []
                     if doc.adapter.format != "hwp":
                         data = hwpx_to_hwp(data, warnings=warnings)
+                    else:
+                        if LN.shown(model["sections"]):
+                            warnings.append(LINES_NOT_IN_HWP)
+                        if any(s.get("textDir") for s in model["sections"]):
+                            warnings.append(VERTICAL_NOT_IN_HWP)
                     data = make_distribution(data, password=password or None, no_print=bool(no_print), no_copy=bool(no_copy))
                 except (EditError, HwpError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None
-                errors = [str(i) for i in validate_hwp(data) if i.severity == "error"]
+                errors = SC.refusals(data, doc.base)
                 if errors:
-                    raise ApiError("not saved, the result would be invalid: " + "; ".join(errors[:5]))
+                    raise ApiError("편집한 결과가 올바르지 않아 저장하지 않았습니다: " + "; ".join(errors[:5]))
                 _write_atomically(target, data)
             finally:
                 self._roll_back(doc, state)  # the editor keeps its unsaved edits: nothing was saved as this document
@@ -907,8 +964,7 @@ class Session:
         return self.payload(new) | {"labels": facts}
 
     def _merged_document(self, doc, merged: bytes, count: int, warnings, missing, names, fields) -> dict:
-        errors = [str(i) for i in (validate_hwpx(merged) if merged[:4] == b"PK\x03\x04" else validate_hwp(merged))
-                  if i.severity == "error"]
+        errors = SC.refusals(merged, doc.base)
         if errors:
             raise ApiError("the merged document would be invalid: " + "; ".join(errors[:5]))
         adapter = load(merged)
@@ -952,8 +1008,7 @@ class Session:
                     lost += [w for w in said if w not in lost]
                 except (HwpError, KeyError, TypeError, ValueError) as exc:
                     raise ApiError(f"cannot convert record {n + 1} to {out_format}: {exc}") from None
-            issues = validate_hwpx(out) if out_format == "hwpx" else validate_hwp(out)
-            errors = [str(i) for i in issues if i.severity == "error"]
+            errors = SC.refusals(out, template)
             if errors:
                 raise ApiError(f"record {n + 1} would be invalid: " + "; ".join(errors[:3]))
             stem = MG.file_name(row[index] if index is not None and index < len(row) else "", n, used)
@@ -1003,7 +1058,7 @@ class Session:
         except Exception as exc:  # noqa: BLE001 - whatever a damaged file does to the parsers
             raise ApiError(f"cannot compare: {type(exc).__name__}: {exc}") from None
         data = res["data"]
-        errors = [str(i) for i in (validate_hwpx(data) if res["format"] == "hwpx" else validate_hwp(data)) if i.severity == "error"]
+        errors = SC.refusals(data, old, new)
         if errors:
             raise ApiError("the comparison would be invalid: " + "; ".join(errors[:5]))
         adapter = load(data)
@@ -1192,14 +1247,13 @@ class Session:
                 m.update(copy.deepcopy(result["defs"]))
                 m["styles"] = copy.deepcopy(result["styles"])
                 scratch.apply(m)
-                issues = validate_hwpx(scratch.to_bytes()) if scratch.format == "hwpx" else validate_hwp(scratch.to_bytes())
+                errors = SC.refusals(scratch.to_bytes(), base)
             except ApiError:
                 raise
             except (EditError, HwpError, KeyError, TypeError, ValueError, IndexError) as exc:
                 raise ApiError(f"cannot import the styles: {exc}") from None
             except Exception as exc:  # noqa: BLE001
                 raise ApiError(f"cannot read {target.name}: {type(exc).__name__}: {exc}") from None
-            errors = [str(i) for i in issues if i.severity == "error"]
             if errors:
                 raise ApiError("the styles would make the document invalid: " + "; ".join(errors[:3]))
         return result | {"name": target.name}
@@ -1217,7 +1271,7 @@ class Session:
             source = load(current).export()
             if path in (None, ""):
                 result = SIO.export_styles(source, HwpxDocument().to_bytes(), ids, mode, load=load)
-                errors = [str(i) for i in validate_hwpx(result["data"]) if i.severity == "error"]
+                errors = SC.refusals(result["data"], current)
                 if errors:
                     raise ApiError("the styles document would be invalid: " + "; ".join(errors[:3]))
                 label = f"스타일 ({doc.name})".replace("/", "_")
@@ -1233,7 +1287,7 @@ class Session:
                     raise ApiError("그 파일은 편집기에 열려 있습니다. 닫은 뒤 내보내세요.")
             result = SIO.export_styles(source, raw, ids, mode, load=load)
             data = result["data"]
-            errors = [str(i) for i in (validate_hwpx(data) if data[:4] == b"PK\x03\x04" else validate_hwp(data)) if i.severity == "error"]
+            errors = SC.refusals(data, raw)
             if errors:
                 raise ApiError("not written, the result would be invalid: " + "; ".join(errors[:3]))
             if body.get("confirm") is not True:
@@ -1367,6 +1421,22 @@ def list_dir(path: str | None, exts: tuple[str, ...] = (".hwp", ".hwpx", ".docx"
     parent = str(folder.parent) if folder.parent != folder else "" if os.name == "nt" else None
     return {"path": str(folder), "parent": parent,
             "home": str(Path.home()), "entries": entries}
+
+
+def print_page(*, root: str, css: str, fonts: str, title: str) -> bytes:
+    """The print pages of the editor as a page of their own: the editor's style sheets, the fonts it draws with, the
+    print style sheet and the print root (js/print.js)."""
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    links = "".join(f'<link rel="stylesheet" href="/{name}">'
+                    for name in re.findall(r'<link rel="stylesheet" href="([\w.-]+\.css)">', index))
+    text = "".join(f"<style>{sheet.replace('</', '<' + chr(92) + '/')}</style>" for sheet in (fonts, css))
+    return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>{html.escape(title[:300])}</title>'
+            f"{links}{text}</head><body>{root}</body></html>").encode("utf-8", "replace")
+
+
+#: the print page runs no script (the headless browser is driven from outside) and loads nothing from elsewhere
+PRINT_PAGE_CSP = ("default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+                  "base-uri 'none'; form-action 'none'")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1520,7 +1590,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ApiError("not found", HTTPStatus.NOT_FOUND)
         except ApiError as exc:
-            self._json({"error": str(exc)}, exc.status)
+            self._json({"error": str(exc)} | ({"code": exc.code} if exc.code else {}), exc.status)
         except OSError as exc:  # a path the file system refuses (too long, no permission ...) is the request's fault: a 400
             self._json({"error": f"cannot use the file: {exc.strerror or exc}"}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # report instead of dropping the connection
@@ -1583,6 +1653,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"deleted": TPL.user_delete(self._body().get("user"))})
             except EditError as exc:
                 raise ApiError(str(exc)) from None
+        elif method == "GET" and parts == ["hanja"]:  # 한자 바꾸기 (js/hanja.js)
+            self._send(HTTPStatus.OK, hanja.text_data(), "text/plain; charset=utf-8", {"Cache-Control": "private, max-age=86400"})
         elif method == "GET" and parts == ["localfonts"]:
             self._json({"fonts": self.server.local_fonts.listing()})
         elif method == "GET" and len(parts) == 2 and parts[0] == "localfonts":
@@ -1611,6 +1683,11 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "POST" and parts == ["recent", "clear"]:
             session.store.forget_recent()
             self._json({"ok": True})
+        elif method == "GET" and len(parts) == 2 and parts[0] == "print-job":
+            page = self.server.print_jobs.get(parts[1])
+            if page is None:
+                raise ApiError("not found", HTTPStatus.NOT_FOUND)
+            self._send(HTTPStatus.OK, page, "text/html; charset=utf-8", {"Content-Security-Policy": PRINT_PAGE_CSP})
         elif method == "GET" and parts == ["docs"]:
             self._json([d.info() for d in session.docs.values()])
         elif len(parts) >= 2 and parts[0] == "doc":
@@ -1631,6 +1708,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(session.export_office(doc, body["model"], body["path"], fmt))
                 else:
                     self._json(session.export(doc, body))
+            elif method == "POST" and rest == ["pdf"]:
+                self._json(session.save_pdf(doc, self._body(), self.server.print_pdf))
             elif method == "POST" and rest == ["save"]:
                 body = self._body()
                 if not isinstance(body.get("model"), dict):
@@ -1773,10 +1852,33 @@ class EditorServer(ThreadingHTTPServer):
         self.session = Session()
         self.verbose = verbose
         self.local_fonts = LocalFonts()
+        self.print_jobs: dict[str, bytes] = {}  # pages a headless browser is printing now (print_pdf)
+        self._print_lock = threading.Lock()     # one browser at a time: each takes a few hundred MB
         self.windows = 0          # windows of `opendocs-hwp app` that are open now (Handler._window)
         self.window_seen = False  # whether one has ever been
         self.last_used = time.monotonic()  # the last request, or the last window that went
         self._windows_lock = threading.Lock()
+
+    def print_pdf(self, page: bytes) -> bytes:
+        """The PDF of a print page (print_page), made by a headless browser that loads it from this server."""
+        browser = find_browser()
+        if not browser:
+            raise ApiError(NO_BROWSER, HTTPStatus.NOT_IMPLEMENTED, code="no-browser")
+        if not self._print_lock.acquire(timeout=PDF_TIMEOUT):
+            raise ApiError("다른 PDF를 만들고 있습니다. 잠시 뒤에 다시 해 보세요.", HTTPStatus.SERVICE_UNAVAILABLE)
+        key = secrets.token_hex(16)
+        self.print_jobs[key] = page
+        try:
+            with Headless(browser, timeout=PDF_TIMEOUT) as view:
+                view.navigate(f"http://127.0.0.1:{self.server_address[1]}/api/print-job/{key}?t={self.session.token}")
+                view.wait("document.readyState === 'complete' && !!document.getElementById('print-root')", "the print pages")
+                view.js(READY_JS)
+                return view.pdf()
+        except BrowserError as exc:
+            raise ApiError(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR, code="browser") from None
+        finally:
+            self.print_jobs.pop(key, None)
+            self._print_lock.release()
 
     def window_opened(self) -> None:
         with self._windows_lock:

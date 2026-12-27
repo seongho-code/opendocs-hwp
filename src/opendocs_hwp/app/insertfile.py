@@ -36,6 +36,7 @@ from typing import Any, Callable
 from .common import CHAR_EDITABLE, PARA_EDITABLE, BORDER_TYPES, BORDER_WIDTHS, EditError, _CHAR_CHECKS, _PARA_CHECKS, _is_color
 from .common import TAB_TYPES
 from . import marks as MARKS
+from . import track as TRK
 from .styles import MAX_STYLES
 
 OPTIONS = ("char", "para", "style", "page")
@@ -321,7 +322,7 @@ class Definitions:
             return self.m_style[i]
         new_id = len(self.styles)
         self.m_style[i] = new_id
-        entry = {"id": new_id, "name": src["name"], "engName": src.get("engName") or "", "type": src["type"], "next": new_id,
+        entry = {"id": new_id, "name": self._free_style_name(src["name"]), "engName": src.get("engName") or "", "type": src["type"], "next": new_id,
                  "paraShape": self.para_idx(int(src.get("paraShape") or 0)),
                  "charShape": self.char_idx(int(src.get("charShape") or 0))}
         self.styles.append(entry)
@@ -331,12 +332,29 @@ class Definitions:
         self.added["styles"] += 1
         return new_id
 
+    def _free_style_name(self, name: str) -> str:
+        """``name``, or ``name (2)`` ... when a style of the other kind has it: 한글 files may give a paragraph style
+        and a character style one name [관찰: hwpxlib error_20250808], the editor does not make such a pair."""
+        used = {t.get("name") for t in self.styles if not t.get("deleted")}
+        new, n = name, 1
+        while new in used:
+            n += 1
+            new = f"{name} ({n})"
+        return new
+
     def result(self) -> dict:
         return {"charShapes": self.char, "paraShapes": self.para, "tabDefs": self.tabs, "borderFills": self.borders,
                 "numberings": self.nums, "bullets": self.bullets, "styles": self.styles}
 
 
 # -- paragraphs and controls ----------------------------------------------------------------------------------------
+
+
+def _middle_color(gradient: dict) -> str:
+    """One colour for a gradient: between its first and its last."""
+    colors = [c for c in gradient.get("colors") or () if _is_color(c)] or ["#FFFFFF"]
+    a, b = ([int(c[k:k + 2], 16) for k in (1, 3, 5)] for c in (colors[0], colors[-1]))
+    return "#" + "".join(f"{(x + y) // 2:02X}" for x, y in zip(a, b))
 
 
 class Converter:
@@ -519,6 +537,9 @@ class Converter:
             if isinstance(fill, dict) and fill.get("image"):
                 fill.pop("image", None)
                 self.report.drop("그림 채우기", "도형의 그림 채우기는 빼고 끼워 넣었습니다")
+            if isinstance(fill, dict) and fill.get("gradient"):  # new shapes are filled with one colour (objects.py)
+                self.report.drop("그러데이션 채우기", "도형의 그러데이션은 가운데 색 하나로 바꿨습니다")
+                sh["fill"] = {"color": _middle_color(fill["gradient"])}
             for ch in sh.get("children") or ():
                 visit(ch)
 
@@ -569,6 +590,9 @@ def convert_document(other_adapter, other_model: dict, uploads, *, options: dict
                      new_tmp: Callable[[], str], fmt: str = "hwpx") -> dict:
     """The insert payload for ``other_model`` (the export of ``other_adapter``): see the module docstring."""
     report = Report()
+    if TRK.has_changes(other_model):  # the marks cannot be carried, so the text the file finally has goes in
+        other_model = TRK.resolve_all(other_model, "final")
+        report.drop("변경 추적 표시", "변경 내용을 모두 적용한 최종본을 끼워 넣었습니다")
     d = Definitions(defs, other_model, options, at, report)
     conv = Converter(d, other_adapter, uploads, options, at, names, report, new_tmp, fmt)
     conv.prepare(other_model["sections"])
@@ -597,6 +621,8 @@ def convert_document(other_adapter, other_model: dict, uploads, *, options: dict
                     s["pageBorder"] = pb
             if sec.get("noteShapes"):
                 s["noteShapes"] = copy.deepcopy(sec["noteShapes"])
+            if sec.get("lineNumbers"):
+                s["lineNumbers"] = dict(sec["lineNumbers"])
             if sec.get("masterPages"):
                 s["masterPages"] = [conv.master_page(mp) for mp in sec["masterPages"]]
         else:

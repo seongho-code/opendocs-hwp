@@ -15,12 +15,14 @@ import secrets
 import struct
 from typing import Any, Iterable
 
+from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
+from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction, text_direction_name, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
+from ..hwpx import namespaces as ns
 from . import sections as secs
 from . import masterpage as MP
 from . import notes as NOTES
@@ -37,6 +39,7 @@ from .. import ole as OLE
 import xml.etree.ElementTree as ET
 from .hwpx_model import mat_mul, table_shell
 from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
+from . import grouping as GRP
 from . import objects as OBJ
 from . import picfx as PFX
 from . import tables2 as T2
@@ -54,13 +57,13 @@ from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
 from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
+from . import lineends as LE
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
     EditError, Registry, check_border_refs, check_tab_refs, new_tab_defs, check_heading_refs, check_table, check_unique_keys,
     check_fill_image, color_hex, field_guide, line_list, merged_items, new_border_fills, new_shapes,
-    shallow, table_cells, table_struct,
-)
+    shallow, table_cells, table_struct, text_dir)
 
 #: Character controls shown as text in the editor, and back.
 CHAR_OF_CODE = {9: "\t", 10: "\n", 24: "­", 30: " ", 31: " "}
@@ -85,6 +88,12 @@ CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer"
 _MARK_CODES = frozenset((HTRACK.CODE_BEGIN, HTRACK.CODE_END))
 
 
+def _text_dir(prop: int) -> dict:
+    """{"textDir": ...} from the property of a vertical list's header (세로쓰기), {} of a horizontal one."""
+    value = prop & 7
+    return {"textDir": text_direction_name(value)} if value else {}
+
+
 def picture_dim(data: bytes, spans: list | None) -> tuple[int, int] | None:
     """The original image size of a SHAPE_COMPONENT_PICTURE record: the two u32 right after the picture effects
     (spec table 116). [관찰] 한글 5.1 writes one more byte after them (91-byte records without effects), so the
@@ -96,6 +105,9 @@ def picture_dim(data: bytes, spans: list | None) -> tuple[int, int] | None:
         return None
     dim = struct.unpack_from("<2I", data, end)
     return dim if dim[0] and dim[1] else None
+
+
+HP_TAG = "{%s}" % ns.HP
 
 
 class Node:
@@ -375,6 +387,8 @@ class DocInfo:
                 "lineWrap": LINE_WRAPS[min(struct.unpack_from("<I", d, 42)[0] & 3, 2)] if len(d) >= 46 else "BREAK",
                 "borderOffset": list(struct.unpack_from("<4h", d, 34)) if len(d) >= 42 else [0, 0, 0, 0],
                 "borderConnect": bool(attr1 >> 28 & 1),
+                # [참조 구현: hwplib] 속성2 bit 6 줄 번호 제거
+                **({"noLineNumber": True} if len(d) >= 46 and struct.unpack_from("<I", d, 42)[0] >> 6 & 1 else {}),
             })
         return out
 
@@ -610,6 +624,7 @@ class Hwp5Adapter:
     format = "hwp"
 
     def __init__(self, file: HwpFile) -> None:
+        self._faces: tuple[bytes, list[list[str]]] | None = None  # (ID_MAPPINGS, font names), see _face_id
         self.file = file
         self.reg = Registry("h")
         self.raw: dict[str, bytes] = {}  # control key → its 8 WCHARs in the text
@@ -659,6 +674,8 @@ class Hwp5Adapter:
 
     def export(self) -> dict:
         self.reg.begin_export()
+        # objects that left the document keep their baseline: undo may bring them back after a save
+        old_bases = (getattr(self, "obj_base", {}), getattr(self, "pic_base", {}))
         info = DocInfo(self.file.docinfo)
         self.info = info
         self.baseline = {}
@@ -698,6 +715,9 @@ class Hwp5Adapter:
         self.reg.end_export()
         shown = [b.number for b in self.memo_list if b.shown]
         self.memo_canonical = self._memo_seen == shown
+        for now, old in zip((self.obj_base, self.pic_base), old_bases):
+            for key, value in old.items():
+                now.setdefault(key, value)
         return model
 
     # -- tracked changes (app/track.py, layouts: hwp5/track.py) --
@@ -770,7 +790,8 @@ class Hwp5Adapter:
         sec = {"page": {"width": 59528, "height": 84188, "landscape": False, "left": 8504, "right": 8504,
                         "top": 5668, "bottom": 4252, "header": 4252, "footer": 4252, "gutter": 0,
                         "binding": "LEFT_ONLY"},
-               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "paragraphs": paragraphs}
+               "tabStop": 8000, "outline": 1, "pageStart": 0, "grid": dict(secs.NO_GRID), "textDir": "",
+               "textDirHead": False, "paragraphs": paragraphs}
         first = roots[0] if roots else None
         secd = None
         if first is not None:
@@ -781,6 +802,7 @@ class Hwp5Adapter:
             if len(d) >= 22:
                 sec["tabStop"] = struct.unpack_from("<I", d, 14)[0] or 8000
                 sec["grid"] = secs.hwp5_grid(d)
+                sec["textDir"] = secs.hwp5_text_dir(d)
                 sec["outline"] = struct.unpack_from("<H", d, 18)[0]
                 sec["pageStart"] = struct.unpack_from("<H", d, 20)[0]
             borders = {}
@@ -1134,7 +1156,8 @@ class Hwp5Adapter:
             pos += 13
             style = BORDER_TYPES[lattr & 0x3F] if (lattr & 0x3F) < len(BORDER_TYPES) else "SOLID"
             if style != "NONE":
-                shape["line"] = {"color": color_hex(color) or "#000000", "width": width, "style": style}
+                shape["line"] = {"color": color_hex(color) or "#000000", "width": width, "style": style,
+                                 **LE.from_attr(lattr)}
             try:
                 fill, pos = parse_fill(d, pos)
             except (struct.error, ValueError, IndexError):
@@ -1190,13 +1213,17 @@ class Hwp5Adapter:
             pic = geo.get(R.TAG_SHAPE_COMPONENT_PICTURE)
             if pic and len(pic) >= 73:
                 shape["src"] = str(struct.unpack_from("<H", pic, 71)[0])
+                dim = picture_dim(pic, PFX.parse_hwp5(pic)[1])
+                if dim:
+                    shape["imgDim"] = list(dim)
+                    shape["crop"] = list(struct.unpack_from("<4i", pic, 44))
         for lh, paragraphs in self._list_groups(comp):
             ld = lh.rec.data
             prop = struct.unpack_from("<I", ld, 4)[0] if len(ld) >= 8 else 0
             margin = list(struct.unpack_from("<4H", ld, 8)) if len(ld) >= 16 else [283] * 4
             shape["text"] = {"list": len(lists), "margin": margin}
             lists.append({"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
-                          "paragraphs": [self._paragraph(p) for p in paragraphs]})
+                          **_text_dir(prop), "paragraphs": [self._paragraph(p) for p in paragraphs]})
             break
         return shape
 
@@ -1240,7 +1267,7 @@ class Hwp5Adapter:
             d = lh.rec.data
             prop = struct.unpack_from("<I", d, 4)[0] if len(d) >= 8 else 0
             entry = {"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
-                     "paragraphs": [self._paragraph(p) for p in paragraphs]}
+                     **_text_dir(prop), "paragraphs": [self._paragraph(p) for p in paragraphs]}
             if len(d) >= 16:
                 entry["width"], entry["height"] = struct.unpack_from("<II", d, 8)
             out.append(entry)
@@ -1270,7 +1297,7 @@ class Hwp5Adapter:
             col, row, col_span, row_span, w, h, cl, cr, ct, cb, bf = struct.unpack_from("<4HII4HH", cd, 8)
             cells.append({"key": self.reg.key(lh), "row": row, "col": col, "rowSpan": row_span, "colSpan": col_span,
                           "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
-                          "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
+                          "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3], **_text_dir(prop),
                           "header": bool(prop >> 18 & 1), "protect": bool(prop >> 17 & 1),
                           "oneLine": (prop >> 3 & 3) == 1, "name": HBODY.Section.list_name(cd, 38),
                           "paragraphs": [self._paragraph(p) for p in paragraphs]})
@@ -1452,12 +1479,19 @@ class Hwp5Adapter:
 
     def apply(self, model: dict) -> None:
         self.style_map = {}
+        self._faces = None
         check_unique_keys(model)
         check_furniture(model)
         marks.check_model(model, self.mark_names)
-        secs.check_model(model, self.page_base)
+        secs.check_model(model, self.page_base, getattr(self, "bare_sections", frozenset()))
         MP.check_model(model, "hwp")
         NOTES.check_model(model, self.note_base)
+        for k, s in enumerate(model["sections"]):  # not written (no known place); the server converts with it
+            if "lineNumbers" in s:
+                try:
+                    LN.check(s["lineNumbers"])
+                except ValueError as exc:
+                    raise EditError(f"section {k + 1}: {exc}") from None
         secs.check_refs(model, self, lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("secd"),
                         lambda o: isinstance(o, Node) and o.rec.tag == R.TAG_CTRL_HEADER and o.rec.data[:4] == _cid("cold"))
         keys = secs.assign_keys(self, len(self.trees))
@@ -1509,6 +1543,10 @@ class Hwp5Adapter:
                     self._changed = True
                 if "grid" in sec and secs.hwp5_write_grid(roots, sec["grid"]):
                     for node in roots:  # 줄/글자 격자 changed: 한글 lays every paragraph out again
+                        self._reset_lines(node)
+                    self._changed = True
+                if "textDir" in sec and secs.hwp5_write_text_dir(roots, sec):
+                    for node in roots:  # 글자 방향 changed: every paragraph is laid out again
                         self._reset_lines(node)
                     self._changed = True
                 if "pageBorder" in sec and styles.hwp5_write_page_borders(
@@ -1578,11 +1616,14 @@ class Hwp5Adapter:
         rec.data = bytes(data)
 
     def _face_id(self, lang: int, face: str) -> int:
-        info = DocInfo(self.file.docinfo)
-        names = info.faces[lang]
+        recs = self.file.docinfo
+        # the names are parsed once per save: an inserted document adds hundreds of character shapes, seven fonts each
+        counts = next((r.data[4:32] for r in recs if r.tag == R.TAG_ID_MAPPINGS), b"")  # of the fonts, per language
+        if self._faces is None or self._faces[0] != counts:
+            self._faces = (counts, DocInfo(recs).faces)
+        names = self._faces[1][lang]
         if face in names:
             return names.index(face)
-        recs = self.file.docinfo
         faces = [i for i, r in enumerate(recs) if r.tag == R.TAG_FACE_NAME]
         if not faces:
             raise EditError("the document has no font list")
@@ -1593,7 +1634,9 @@ class Hwp5Adapter:
         data = struct.pack("<BH", 1, len(enc) // 2) + enc  # 1 = TrueType, name only
         recs.insert(at, R.Record(R.TAG_FACE_NAME, recs[faces[0]].level, data))
         self._bump_mapping(1 + lang)
-        return len(names)
+        names.append(face)
+        self._faces = (next(r for r in recs if r.tag == R.TAG_ID_MAPPINGS).data[4:32], self._faces[1])
+        return len(names) - 1
 
     # -- new and edited bullets and numberings (app/numbering.py) --
 
@@ -1717,16 +1760,19 @@ class Hwp5Adapter:
             check_border_refs(added, set(range(sum(1 for r in recs if r.tag == R.TAG_BORDER_FILL) + 1)), kind)
             if kind == "para":
                 check_tab_refs(added, sum(1 for r in recs if r.tag == R.TAG_TAB_DEF))
+            where = [i for i, r in enumerate(recs) if r.tag == tag]
             for _new_id, base, changes in added:
-                where = [i for i, r in enumerate(recs) if r.tag == tag]
                 source = recs[where[base]]
                 data = bytearray(source.data)
+                size = len(recs)
                 if kind == "char":
                     self._set_char(data, changes)
                 else:
                     self._set_para(data, changes)
-                last = max(i for i, r in enumerate(recs) if r.tag == tag)  # new fonts may have moved it
-                recs.insert(last + 1, R.Record(tag, source.level, bytes(data)))
+                if len(recs) != size:  # new fonts moved them
+                    where = [i for i, r in enumerate(recs) if r.tag == tag]
+                where.append(where[-1] + 1)
+                recs.insert(where[-1], R.Record(tag, source.level, bytes(data)))
                 self._bump_mapping(slot)
                 changed = True
         if changed:
@@ -1948,12 +1994,15 @@ class Hwp5Adapter:
             node = self.reg.get(pj["key"]) if pj.get("key") else None
             if node is not None and not (isinstance(node, Node) and node.rec.tag == R.TAG_PARA_HEADER):
                 raise EditError(f"{pj['key']} is not a paragraph")
+            if node is not None and node.rec.level != level:  # moved into or out of a group, a cell, ...
+                relevel(node, level)
+                self._changed = True
             if node is None:
                 node = Node(R.Record(R.TAG_PARA_HEADER, level, self._blank_header(template)))
                 self._rebuild(node, pj, level, template)
                 if pj.get("tmp"):
                     self.created[str(pj["tmp"])] = self.reg.key(node)
-            elif shallow(pj) != self.baseline.get(pj["key"]) or node.rec.level != level:
+            elif shallow(pj) != self.baseline.get(pj["key"]):
                 self._rebuild(node, pj, level, template)
             self._apply_fields(pj)
             self._apply_nested(pj, node)
@@ -2226,7 +2275,8 @@ class Hwp5Adapter:
         prop_bits = ["TOP", "CENTER", "BOTTOM"].index(cell.get("vAlign", "TOP")) << 5
         prop_bits |= (1 << 16 if margin else 0) | (1 << 18 if cell.get("header") else 0)
         prop_bits |= 1 << 17 if cell.get("protect") else 0
-        mask = 3 << 5 | 1 << 16 | 1 << 17 | 1 << 18
+        prop_bits |= text_direction(text_dir(cell))
+        mask = 7 | 3 << 5 | 1 << 16 | 1 << 17 | 1 << 18
         if cell.get("oneLine"):
             prop_bits |= 1 << 3  # 줄바꿈 1: 자간을 조종하여 한 줄을 유지 [스펙]
         if old is None or (struct.unpack_from("<I", old, 4)[0] >> 3 & 3) in (0, 1):
@@ -2334,9 +2384,12 @@ class Hwp5Adapter:
                         raise EditError(f"list {lst['key']} is not a cell of {it['c']}")
                     paras = [copy.deepcopy(blank)]  # a stand-in: the paragraphs are written from the model next
                     self._set_last(paras[0], True)
-                width = struct.unpack_from("<I", lh.rec.data, 16)[0]
+                width, height = struct.unpack_from("<II", lh.rec.data, 16)
+                direction = struct.unpack_from("<I", lh.rec.data, 4)[0] & 7
                 lh.rec.data = self._cell_header(lst, it, lh.rec.data)
-                if width != lst["width"]:
+                # (the height is the length of the lines of a vertical cell)
+                if (width != lst["width"] or direction != text_direction(text_dir(lst))
+                        or direction and height != lst["height"]):
                     for para in paras:
                         self._reset_lines(para)
             else:
@@ -2360,14 +2413,16 @@ class Hwp5Adapter:
             ctrl.rec.data = ctrl.rec.data[:16] + struct.pack("<II", it["width"], it["height"]) + ctrl.rec.data[24:]
         self._changed = True
 
-    def _build_control(self, it: dict, level: int) -> tuple[bytes, Node]:
+    def _build_control(self, it: dict, level: int, depth: int = 0) -> tuple[bytes, Node]:
         """The 8 WCHARs and the record tree (at ``level``) for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it, level)
+        if it.get("origin") is not None and it.get("kind") in ("picture", "shape"):
+            return self._build_ungrouped(it, level, depth)
         if it.get("kind") == "picture":
             return self._build_picture(it, level)
         if it.get("kind") == "shape":
-            return self._build_shape(it, level)
+            return self._build_shape(it, level, depth)
         if it.get("kind") == "equation":
             return self._build_equation(it, level)
         if it.get("kind") == "form":
@@ -2630,7 +2685,113 @@ class Hwp5Adapter:
         self._changed = True
         return True
 
-    def _build_shape(self, it: dict, level: int) -> tuple[bytes, Node]:
+    # -- grouping (grouping.py) --
+
+    def _source_ctrl(self, desc: dict, lists: list[dict], depth: int) -> Node:
+        """A copy of the control of a source object, with the editor's pending changes; its text is applied later."""
+        GRP.check_source(desc, depth)
+        if desc.get("c"):
+            ctrl = self.reg.get(desc["c"])
+            if not (isinstance(ctrl, Node) and ctrl.rec.tag == R.TAG_CTRL_HEADER and _ctrl_id(ctrl.rec.data) == "gso "):
+                raise EditError(f"{desc['c']} is not a picture or a shape")
+            if desc["c"] in self.obj_base:
+                self._apply_object(ctrl, desc)
+        else:
+            tmp = str(desc["tmp"])
+            _raw, ctrl = self._build_control({**desc, "lists": GRP.placeholder_lists(lists)}, 1, depth + 1)
+            self.created.pop(tmp, None)
+        comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        if comp is None or comp.rec.data[:4] not in GRP.COMP_IDS:
+            raise EditError("this kind of object cannot be grouped")
+        if ctrl.child(R.TAG_LIST_HEADER) is not None:
+            raise EditError("an object with a caption cannot be grouped or ungrouped")
+        return copy.deepcopy(ctrl)
+
+    def _text_groups(self, comp: Node) -> list[tuple[Node, Node]]:
+        """(component, LIST_HEADER) of every text box in an object, in the order of the model's lists."""
+        out = [g for c in GRP.comp_kids(comp, R.TAG_SHAPE_COMPONENT) for g in self._text_groups(c)]
+        return out + [(comp, lh) for lh, _ in self._list_groups(comp)[:1]]
+
+    def _apply_lists(self, comp: Node, lists: list[dict]) -> None:
+        found = self._text_groups(comp)
+        if len(found) != len(lists):
+            raise EditError("the text boxes of a grouped object do not match its text")
+        for (owner, lh), lst in zip(found, lists):
+            old = self._list_groups(owner)[0][1]
+            start = next(i for i, c in enumerate(owner.children) if c is lh) + 1
+            lst["key"] = self.reg.key(lh)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            new = self._apply_list(lst["paragraphs"], lh.rec.level, old[0] if old else lh)
+            owner.children[start: start + len(old)] = new
+            lh.rec.data = struct.pack("<H", len(new)) + lh.rec.data[2:]
+
+    def _group_control(self, it: dict, spec: dict, el: ET.Element, level: int, depth: int) -> Node:
+        """A group that holds objects taken as they are: our group component around copies of their components."""
+        writer = SectionWriter(None, {})
+        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, writer.object_common(el, _cid("gso "), 1)))
+        sources, used, parts = it.get("sources") or [], set(), []
+        children = iter(spec["children"])
+        for node in el:
+            if node.tag == HP_TAG + "taken":
+                child = next(c for c in children if "from" in c)
+                if child["from"] >= len(sources) or child["from"] in used:
+                    raise EditError("bad source of a grouped object")
+                used.add(child["from"])
+                lists = GRP.child_lists(it, child)
+                part = self._source_ctrl(sources[child["from"]], lists, depth + 1).child(R.TAG_SHAPE_COMPONENT)
+                part.children = [c for c in part.children if c.rec.tag != R.TAG_CTRL_DATA]
+                relevel(part, level + 2)
+                self._apply_lists(part, lists)
+                GRP.comp_to_child(part, R.TAG_SHAPE_COMPONENT, child["at"])
+                parts.append(part)
+            elif node.tag.split("}")[-1] in GRP.TAGS:
+                part = build_tree(writer.shape_records(node, False))[0]
+                relevel(part, level + 2)
+                parts.append(part)
+        data = writer.shape_component(el, _cid("$con"), True) + struct.pack("<H", len(parts))
+        data += b"".join(p.rec.data[:4] for p in parts) + bytes(4)
+        comp = Node(R.Record(R.TAG_SHAPE_COMPONENT, level + 1, data))
+        comp.children = parts
+        ctrl.children.append(comp)
+        return ctrl
+
+    def _build_ungrouped(self, it: dict, level: int, depth: int) -> tuple[bytes, Node]:
+        """An object taken out of a group: a gso control around a copy of the child's component."""
+        group, path, base = GRP.origin_of(it)
+        whole = self._source_ctrl(group, group.get("lists") or [], depth + 1).child(R.TAG_SHAPE_COMPONENT)
+        node, m = GRP.walk(whole, lambda n: GRP.Component(n.rec.data).matrix(),
+                           lambda n: GRP.comp_kids(n, R.TAG_SHAPE_COMPONENT), path)
+        comp = copy.deepcopy(node)
+        relevel(comp, level + 1)
+        p = GRP.comp_to_top(comp, R.TAG_SHAPE_COMPONENT, m)
+        pos = base.get("pos") or {}
+        z = base.get("zOrder")
+        attrs = {"id": str(base.get("oid") or 1_000_000_001 + secrets.randbelow(1_000_000_000)),
+                 "zOrder": str(z if isinstance(z, int) and 0 <= z <= 0x7FFFFFFF else 1000 + len(self.created)),
+                 "textWrap": pos.get("textWrap", "IN_FRONT_OF_TEXT"), "textFlow": pos.get("textFlow", "BOTH_SIDES")}
+        shell = ET.Element(HP_TAG + "rect", attrs)
+        ET.SubElement(shell, HP_TAG + "sz", {"width": str(p["box"][0]), "height": str(p["box"][1])})
+        ET.SubElement(shell, HP_TAG + "pos", {k: ("1" if v is True else "0" if v is False else str(v))
+                                              for k, v in pos.items()})
+        ET.SubElement(shell, HP_TAG + "outMargin", dict(zip(("left", "right", "top", "bottom"),
+                                                           map(str, base.get("outMargin", [0, 0, 0, 0])))))
+        ctrl = Node(R.Record(R.TAG_CTRL_HEADER, level, SectionWriter(None, {}).object_common(shell, _cid("gso "), 1)))
+        if comp.rec.data[:4] == _cid("$rec"):
+            comp.children.insert(0, Node(R.Record(R.TAG_CTRL_DATA, level + 2, b"\x00" * 6)))
+        ctrl.children.append(comp)
+        self._apply_lists(comp, [lst for lst in it.get("lists") or [] if not lst.get("caption")])
+        raw = _ctrl_chars(11, _cid("gso "))
+        key = self.reg.key(ctrl)
+        self.raw[key] = raw
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (base["width"], base["height"])
+        self.obj_base[key] = OBJ.snapshot(base)
+        self._apply_object(ctrl, {**it, "c": key})  # what was changed since it was taken out
+        self._new_caption(ctrl, it, key)
+        return raw, ctrl
+
+    def _build_shape(self, it: dict, level: int, depth: int = 0) -> tuple[bytes, Node]:
         """A new line, rectangle, ellipse or text box: gso CTRL_HEADER, SHAPE_COMPONENT (+ text list) and the
         geometry record, as 한글 stores them [관찰: basic_글상자.hwp, basic_선-사각형-타원.hwp]."""
         spec = OBJ.check_new_shape(it)
@@ -2639,7 +2800,10 @@ class Hwp5Adapter:
         ctx._next_z = 1000 + len(self.created)
         el = _to_et(OBJ.hwpx_element(spec, ctx))
         writer = SectionWriter(None, {})
-        if spec["type"] in S3.NEW_TYPES:
+        if spec["type"] == "container" and any("from" in c for c in spec["children"]):
+            ctrl = self._group_control(it, spec, el, level, depth)
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+        elif spec["type"] in S3.NEW_TYPES:
             # arcs, curves, connect lines, text art and groups: the records the HWPX -> HWP writer makes
             ctrl = build_tree(writer.drawing_object(el))[0]
             relevel(ctrl, level)
@@ -2653,7 +2817,7 @@ class Hwp5Adapter:
         if spec["text"]:
             lst = it["lists"][0]
             lh = Node(R.Record(R.TAG_LIST_HEADER, level + 2, OBJ.hwp5_list_header(
-                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"])))
+                1, spec["text"]["vAlign"], spec["text"]["margin"], spec["width"], spec["text"].get("textDir", "HORIZONTAL"))))
             lst["key"] = self.reg.key(lh)
             if lst.get("tmp"):
                 self.created[str(lst["tmp"])] = lst["key"]
@@ -2683,6 +2847,8 @@ class Hwp5Adapter:
         ch = OBJ.changes(self.obj_base[it["c"]], it)
         if not ch:
             return False
+        if "textDir" in ch:
+            self._turn_text_boxes(ctrl, it, ch["textDir"])
         if "size" in ch:
             self._resize_picture(ctrl, it, ch["size"])
         if {"inline", "pos", "outMargin"} & set(ch):
@@ -2701,6 +2867,13 @@ class Hwp5Adapter:
             comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
             if comp is None:
                 raise EditError(f"{it['c']} has no shape component")
+            d = comp.rec.data
+            at = 28 if d[:4] == d[4:8] else 24  # the current size, in a top-level object or a child of a group
+            old = struct.unpack_from("<II", d, at) if len(d) >= at + 8 else (0, 0)
+            new = ch["rot"].get("cur")
+            if new and all(old) and all(new) and new != old:
+                self.pic_base[it["c"]] = old
+                self._resize_picture(ctrl, it, new)
             ctrl.rec.data, comp.rec.data = OBJ.hwp5_rot_apply(ctrl.rec.data, comp.rec.data, ch["rot"])
             self.pic_base[it["c"]] = (it["width"], it["height"])
         if "crop" in ch:
@@ -2717,9 +2890,40 @@ class Hwp5Adapter:
             pic.rec.data = PFX.hwp5_apply(pic.rec.data, ch["pic"])
         if "z" in ch:
             ctrl.rec.data = OBJ.hwp5_apply_z(ctrl.rec.data, ch["z"])
+        if "geo" in ch:
+            comp = ctrl.child(R.TAG_SHAPE_COMPONENT)
+            if comp is None:
+                raise EditError(f"{it['c']} has no shape component")
+            S3.hwp5_apply_geometry(ctrl, comp, ch["geo"])
+            if "box" in ch["geo"]:
+                self.pic_base[it["c"]] = (it["width"], it["height"])
         self.obj_base[it["c"]] = OBJ.snapshot(it)
         self._changed = True
         return True
+
+    def _turn_text_boxes(self, ctrl: Node, it: dict, directions: dict[int, str]) -> None:
+        """Set the 글자 방향 of the text boxes of an object (a group: by the order of their lists)."""
+        boxes: list[tuple[Node, list[Node]]] = []
+
+        def visit(comp: Node) -> None:
+            for c in comp.children:
+                if c.rec.tag == R.TAG_SHAPE_COMPONENT:
+                    visit(c)
+            boxes.extend(self._list_groups(comp)[:1])
+
+        for comp in ctrl.children:
+            if comp.rec.tag == R.TAG_SHAPE_COMPONENT:
+                visit(comp)
+        for k, direction in directions.items():
+            if k >= len(boxes) or len(boxes[k][0].rec.data) < 8:
+                raise EditError(f"{it['c']} has no such text box")
+            lh, paragraphs = boxes[k]
+            data = bytearray(lh.rec.data)
+            (prop,) = struct.unpack_from("<I", data, 4)
+            struct.pack_into("<I", data, 4, prop & ~7 | text_direction(direction))
+            lh.rec.data = bytes(data)
+            for para in paragraphs:  # cached lines were for the other direction
+                self._reset_lines(para)
 
     def _resize_picture(self, ctrl: Node, it: dict, size: tuple[int, int] | None = None) -> bool:
         """A known picture or shape whose size changed: CTRL_HEADER size, SHAPE_COMPONENT current size, centre and
