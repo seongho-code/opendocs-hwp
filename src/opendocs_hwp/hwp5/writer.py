@@ -15,6 +15,7 @@ writes, so that ten outline/numbering levels can be stored.
 
 from __future__ import annotations
 
+import re
 import struct
 import xml.etree.ElementTree as ET
 from os import PathLike
@@ -26,12 +27,15 @@ from ..hwpx.archive import HwpxPackage
 from . import formobj as FO
 from . import memo5 as M5
 from . import records as R
+from . import scripts as SC
 from . import shape_ext as SX
 from . import track as TRACK
 from .cfb import CompoundFile
 
 HH = "{%s}" % ns.HH
 HP = "{%s}" % ns.HP
+FONT_FAMILIES = ("FCAT_UNKNOWN", "FCAT_MYUNGJO", "FCAT_GOTHIC", "FCAT_SSERIF", "FCAT_BRUSHSCRIPT",
+                 "FCAT_DECORATIVE", "FCAT_NONRECTMJ", "FCAT_NONRECTGT")
 HC = "{%s}" % ns.HC
 HS = "{%s}" % ns.HS
 
@@ -322,11 +326,23 @@ class DocInfoWriter:
 
     @staticmethod
     def _face(font: ET.Element) -> bytes:
-        # Name only: the PANOSE-like type info and the substitute font are
-        # optional (attribute bits 0x40 / 0x80); the low bits hold the font
-        # type as in 한글's files (1 = TTF, 2 = HFT).
-        kind = {"TTF": 1, "HFT": 2}.get(font.get("type", "TTF"), 0)
-        return struct.pack("<B", kind) + _wstr(font.get("face", ""))
+        """FACE_NAME [스펙 표 19]: attribute (bits 0-1 font type, 1 TTF, 2 HFT; 0x80 substitute font, 0x40 type
+        information), name, the substitute's type and name, the ten bytes of type information."""
+        kinds = {"TTF": 1, "HFT": 2}
+        attr = kinds.get(font.get("type", "TTF"), 0)
+        sub, info = font.find(HH + "substFont"), font.find(HH + "typeInfo")
+        tail = b""
+        if sub is not None:
+            attr |= 0x80
+            tail += struct.pack("<B", kinds.get(sub.get("type", "TTF"), 0)) + _wstr(sub.get("face", ""))
+        if info is not None:
+            attr |= 0x40
+            family = info.get("familyType", "")
+            values = [FONT_FAMILIES.index(family) if family in FONT_FAMILIES else 0, 0]  # HWPX has no serif style
+            values += [_int(info.get(k)) for k in ("weight", "proportion", "contrast", "strokeVariation",
+                                                   "armStyle", "letterform", "midline", "xHeight")]
+            tail += bytes(min(max(v, 0), 255) for v in values)
+        return struct.pack("<B", attr) + _wstr(font.get("face", "")) + tail
 
     def _border_fill(self, bf: ET.Element) -> bytes:
         attr = (1 if bf.get("threeD") == "1" else 0) | (2 if bf.get("shadow") == "1" else 0)
@@ -491,12 +507,14 @@ class DocInfoWriter:
     def _para_shape(self, pp: ET.Element) -> bytes:
         align = pp.find(HH + "align")
         heading = pp.find(HH + "heading")
+        if heading is None:  # 개요 8-10: inside an hp:switch of its own
+            heading = pp.find(f"{HP}switch/{HP}case/{HH}heading")
         brk = pp.find(HH + "breakSetting")
         auto = pp.find(HH + "autoSpacing")
         border = pp.find(HH + "border")
         # Margins and line spacing: the hp:default branch holds the values
         # in the unit of the binary format (twice the HwpUnitChar case).
-        switch = pp.find(HP + "switch")
+        switch = next((s for s in pp.findall(HP + "switch") if s.find(f".//{HH}margin") is not None), None)
         branch = switch.find(HP + "default") if switch is not None else None
         holder = branch if branch is not None else pp
         margin = holder.find(HH + "margin")
@@ -633,7 +651,6 @@ class SectionWriter:
         self.fields: dict[str, tuple[bytes, int, int]] = {}  # field id → (control id, other byte, attribute)
         self.memos: list[tuple[int, list[R.Record]]] = []  # 한글's memos: (number, MEMO_LIST, LIST_HEADER and paragraphs)
         self.memo_ends: dict[str, int] = {}  # field id of a memo → its number
-        self.cell_names = 0
 
     def records(self, sec: ET.Element) -> list[R.Record]:
         paragraphs = sec.findall(HP + "p")
@@ -808,7 +825,13 @@ class SectionWriter:
     @staticmethod
     def param_set(name: str) -> bytes:
         """CTRL_DATA parameter set holding one string, item 0x4000: a field or bookmark name."""
-        return struct.pack("<HhHHHH", 0x021B, 1, 0, 0x4000, 1, len(name)) + name.encode("utf-16-le")
+        raw = name.encode("utf-16-le", "surrogatepass")
+        return struct.pack("<HhHHHH", 0x021B, 1, 0, 0x4000, 1, len(raw) // 2) + raw
+
+    def list_name(self, name: str) -> bytes:
+        """The name of a cell or text box inside its LIST_HEADER: a 0 byte, or 0xff and the parameter set
+        [관찰: hwplib setting-celltext-by-field.hwp, inserting_image_cell.hwp]."""
+        return b"\xff" + self.param_set(name[:0x7FFF]) if name else b"\0"
 
     @staticmethod
     def number_kind(kind: str) -> int:
@@ -1318,14 +1341,16 @@ class SectionWriter:
         return out
 
     def text_box(self, draw: ET.Element) -> list[R.Record]:
-        """글상자 글: a LIST_HEADER (8 bytes, four margins, text width, 13 zero bytes) and the paragraphs (spec table 89)."""
+        """글상자 글: a LIST_HEADER (8 bytes, four margins, text width, 8 zero bytes, editable
+        in forms, the field name) and the paragraphs (spec table 89)."""
         sub = draw.find(HP + "subList")
         paragraphs = sub.findall(HP + "p") if sub is not None else []
         margin = draw.find(HP + "textMargin")
         data = struct.pack("<hHI", len(paragraphs), 0, self.list_property(sub))
         data += struct.pack("<4H", *(_int(margin.get(k), 283) if margin is not None else 283
                                      for k in ("left", "right", "top", "bottom")))
-        data += struct.pack("<I", _int(draw.get("lastWidth"))) + b"\x00" * 13
+        data += struct.pack("<I", _int(draw.get("lastWidth"))) + b"\x00" * 8
+        data += struct.pack("<i", draw.get("editable") == "1") + self.list_name(draw.get("name", ""))
         return [_rec(R.TAG_LIST_HEADER, 0, data)] + self.paragraph_list(paragraphs, 0)
 
     def geometry(self, el: ET.Element, name: str) -> bytes:
@@ -1489,7 +1514,6 @@ class SectionWriter:
         return out
 
     def cell(self, tc: ET.Element) -> list[R.Record]:
-        self.cell_names += bool(tc.get("name"))  # where 한글 keeps a cell's field name in LIST_HEADER is not known
         sub = tc.find(HP + "subList")
         paragraphs = sub.findall(HP + "p") if sub is not None else []
         addr, span, size, margin = (tc.find(HP + k) for k in ("cellAddr", "cellSpan", "cellSz", "cellMargin"))
@@ -1507,7 +1531,8 @@ class SectionWriter:
         data += struct.pack("<II", width, _int(size.get("height")) if size is not None else 0)
         data += struct.pack("<4H", *(_int(margin.get(k)) if margin is not None else 0
                                      for k in ("left", "right", "top", "bottom")))
-        data += struct.pack("<HI", self.info.border_fill_id(tc.get("borderFillIDRef"), 1), width) + b"\x00" * 9
+        data += struct.pack("<HI", self.info.border_fill_id(tc.get("borderFillIDRef"), 1), width)
+        data += self.list_name(tc.get("name", "")) + b"\x00" * 8
         return [_rec(R.TAG_LIST_HEADER, 1, data)] + self.shifted(self.paragraph_list(paragraphs, 0), 1)
 
     @staticmethod
@@ -1707,11 +1732,77 @@ class SectionWriter:
 
 def _carry_history(pkg: HwpxPackage, cfb: CompoundFile) -> None:
     """The versions this editor kept in the package (history.py) go into the compound file; 한글's own history parts
-    cannot be written as DocHistory streams (their layout is not public) and are dropped."""
+    cannot be written as DocHistory streams (their layout is not public) and are dropped (:func:`_losses` says so)."""
     from .. import history as H
 
     if any(H.HWPX_NAME.match(n) for n in pkg.names()):
         H.copy_versions(H.wrap(pkg), H.wrap(cfb))
+
+
+def _carry_scripts(pkg: HwpxPackage, cfb: CompoundFile, header: R.FileHeader, compress: bool) -> int:
+    """``Scripts/`` parts into DefaultJScript (see :mod:`.scripts`); the return value counts parts left out.
+    Nothing is written for 한글's empty script, so documents without scripts come out as before."""
+    media = {m.href: m.media_type for m in pkg.manifest()}
+    texts, lost = ["", "", "", ""], 0
+    for name in pkg.names():
+        if not name.startswith("Scripts/") or name.endswith("/"):
+            continue
+        k = SC.part_index(name)
+        try:
+            text = SC.decode_part(pkg.read(name), media.get(name, ""))
+        except UnicodeDecodeError:
+            lost += 1
+            continue
+        if k is None or (texts[k] and texts[k] != text):
+            lost += bool(text.strip())
+        else:
+            texts[k] = text
+    if not SC.is_default(texts):
+        data = SC.build(texts)
+        cfb.write(SC.STREAM, R.compress(data) if compress else data)
+        cfb.write(SC.VERSION_STREAM, R.compress(SC.VERSION) if compress else SC.VERSION)
+        header.flags |= R.FLAG_SCRIPT  # [스펙 표 3] bit 3: a script is stored
+    return lost
+
+
+def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
+    """Warnings for what an HWPX document holds and no known place of HWP 5.0 takes: where 한글 keeps these is
+    not public and no sample shows it, so nothing is guessed."""
+    from .. import history as H
+
+    masters = [pkg.xml(n).root for n in pkg.names() if re.match(r"Contents/masterpage\d*\.xml$", n, re.I)]
+    links = sum(el.get("linkListNextIDRef", "0") not in ("", "0") for root in sections + masters
+                for el in root.iter(HP + "subList"))
+    hrefs = sum(bool(el.get("href")) for root in sections + masters for el in root.iter())
+    numbered = 0
+    for root in sections:
+        shown = any(v.get("showLineNumber") == "1" for v in root.iter(HP + "visibility"))
+        shaped = any(s.get(k, "0") != "0" for s in root.iter(HP + "lineNumberShape")
+                     for k in ("restartType", "countBy", "distance", "startNumber"))
+        numbered += shown or shaped
+    history = sum(bool(H.HWPX_HANCOM.match(n)) for n in pkg.names())
+    shows = sum(1 for root in sections for _ in root.iter(HP + "presentation"))
+    tags = sum((el.get("metaTag") or (el.text if str(el.tag).endswith("}metaTag") else "") or "").strip()
+               not in ("", "{}", '{"name":""}') for root in sections + masters + [pkg.xml(pkg.header_name()).root]
+               for el in root.iter())
+
+    def count(part: str, tag: str, wanted=lambda el: True) -> int:
+        if part not in pkg:
+            return 0
+        try:  # these parts are not converted: a broken one must not stop the conversion
+            root = pkg.xml(part).root
+        except (ET.ParseError, ValueError):
+            return 1
+        return sum(str(el.tag).rsplit("}", 1)[-1] == tag and wanted(el) for el in root.iter())
+
+    replies = count("Contents/memoExtended.xml", "memo", lambda el: el.get("parentId", "0") not in ("", "0"))
+    sources = count("Custom/bibliography.xml", "Source")
+    kept = "HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다)."
+    return [f"{what} {kept}" for n, what in (
+        (hrefs, f"개체 하이퍼링크 {hrefs}개는"), (numbered, f"구역 {numbered}개의 줄 번호 설정은"),
+        (links, f"글상자 연결 {links}개는"), (history, f"한글 문서 이력 {history}개는"),
+        (replies, f"메모 답글 연결 {replies}개는"), (sources, f"참고 문헌 자료 {sources}개는"),
+        (shows, f"구역 {shows}개의 프레젠테이션 설정은"), (tags, f"메타태그 {tags}개는")) if n]
 
 
 def _summary_info(pkg: HwpxPackage, cfb: CompoundFile) -> None:
@@ -1783,6 +1874,7 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
     info.needs_memo_shape = bool(writer.memos)
     if writer.has_video:  # FileHeader bit 16: the document has video controls [스펙 표 3]
         header.flags |= R.FLAG_VIDEO
+    lost_scripts = _carry_scripts(pkg, cfb, header, compress)
     cfb.write("FileHeader", header.to_bytes())
     # DocInfo after the body: charts made while writing it add BinData items (their OLE storages)
     info.bin_items += [(f"chart{n + 1}", "ole") for n in range(len(writer.new_bins))]
@@ -1800,6 +1892,8 @@ def hwpx_to_hwp(source: str | PathLike | bytes | BinaryIO, *, compress: bool = T
         cfb.write("PrvText", pkg.read(preview).decode("utf-8", "replace").encode("utf-16-le"))
     _summary_info(pkg, cfb)
     _carry_history(pkg, cfb)
-    if warnings is not None and writer.cell_names:
-        warnings.append(f"셀 필드 이름 {writer.cell_names}개는 HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다).")
+    if warnings is not None:
+        warnings += _losses(pkg, sections)
+        if lost_scripts:
+            warnings.append(f"문서 스크립트 파일 {lost_scripts}개는 읽지 못해 HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다).")
     return cfb.to_bytes()

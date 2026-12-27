@@ -80,6 +80,8 @@ def normalize(model: dict, adapter, other: dict) -> dict:
             if "name" in out and out["name"] is None:
                 out["name"] = ""
             out.pop("closed", None)  # the HWPX adapter does not show it for arcs and curves
+            if "oneLine" in out:  # a cell: the HWP5 adapter does not read its field name (test_convert_losses does)
+                out.pop("name", None)
             if path.endswith("/eq") and not out.get("font"):
                 out["font"] = "HYhwpEQ"  # an EQEDIT record without a font name: the converter writes 한글's default
             return out

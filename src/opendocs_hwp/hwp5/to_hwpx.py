@@ -12,7 +12,9 @@ here raises :class:`HwpError`; :func:`convert_ex` also returns the harmless appr
 from __future__ import annotations
 
 import datetime
+import re
 import struct
+import zlib
 from os import PathLike
 from typing import BinaryIO
 
@@ -20,6 +22,8 @@ from .. import chart as C
 from ..hwpx.package import BinaryItem, ExtraPart, Metadata, PackageParts, build_package
 from ..hwpx.xmlwriter import to_xml_bytes
 from . import records as R
+from . import scripts as SC
+from .distribution import decrypt_stream
 from .document import HwpFile
 from . import memo5 as M5
 from .to_hwpx_body import Ids, Section, build_tree
@@ -66,15 +70,71 @@ def _convert(hwp: HwpFile, warnings: list[str]) -> bytes:
         for master in masters:
             extra.append(ExtraPart(master.attrs["id"], f"Contents/{master.attrs['id'].replace('masterpage', 'masterPage')}.xml",
                                    "application/xml", to_xml_bytes(master), spine=True))
+    extra += _scripts(hwp, warnings)
+    _losses(hwp, names, warnings)
     binaries = _binaries(hwp, head, warnings)
     from .. import history as H
 
-    if any(H.HWP_NAME.match(n) for n in hwp.cfb.streams()):  # the versions this editor kept (history.py); 한글's DocHistory is dropped
+    if any(H.HWP_NAME.match(n) for n in hwp.cfb.streams()):  # the versions this editor kept (history.py); 한글's DocHistory is dropped (_losses)
         for n, blob in H.blobs(H.wrap(hwp.cfb)):
             extra.append(ExtraPart(f"odhist{n}", f"{H.HWP_DIR}/Version{n}.bin", "application/octet-stream", blob, listed=False))
     parts = PackageParts(header_xml=to_xml_bytes(header_el), section_xmls=sections, binaries=binaries,
                          extra_parts=extra, preview_lines=_preview(hwp), metadata=_metadata(hwp))
     return build_package(parts)
+
+
+def _scripts(hwp: HwpFile, warnings: list[str]) -> list[ExtraPart]:
+    """DefaultJScript as HWPX ``Scripts/`` parts (see :mod:`.scripts`); none for 한글's empty script."""
+    names = [s for s in hwp.cfb.streams() if s.startswith("Scripts/")]
+    lost = sum(n not in (SC.STREAM, SC.VERSION_STREAM) for n in names)
+    texts = None
+    if SC.STREAM in names:
+        try:
+            data = hwp.cfb.read(SC.STREAM)
+            if hwp.distribution is not None:  # 배포용 문서 encrypt this stream like the body [관찰: distribution.hwp]
+                data = decrypt_stream(data)[1]
+            if hwp.header.compressed:
+                try:
+                    data = R.decompress(data)
+                except zlib.error:  # some writers store it uncompressed anyway
+                    pass
+            texts = SC.parse(data)
+        except (ValueError, struct.error, R.HwpError):
+            lost += 1
+    if lost:
+        warnings.append(f"문서 스크립트 {lost}개는 읽지 못해 옮기지 않았습니다(원본 .hwp에는 남습니다).")
+    if texts is None or SC.is_default(texts):
+        return []
+    return [ExtraPart(SC.PART_IDS[k], SC.part_name(k), SC.MEDIA_TYPE, text.encode("utf-16-le", "surrogatepass"), spine=True)
+            for k, text in enumerate(texts) if k < 2 or text]
+
+
+def _losses(hwp: HwpFile, sections: list[str], warnings: list[str]) -> None:
+    """Warn about records that may hold settings whose layout is not known (nothing is guessed from them)."""
+    params = numbered = links = 0
+    for stream in sections:
+        stack: list[R.Record] = []
+        for r in hwp.records(stream):
+            while stack and stack[-1].level >= r.level:
+                stack.pop()
+            if r.tag == R.TAG_CTRL_DATA:  # a parameter set: WORD id, INT16 item count [스펙 표 50]
+                ctrl = next((p for p in reversed(stack) if p.tag == R.TAG_CTRL_HEADER), None)
+                if ctrl is not None and ctrl.data[:4][::-1] in (b"gso ", b"tbl ", b"eqed") and r.data[2:4] > b"\0\0":
+                    params += 1
+            elif r.tag == R.TAG_CTRL_HEADER and r.data[:4][::-1] == b"secd":
+                # [추정] 줄 번호 is in the bits or trailing bytes the spec (표 129, 130) leaves open; all zero without it
+                numbered += any(r.data[30:]) or bool(int.from_bytes(r.data[4:8], "little") & 0x1F80FCC0)
+            elif r.tag == R.TAG_LIST_HEADER and stack and stack[-1].tag == R.TAG_SHAPE_COMPONENT:
+                # [추정] a text box link would be in the 8 undescribed bytes after the text width
+                links += any(r.data[20:28])
+            stack.append(r)
+    history = sum(bool(re.match(r"DocHistory/VersionLog\d+$", s, re.I)) for s in hwp.cfb.streams())
+    kept = "옮기지 않았습니다(원본 .hwp에는 남습니다)."
+    warnings += [f"{what} {kept}" for n, what in (
+        (params, f"개체 {params}개의 추가 설정(하이퍼링크 등)은 형식을 몰라"),
+        (numbered, f"구역 {numbered}개의 해석하지 못하는 설정(줄 번호 등)은"),
+        (links, f"글상자 {links}개의 해석하지 못하는 설정(글상자 연결 등)은"),
+        (history, f"한글 문서 이력 {history}개는")) if n]
 
 
 class _Charts:

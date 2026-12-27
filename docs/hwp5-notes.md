@@ -78,7 +78,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 
 ### 파일과 DocInfo
 
-- 스트림은 `FileHeader`, `DocInfo`, `BodyText/SectionN`, 그림이 있으면 `BinData/BIN0001.png`(압축), `PrvText`만 씁니다.
+- 스트림은 `FileHeader`, `DocInfo`, `BodyText/SectionN`, 그림이 있으면 `BinData/BIN0001.png`(압축), `PrvText`를 씁니다(문서 정보·스크립트·문서 이력이 있으면 그 스트림도).
   한글 뷰어는 앞의 세 개만 있어도 엽니다(요약 정보·미리보기 이미지·스크립트는 없어도 됨).
 - 출력 버전은 5.1.0.1(현재 한글). 이 버전의 크기: `PARA_SHAPE` 58바이트(끝에 수준 UINT32, 10수준 개요용),
   `CHAR_SHAPE` 74바이트(72 + 0 두 바이트), `BULLET` 25바이트, `NUMBERING`은 7수준 → 시작 번호 → 7수준 시작값 →
@@ -155,7 +155,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 모양별 레코드(좌표는 개체 자신의 크기 기준): 선 = 시작·끝 + u32(`isReverseHV`) 20바이트, 사각형 = 곡률 u8 + (x, y) 네 쌍 33바이트(명세의 x 배열, y 배열이 아님),
   타원 = 속성(bit0 구간 재계산, bit1 호, bit2~9 호 종류) + 중심, 제1축, 제2축 + 시작1·끝1·시작2·끝2 = 60바이트, **호는 종류 u8 + 중심·축1·축2 = 25바이트**(명세는 28),
   다각형 = 점 수 **i32** + (x, y) 쌍, 곡선 = 점 수 i32 + (x, y) 쌍 + (점 수 − 1)개 선분 종류(0 직선, 1 곡선) + 0 네 바이트.
-- 글상자 글 `LIST_HEADER` 33바이트: 8바이트 목록 헤더, 여백 u16 네 개, 글 폭 u32, 0 13바이트(한글은 이름이 있는 상자에 19바이트를 더 붙임). HWPX `lastWidth`가 글 폭.
+- 글상자 글 `LIST_HEADER` 33바이트: 8바이트 목록 헤더, 여백 u16 네 개, 글 폭 u32, 0 8바이트, 양식 모드 편집 i32(`editable`), 이름(아래 "셀·글상자 이름"). HWPX `lastWidth`가 글 폭.
 - 수식(`eqed`): `CTRL_HEADER`는 개체 공통(번호 종류 3), 캡션이 있으면 그 뒤에 `EQEDIT`: 속성 u32(bit0 줄 단위), WSTR 스크립트, 글자 크기 u32(`baseUnit`),
   색 u32, 기준선 i16, **0 WORD**, 버전 WSTR, 글꼴 WSTR(명세 표 105에는 WORD와 길이가 없음). 시험 파일은 글꼴이 빈 문자열이고 HWPX 값(`HYhwpEQ`)을 씁니다.
 - 캡션 `LIST_HEADER` 30바이트: 8바이트 목록 헤더, 속성 u32(bit0~1 왼·오·위·아래, bit2 폭 전체), 캡션 폭 u32, 간격 u16, 글 폭 u32, 0 8바이트. 표·그림·도형·수식 모두 `CTRL_HEADER` 바로 뒤.
@@ -163,9 +163,26 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 
 ### 옮기지 못하는 것과 확인하지 못한 것
 
-셀 필드 이름(`hp:tc@name`)은 `LIST_HEADER` 안의 저장 위치를 몰라 쓰지 않고 `warnings`에 알립니다. 셀 영역(`hp:cellzone`)은 `TABLE` 레코드의 영역 수와
+셀 영역(`hp:cellzone`)은 `TABLE` 레코드의 영역 수와
 (시작 행, 시작 열, 끝 행, 끝 열, 테두리/배경) u16 다섯 개로 씁니다. 스펙 표 79에는 열이 먼저라고 되어 있지만 한글 뷰어는 행을 먼저 읽습니다 [관찰: 2026-12-26, 비대칭 영역으로 확인]. 문서 정보는 `\005HwpSummaryInformation`에 씁니다(속성 id는 app/docinfo.py).
 변경 추적·연결선·글맵시·그림자는 옮기지만(아래 절) 샘플이 없어 배치는 [추정]이고, 화살표 모양(NORMAL 외)과 글자 겹침 테두리의 이름 순서는 hwplib 기준이라 한글에서 확인하지 못했습니다.
+
+### 셀·글상자 이름, 문서 스크립트, 글꼴 정보
+
+- [관찰: hwplib setting-celltext-by-field.hwp, inserting_image_cell.hwp] 셀 `LIST_HEADER`의 글 폭 뒤(오프셋 38)와 글상자 `LIST_HEADER`의 오프셋 32는 이름이 없으면 0 한 바이트,
+  있으면 `0xFF` + 파라미터 셋(ID 0x021B, 항목 0x4000 문자열)입니다. 셀은 뒤에 0 8바이트가 옵니다. `hp:tc@name`, `hp:drawText@name`을 양방향으로 옮깁니다. 글상자의 `editable`은 이름 앞 i32입니다(hwplib의 필드 순서).
+- [스펙: 표 8, 9] 스크립트는 `Scripts/DefaultJScript`(머리, 소스, Pre, Post 각각 DWORD 길이 + UTF-16LE, 끝 -1)와 `Scripts/JScriptVersion`(HIGH 1, LOW 0)이고, 압축 문서에서는 deflate입니다. FileHeader bit 3(스크립트 저장)을 켭니다.
+  [관찰: hwpxlib 샘플] HWPX는 `Scripts/headerScripts.js`, `sourceScripts.js`(UTF-16LE, BOM 없음, media-type `application/x-javascript ;charset=utf-16`, manifest와 spine)입니다. [추정] Pre/Post는 `preScripts.js`/`postScripts.js`로 씁니다.
+  한글이 모든 문서에 넣는 빈 스크립트(머리의 두 `var` 줄, 빈 `OnDocument_New`)는 없는 것으로 보고 옮기지 않으며 알리지도 않습니다. 배포용 문서의 스크립트 스트림은 본문처럼 암호화되어 있어 풀어서 읽습니다 [관찰: distribution.hwp]. 스크립트는 자료로만 옮기고 실행하지 않습니다.
+- [스펙: 표 19] `FACE_NAME`의 대체 글꼴(0x80)과 글꼴 유형 정보(0x40)를 씁니다. HWPX에 없는 세리프 유형 바이트는 0입니다.
+
+### 저장 위치를 몰라 알리기만 하는 것
+
+HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다. 근거가 될 공개 배치나 샘플이 없어 추측해서 쓰지 않습니다(틀리면 한글이 파일 전체를 거부할 수 있음).
+
+- 개체 하이퍼링크(`href`). 스펙 4.3.8은 `CTRL_DATA`에 하이퍼링크 정보를 둔다고만 하고 항목 ID가 없습니다.
+- 줄 번호(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, 샘플의 `secd` 남는 바이트는 모두 0입니다.
+- 글상자 연결(`linkListNextIDRef`), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
 
 ### OLE 개체와 차트
 
