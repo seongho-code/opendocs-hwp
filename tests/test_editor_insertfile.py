@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from opendocs_hwp import HwpxDocument
+from opendocs_hwp.app import savecheck
 from opendocs_hwp.app.server import ApiError, Session, load
 from opendocs_hwp.hwp5.validate import validate_hwp
 from opendocs_hwp.hwpx.validate import validate_hwpx
@@ -77,10 +78,15 @@ def body_texts(model: dict) -> list[str]:
     return ["".join(it["t"] for it in p["items"] if "t" in it) for s in model["sections"] for p in s["paragraphs"]]
 
 
-def check_file(path: Path) -> dict:
+def check_file(path: Path, original: str | None = None) -> dict:
+    """The saved file has no errors; ``original`` names the document it was made from, whose own errors (a sample
+    with dangling next styles, which 한글 accepts) may stay."""
     data = path.read_bytes()
-    issues = validate_hwpx(data) if path.suffix == ".hwpx" else validate_hwp(data)
-    assert [str(i) for i in issues if i.severity == "error"] == []
+    if original is None:
+        issues = validate_hwpx(data) if path.suffix == ".hwpx" else validate_hwp(data)
+        assert [str(i) for i in issues if i.severity == "error"] == []
+    else:
+        assert savecheck.refusals(data, Path(original).read_bytes()) == []
     return load(data).export()
 
 
@@ -371,7 +377,7 @@ def test_every_sample_into_another_sample(tmp_path):
                 payload, model = insert(sess, doc, Path(f), page=(i % 3 == 0))
                 out = tmp_path / ("out" + Path(target).suffix)
                 sess.save(doc, splice(model, payload), str(out))
-                reread = check_file(out)
+                reread = check_file(out, target)
                 assert body_texts(reread) == body_texts(splice(model, payload)), "text changed"
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{os.path.basename(f)} -> {os.path.basename(target)}: {type(exc).__name__}: {str(exc)[:200]}")

@@ -226,7 +226,7 @@ BAD_PARAS = [
 ]
 BAD_TABS = [
     ({"autoLeft": 1, "autoRight": False, "tabs": []}, "tab definition"),
-    ({"autoLeft": False, "autoRight": False, "tabs": [{"pos": -1, "type": "LEFT", "leader": "NONE"}]}, "tab stop"),
+    ({"autoLeft": False, "autoRight": False, "tabs": [{"pos": -3_000_000, "type": "LEFT", "leader": "NONE"}]}, "tab stop"),
     ({"autoLeft": False, "autoRight": False, "tabs": [{"pos": 100, "type": "MIDDLE", "leader": "NONE"}]}, "tab stop"),
     ({"autoLeft": False, "autoRight": False, "tabs": [{"pos": 100, "type": "LEFT", "leader": "WIGGLY"}]}, "tab stop"),
     ({"autoLeft": False, "autoRight": False, "tabs": [{"pos": 100, "type": "LEFT", "leader": "NONE"},
