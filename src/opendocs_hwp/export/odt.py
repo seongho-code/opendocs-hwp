@@ -10,7 +10,6 @@ page layouts, master pages with headers/footers, outline numbering), ``meta.xml`
 
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 import zipfile
@@ -90,7 +89,7 @@ class _Writer:
         self.styles_auto = _Auto(self.counter)
         self.auto = self.content_auto
         self.fonts: set[str] = set()
-        self.media: dict[str, tuple[str, bytes]] = {}
+        self.media: dict[bytes, tuple[str, bytes]] = {}
         self.names: dict[str, str] = {}
         self.list_names: dict[str, str] = {}
         self.used_lists: set[str] = set()
@@ -233,10 +232,9 @@ class _Writer:
         return "".join(out)
 
     def image(self, im: ir.Image) -> str:
-        sha = hashlib.sha1(im.data).hexdigest()
-        if sha not in self.media:
-            self.media[sha] = (f"Pictures/image{len(self.media) + 1}.{im.ext}", im.data)
-        href = self.media[sha][0]
+        if im.data not in self.media:  # one part however often it is used
+            self.media[im.data] = (f"Pictures/image{len(self.media) + 1}.{im.ext}", im.data)
+        href = self.media[im.data][0]
         self.img_n += 1
         w, h = cm(im.w), cm(im.h)
         if im.inline or not im.anchor:

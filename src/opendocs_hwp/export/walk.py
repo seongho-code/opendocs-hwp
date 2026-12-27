@@ -11,6 +11,7 @@ fuzzed file), and a thing it does not know is skipped and counted in ``Doc.skipp
 
 from __future__ import annotations
 
+import base64
 import re
 import copy
 from typing import Any, Callable
@@ -38,6 +39,36 @@ CIRCLED_HANGUL_JAMO = "㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭"
 HANGUL_PHONETIC = ["일", "이", "삼", "사", "오", "육", "칠", "팔", "구", "십"]
 IDEOGRAPH = "一二三四五六七八九十"
 CIRCLED_IDEOGRAPH = "㊀㊁㊂㊃㊄㊅㊆㊇㊈㊉"
+
+
+#: Picture bytes a single HTML or Markdown file takes as data: URIs before repeats are left out (its own importer
+#: refuses 100 MiB, counted per use).
+MAX_EMBEDDED = 32 * 1024 * 1024
+LEFT_OUT_REPEATS = ("되풀이되는 그림이 많아 파일이 너무 커지므로 {n}곳의 그림은 넣지 않았습니다. "
+                    "그림을 '이름_files' 폴더에 따로 저장하면 모두 들어갑니다")
+
+
+class DataUris:
+    """The data: URIs of one HTML or Markdown file. Such a file cannot hold a picture once and show it many times, so
+    a picture is encoded once and its repeats stop at ``MAX_EMBEDDED``; the first use of every picture is written."""
+
+    def __init__(self) -> None:
+        self.uris: dict[bytes, str] = {}
+        self.size = 0
+        self.left_out = 0
+
+    def get(self, img: Image) -> str | None:
+        uri = self.uris.get(img.data)
+        if uri is None:
+            uri = self.uris[img.data] = f"data:{img.mime};base64,{base64.b64encode(img.data).decode('ascii')}"
+        elif self.size + len(img.data) > MAX_EMBEDDED:
+            self.left_out += 1
+            return None
+        self.size += len(img.data)
+        return uri
+
+    def warnings(self) -> list[str]:
+        return [LEFT_OUT_REPEATS.format(n=self.left_out)] if self.left_out else []
 
 
 def clean(text: Any) -> str:
@@ -182,6 +213,7 @@ class Walker:
     def __init__(self, model: dict, binary: Binary | None = None, *, headers: bool = False, numbers: bool = True) -> None:
         self.model = model if isinstance(model, dict) else {}
         self.binary = binary
+        self._binaries: dict[str, tuple] = {}  # a picture used many times is read once and shared
         self.want_headers = headers
         self.numbers = numbers
         self.doc = Doc()
@@ -508,15 +540,18 @@ class Walker:
         src = it.get("src")
         if self.binary is None or not isinstance(src, str):
             return None
-        try:
-            data, mime = self.binary(src)
-        except Exception:  # noqa: BLE001 - a picture that cannot be found is left out, not a failed export
-            return None
+        if src not in self._binaries:
+            try:
+                data, mime = self.binary(src)
+            except Exception:  # noqa: BLE001 - a picture that cannot be found is left out, not a failed export
+                return None
+            self._binaries[src] = (bytes(data) if isinstance(data, bytearray) else data, mime)
+        data, mime = self._binaries[src]
         mime = {"image/jpg": "image/jpeg", "image/x-ms-bmp": "image/bmp"}.get(mime, mime)
-        if mime not in IMAGE_TYPES or not isinstance(data, (bytes, bytearray)) or not data:
+        if mime not in IMAGE_TYPES or not isinstance(data, bytes) or not data:
             return None
         w, h = it.get("width"), it.get("height")
-        return Image(bytes(data), mime, int(w) if isinstance(w, (int, float)) and w > 0 else None,
+        return Image(data, mime, int(w) if isinstance(w, (int, float)) and w > 0 else None,
                      int(h) if isinstance(h, (int, float)) and h > 0 else None)
 
     def box(self, it: dict, depth: int) -> Box | None:

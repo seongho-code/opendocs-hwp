@@ -11,7 +11,6 @@ Written parts: ``[Content_Types].xml``, ``_rels/.rels``, ``word/document.xml`` (
 
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 import zipfile
@@ -73,7 +72,7 @@ class _Part:
 class _Writer:
     def __init__(self, doc: ir.Doc) -> None:
         self.doc = doc
-        self.media: dict[str, tuple[str, bytes]] = {}  # sha -> (name, data)
+        self.media: dict[bytes, tuple[str, bytes]] = {}  # data -> (name, data)
         self.footnotes: list[list] = []
         self.endnotes: list[list] = []
         self.bookmarks: dict[str, str] = {}
@@ -236,10 +235,9 @@ class _Writer:
         return f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{tag} w:id="{nid}"/></w:r>'
 
     def image(self, part: _Part, im: ir.Image) -> str:
-        sha = hashlib.sha1(im.data).hexdigest()
-        if sha not in self.media:
-            self.media[sha] = (f"image{len(self.media) + 1}.{im.ext}", im.data)
-        rid = part.rel(REL + "image", "media/" + self.media[sha][0])
+        if im.data not in self.media:  # one part however often it is used
+            self.media[im.data] = (f"image{len(self.media) + 1}.{im.ext}", im.data)
+        rid = part.rel(REL + "image", "media/" + self.media[im.data][0])
         self.draw_id += 1
         cx, cy = max(hu_to_emu(im.w), 1), max(hu_to_emu(im.h), 1)
         n = self.draw_id

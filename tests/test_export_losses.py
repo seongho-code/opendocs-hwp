@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import re
+import struct
 import zipfile
+import zlib
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -12,6 +14,7 @@ import pytest
 from opendocs_hwp import HwpxDocument
 from opendocs_hwp.app.server import load
 from opendocs_hwp.export import FORMATS
+from opendocs_hwp.export.walk import MAX_EMBEDDED
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 from opendocs_hwp.importers import docx as idocx, odt as iodt
 
@@ -218,3 +221,60 @@ def test_a_note_inside_a_note_keeps_its_text(kind):
         text = re.sub("<[^>]+>", "", zf.read(part).decode().replace("<text:s/>", " "))
     assert "outer (innerword(deepest)) after" in text
     assert any("각주·미주 2개" in w and "괄호" in w for w in warnings)
+
+
+# -- one picture used thousands of times ------------------------------------------------------------------------------
+
+
+def repeated_picture(uses: int) -> tuple[bytes, bytes]:
+    """(a document showing one picture of about 50 KB ``uses`` times, the picture)."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\x00" + bytes((x * 7 + y) % 256 for x in range(128 * 3)) for y in range(128))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b""))
+    doc = HwpxDocument()
+    doc.add_picture(png)
+    data = doc.to_bytes()
+    name = "Contents/section0.xml"
+    section = read_part(data, name).decode()
+    start = section.rindex("<hp:p ", 0, section.index("<hp:pic "))
+    paragraph = section[start:section.index("</hp:pic>", start)] + section[section.index("</hp:pic>", start):-len("</hs:sec>")]
+    return rebuild_zip(data, replace={name: section.replace(paragraph, paragraph * uses).encode()}), png
+
+
+@pytest.mark.parametrize("kind", ["docx", "odt", "html", "md"])
+def test_a_repeated_picture_does_not_make_a_huge_file(kind):
+    data, png = repeated_picture(2000)
+    out, warnings = FORMATS[kind][4](data)  # (no assets: HTML and Markdown embed the pictures)
+    assert 45_000 < len(png) < 60_000
+    if kind in ("docx", "odt"):
+        with zipfile.ZipFile(io.BytesIO(out)) as zf:
+            assert [zf.read(n) == png for n in zf.namelist() if n.endswith(".png")] == [True]
+        assert len(out) < 2 * 1024 * 1024 and not any("되풀이" in w for w in warnings)
+        return
+    written = out.count(b"data:image/png;base64,")
+    assert written == MAX_EMBEDDED // len(png) and len(out) < MAX_EMBEDDED * 1.5  # 2000 copies would be 130 MB
+    assert any(f"{2000 - written}곳" in w for w in warnings)
+
+
+@pytest.mark.parametrize("kind", ["html", "md"])
+def test_repeated_pictures_saved_as_files_are_all_kept(kind):
+    data, png = repeated_picture(2000)
+    assets: dict = {}
+    out, warnings = FORMATS[kind][4](data, assets=assets, images="files", name="doc")
+    assert list(assets.values()) == [png] and out.count(b"doc_files/image1.png") == 2000
+    assert not any("되풀이" in w for w in warnings)
+
+
+def test_every_distinct_picture_is_written_once_even_over_the_limit(monkeypatch):
+    from opendocs_hwp.docir import Image
+    from opendocs_hwp.export import walk
+
+    monkeypatch.setattr(walk, "MAX_EMBEDDED", 10)
+    uris = walk.DataUris()
+    first, second = Image(b"a" * 20), Image(b"b" * 20)
+    assert uris.get(first) and uris.get(second)
+    assert uris.get(first) is None and uris.get(second) is None and uris.left_out == 2
