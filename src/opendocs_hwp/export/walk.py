@@ -336,6 +336,10 @@ class Walker:
         mono_runs = 0
         text_runs = 0
 
+        def captions(it: dict) -> None:
+            """A top caption goes ahead of the paragraph still being collected, any other follows it."""
+            (out if self.caption_on_top(it) else extra).extend(self.captions(it, depth))
+
         def flush(force: bool = False) -> None:
             nonlocal cur, first, mono_runs, text_runs
             while len(stack) > 1:
@@ -388,13 +392,13 @@ class Walker:
                     stack[-1][0].append(img)
                 else:
                     self.doc.skipped.append("OLE 개체" if kind == "ole" else "그림")
-                extra.extend(self.captions(it, depth))
+                captions(it)
             elif kind == "equation":
                 eq = it.get("eq") if isinstance(it.get("eq"), dict) else {}
                 script = clean(eq.get("script")).strip()
                 if script:
                     stack[-1][0].append(Equation(script))
-                extra.extend(self.captions(it, depth))
+                captions(it)
             elif kind in ("footnote", "endnote"):
                 n = Note(len(self.doc.notes) + 1, [], kind)
                 self.doc.notes.append(n)
@@ -420,12 +424,17 @@ class Walker:
                     stack[-1][0].append(Text(clean(c["text"]), self.style_of(it.get("cs"))))
             elif kind == "shape":
                 flush()
+                top = self.caption_on_top(it)
+                if top:
+                    out.extend(self.captions(it, depth))
                 box = self.box(it, depth)
                 if box is not None:
                     out.append(box)
                     first = False
                 else:
                     self.doc.skipped.append("도형")
+                if not top:
+                    out.extend(self.captions(it, depth))
             elif kind in ("header", "footer"):
                 if self.want_headers and depth == 0:
                     target = self.doc.headers if kind == "header" else self.doc.footers
@@ -440,9 +449,15 @@ class Walker:
                 pass
             elif kind is not None:
                 self.doc.skipped.append(str(kind))
+                captions(it)
         if cur.inlines or not out:
             flush(force=True)
         out.extend(extra)
+        if p.get("pageBreak") and out and isinstance(out[0], Para) and out[0].kind == "caption":
+            for b in out[1:]:
+                if isinstance(b, Para):
+                    b.page_break = False
+            out[0].page_break = True
         return out
 
     @staticmethod
@@ -473,6 +488,11 @@ class Walker:
             self.objects[typ] += 1
             n = self.objects[typ]
         return f"{clean(it.get('prefix'))}{format_number(n, str(it.get('format') or 'DIGIT'))}{clean(it.get('suffix'))}"
+
+    @staticmethod
+    def caption_on_top(it: dict) -> bool:
+        cap = it.get("caption")
+        return isinstance(cap, dict) and cap.get("side") == "TOP"
 
     def captions(self, it: dict, depth: int) -> list:
         out = []

@@ -15,6 +15,7 @@ from opendocs_hwp.export import FORMATS
 from opendocs_hwp.hwp5.writer import hwpx_to_hwp
 from opendocs_hwp.importers import docx as idocx, odt as iodt
 
+from helpers import read_part, rebuild_zip
 from test_editor_track import mark, with_tables
 
 
@@ -104,3 +105,116 @@ def test_tracked_changes_that_cannot_be_settled_are_told(monkeypatch):
     monkeypatch.setattr(walk.TRACK, "has_changes", lambda model: True)
     monkeypatch.setattr(walk.TRACK, "resolve_all", lambda model, how: model["missing"])
     assert walk.final_version({"sections": []}) == ({"sections": []}, walk.TRACKED_FAILED)
+
+
+# -- captions of any object, and notes inside notes (issue #1) ------------------------------------------------------
+
+
+def _p(body: str, extra: str = "") -> str:
+    return f'<hp:p paraPrIDRef="0" styleIDRef="0"{extra}><hp:run charPrIDRef="0">{body}</hp:run></hp:p>'
+
+
+def _t(text: str) -> str:
+    return _p(f"<hp:t>{text}</hp:t>")
+
+
+def _list(tag: str, body: str, attrs: str = "") -> str:
+    return f"<hp:{tag}{attrs}><hp:subList>{body}</hp:subList></hp:{tag}>"
+
+
+def _cap(word: str, side: str = "BOTTOM", note: str = "") -> str:
+    return _list("caption", _p(f"<hp:t>{word}</hp:t>{note}"), f' side="{side}" width="8504" gap="850"')
+
+
+def _obj(tag: str, inner: str) -> str:
+    return (f'<hp:{tag}><hp:sz width="10000" height="3000"/><hp:pos treatAsChar="1"/>{inner}</hp:{tag}>')
+
+
+def _note(tag: str, body: str) -> str:
+    auto = f'<hp:ctrl><hp:autoNum num="1" numType="{tag.upper()}"/></hp:ctrl>'
+    return "<hp:ctrl>" + _list(tag, _p(auto + body)) + "</hp:ctrl>"
+
+
+def document(*paragraphs: str) -> bytes:
+    data = HwpxDocument().to_bytes()
+    name = "Contents/section0.xml"
+    section = read_part(data, name).decode()
+    return rebuild_zip(data, replace={name: section.replace("</hs:sec>", "".join(paragraphs) + "</hs:sec>").encode()})
+
+
+def objects_with_captions() -> bytes:
+    box = _obj("rect", _list("drawText", _t("inside")) + _cap("capbox"))
+    empty = _obj("rect", "<hp:drawText><hp:subList/></hp:drawText>" + _cap("capempty"))
+    equation = _obj("equation", "<hp:script>a over b</hp:script>" + _cap("capeq"))
+    group = _obj("container", _obj("rect", _list("drawText", _t("grouped")) + _cap("capchild"))
+                 + _obj("line", _cap("capline")) + _cap("capgroup"))
+    chart = ('<hp:switch><hp:case hp:required-namespace="x">' + _obj("chart", _cap("capchart")) + "</hp:case><hp:default>"
+             + _obj("ole", _cap("capchart")) + "</hp:default></hp:switch>")
+    cell = ('<hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>' + _p(_obj("ellipse", _cap("capcell")))
+            + '</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSz width="30000" height="1000"/></hp:tc></hp:tr></hp:tbl>')
+    head = "<hp:ctrl>" + _list("header", _p(_obj("equation", "<hp:script>x</hp:script>" + _cap("caphead")))) + "</hp:ctrl>"
+    return document(_p(head), _p(box), _p(empty), _p(equation), _p(group), _p(chart),
+                    _p(_obj("ole", _cap("capole"))), _p(_obj("video", _cap("capvideo"))), _p(cell))
+
+
+CAPTIONS = ["capbox", "capempty", "capeq", "capgroup", "capchart", "capole", "capvideo", "capcell"]
+
+
+@pytest.mark.parametrize("kind", ["docx", "odt"])
+def test_every_object_keeps_its_caption_in_office_files(kind):
+    out, warnings = FORMATS[kind][4](objects_with_captions())
+    text = readable(kind, out)
+    if kind == "odt":  # headers live in the styles part
+        with zipfile.ZipFile(io.BytesIO(out)) as zf:
+            text += zf.read("styles.xml").decode()
+    else:
+        with zipfile.ZipFile(io.BytesIO(out)) as zf:
+            text += "".join(zf.read(n).decode() for n in zf.namelist() if n.startswith("word/header"))
+    for word in CAPTIONS + ["capchild", "capline", "caphead", "inside", "grouped"]:
+        assert text.count(word) == 1, word
+    assert text.index("inside") < text.index("capbox") and text.index("a over b") < text.index("capeq")
+    assert any("차트/개체" in w for w in warnings)  # what is left out is still told
+
+
+@pytest.mark.parametrize("kind", ["txt", "html", "md"])
+def test_every_object_keeps_its_caption_in_text_files(kind):
+    out, _ = FORMATS[kind][4](objects_with_captions(), headers=True)
+    text = out.decode()
+    # not yet: captions of grouped children and of a chart in hp:switch never reach the editor model (app/hwpx_model.py)
+    for word in [w for w in CAPTIONS if w != "capchart"] + ["caphead", "inside", "grouped"]:
+        assert text.count(word) == 1, word
+
+
+@pytest.mark.parametrize("kind", ["docx", "odt", "txt", "html", "md"])
+def test_a_top_caption_goes_before_its_object(kind):
+    box = _obj("rect", _list("drawText", _t("inside")) + _cap("boxtop", "TOP"))
+    equation = _obj("equation", "<hp:script>a over b</hp:script>" + _cap("eqtop", "TOP"))
+    data = document(_p("<hp:t>start </hp:t>" + box), _p(equation, ' pageBreak="1"'))
+    out, _ = FORMATS[kind][4](data)
+    text = readable(kind, out)
+    at = [text.index(w) for w in ("start", "boxtop", "inside", "eqtop", "a over b")]
+    assert at == sorted(at)
+    if kind == "docx":  # the page break stays ahead of the caption
+        with zipfile.ZipFile(io.BytesIO(out)) as zf:
+            xml = zf.read("word/document.xml").decode()
+        assert xml.count("<w:pageBreakBefore/>") == 1 and xml.index("<w:pageBreakBefore/>") < xml.index("eqtop")
+
+
+@pytest.mark.parametrize("kind", ["docx", "odt", "txt", "html", "md"])
+def test_a_note_inside_a_note_keeps_its_text(kind):
+    deepest = _note("footNote", "<hp:t> deepest</hp:t>")
+    inner = _note("endNote", "<hp:t> innerword</hp:t>" + deepest)
+    outer = _note("footNote", "<hp:t> outer </hp:t>" + inner + "<hp:t> after</hp:t>")
+    data = document(_p("<hp:t>body</hp:t>" + outer))
+    out, warnings = FORMATS[kind][4](data)
+    if kind not in ("docx", "odt"):  # these have their own list of notes: every note is in it
+        assert all(w in out.decode() for w in ("outer", "innerword", "deepest", "after"))
+        return
+    with zipfile.ZipFile(io.BytesIO(out)) as zf:
+        part = "content.xml"
+        if kind == "docx":
+            part = "word/footnotes.xml"
+            assert "word/endnotes.xml" not in zf.namelist()
+        text = re.sub("<[^>]+>", "", zf.read(part).decode().replace("<text:s/>", " "))
+    assert "outer (innerword(deepest)) after" in text
+    assert any("각주·미주 2개" in w and "괄호" in w for w in warnings)

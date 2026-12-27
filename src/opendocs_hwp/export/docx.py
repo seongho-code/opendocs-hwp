@@ -494,7 +494,7 @@ class _Writer:
         items = [f'<w:{kind} w:type="separator" w:id="-1"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:separator/></w:r></w:p></w:{kind}>',
                  f'<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>']
         i = 0
-        while i < len(notes):  # (notes inside notes are not possible: the reader drops them)
+        while i < len(notes):  # (notes inside notes are not possible: the reader writes them into the outer one)
             blocks = notes[i]
             i += 1
             body = self.blocks(part, blocks, last_para=True)

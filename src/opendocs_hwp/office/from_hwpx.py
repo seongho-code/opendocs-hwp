@@ -4,7 +4,8 @@ What is read: page setup, paragraphs (alignment, indents, spacing, line spacing,
 italic, underline, strike, colour, shade, super/subscript, character spacing), styles, 글머리표/문단 번호/개요 번호,
 tables (merged cells, widths, borders, fills, vertical alignment, heading rows), pictures (inline and floating),
 머리말/꼬리말, 쪽 번호, 각주/미주, 하이퍼링크, 책갈피, 다단, 수식 (as its script text), 글상자 (as a one-cell table).
-메모 (as comments). Tracked changes are read as the final version (deleted text left out, inserted text kept).
+메모 (as comments). Captions of any object are paragraphs before (side TOP) or after it; a note inside a note is written
+into the outer note in parentheses, since Word and ODF have no nested notes. Tracked changes are read as the final version (deleted text left out, inserted text kept).
 Everything else (other drawing shapes, OLE objects, charts, forms, 숨은 설명 ...) is left out and counted in ``Doc.warnings``.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import io
 import re
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 from ..hwpx.archive import HwpxPackage
 from ..hwpx.picture import image_info
@@ -193,6 +195,8 @@ class _Cx:
 _TRACKED_OBJECTS = ("tbl", "pic", "equation", "rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "textart",
                     "container", "ole", "chart", "switch", "dutmal", "compose", "btn", "radioBtn", "checkBtn", "comboBox",
                     "listBox", "edit", "scrollBar", "video")
+#: Drawing objects a run (or a group, ``hp:container``) holds.
+_SHAPES = ("rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "textart", "container", "ole", "chart")
 _TRACK_MARKS = ("insertBegin", "insertEnd", "deleteBegin", "deleteEnd")
 
 
@@ -287,6 +291,7 @@ class _Reader:
         self.open_memos: dict[str, int] = {}
         self.comments = 0
         self.tracked = False
+        self.nested_notes = 0
 
     # -- package -----------------------------------------------------------------------------------------------
 
@@ -481,11 +486,13 @@ class _Reader:
         list_id, list_level = self.list_for(htype, hid, hlevel)
         outline = min(hlevel + 1, 9) if htype == "OUTLINE" else None
         cx = _Cx()
-        state = {"first": True, "blocks": False, "first_block": None}
+        start = len(out)
+        state = {"first": True, "blocks": False, "own": None}
 
         def emit(inlines: list) -> None:
             if state["first"]:
-                out.append(ir.Paragraph(style_id, fmt, inlines, list_id, list_level, outline))
+                state["own"] = ir.Paragraph(style_id, fmt, inlines, list_id, list_level, outline)
+                out.append(state["own"])
                 state["first"] = False
             else:
                 out.append(ir.Paragraph(style_id, pf.diff(style.para), inlines))
@@ -495,10 +502,13 @@ class _Reader:
             if cx.base:
                 emit(cx.base)
                 cx.base = []
-            if state["first_block"] is None and state["first"]:
-                state["first_block"] = items[0]
             state["blocks"] = True
             out.extend(items)
+
+        def captions(before: list, after: list) -> None:
+            """Captions of an object in the text: a top one goes ahead of the paragraph still being collected."""
+            out.extend(before)
+            cx.after.extend(after)
 
         for run in p.findall("{%s}run" % HP):
             cf = head.char(_int(run.get("charPrIDRef"))).diff(style.char)
@@ -514,17 +524,18 @@ class _Reader:
                     if items:
                         blocks(items)
                 elif name == "pic":
-                    cap = self.picture(child, cx.add, depth)
-                    cx.after.extend(cap)
+                    self.picture(child, cx.add)
+                    captions(*self.caption(child, depth))
                 elif name == "equation":
                     sc = _first(child, "script", HP)
                     if sc is not None and sc.text:
                         cx.add(ir.Text(sc.text, cf))
-                elif name in ("rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "textart", "container",
-                              "ole", "chart", "switch"):
-                    items = self.shape(child, cx.add, depth)
+                    captions(*self.caption(child, depth))
+                elif name in _SHAPES or name == "switch":
+                    before, items, after = self.shape(child, cx.add, depth)
                     if items:
                         blocks(items)
+                    captions(before, after)
                 elif name == "dutmal":
                     cx.add(ir.Text(child.findtext("{%s}mainText" % HP) or "", cf))
                     self.doc.warn("덧말은 본말만 남겼습니다")
@@ -533,17 +544,23 @@ class _Reader:
                     self.doc.warn("글자 겹침은 글자만 남겼습니다")
                 elif name in ("secPr", "linesegarray"):
                     pass
-                else:
+                else:  # a video, a form object ...: left out, but not the caption it may have
                     self._skip(name)
+                    captions(*self.caption(child, depth))
         cx.close_all()
         if cx.base or not state["blocks"]:
             emit(cx.base)
-        elif fmt.break_before and isinstance(state["first_block"], ir.Table):
-            # the paragraph held only a table: the break goes to the first paragraph of its first cell
-            t = state["first_block"]
-            if t.rows and t.rows[0].cells and t.rows[0].cells[0].blocks and isinstance(t.rows[0].cells[0].blocks[0], ir.Paragraph):
-                t.rows[0].cells[0].blocks[0].fmt.break_before = fmt.break_before
         out.extend(cx.after)
+        if fmt.break_before and out[start] is not state["own"]:
+            # a table or a top caption comes first: the break moves there
+            head = out[start]
+            if isinstance(head, ir.Table):
+                cell = head.rows[0].cells[0] if head.rows and head.rows[0].cells else None
+                head = cell.blocks[0] if cell and cell.blocks else None
+            if isinstance(head, ir.Paragraph):
+                head.fmt.break_before = fmt.break_before
+                if state["own"] is not None:
+                    state["own"].fmt = replace(state["own"].fmt, break_before=None)
 
     # -- inline content -------------------------------------------------------------------------------------------
 
@@ -586,8 +603,7 @@ class _Reader:
                 target["even"] = blocks
                 sec.even_odd = True
         elif n in ("footNote", "endNote"):
-            if self.note_depth >= 1:
-                return
+            nested = self.note_depth > 0
             sub = c.find("{%s}subList" % HP)
             self.note_depth += 1
             self.aside += 1
@@ -596,7 +612,13 @@ class _Reader:
             finally:
                 self.note_depth -= 1
                 self.aside -= 1
-            cx.add(ir.Note("footnote" if n == "footNote" else "endnote", blocks))
+            if not nested:
+                cx.add(ir.Note("footnote" if n == "footNote" else "endnote", blocks))
+                return
+            items = _in_parentheses(blocks, cf)
+            self.nested_notes += bool(items)
+            for item in items:
+                cx.add(item)
         elif n == "autoNum":
             nt = c.get("numType", "PAGE")
             fmt_el = c.find("{%s}autoNumFormat" % HP)
@@ -668,13 +690,22 @@ class _Reader:
 
     # -- objects ---------------------------------------------------------------------------------------------------
 
-    def picture(self, el: ET.Element, add, depth: int) -> list:
-        """Add the picture to the paragraph; the blocks to put after the paragraph (a caption) are returned."""
+    def caption(self, el: ET.Element, depth: int) -> tuple[list, list]:
+        """(paragraphs before the object, paragraphs after it) of its caption; only a top caption goes before."""
+        cap = el.find("{%s}caption" % HP)
+        sub = cap.find("{%s}subList" % HP) if cap is not None else None
+        if sub is None:
+            return [], []
+        blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1)
+        return (blocks, []) if cap.get("side", "BOTTOM") == "TOP" else ([], blocks)
+
+    def picture(self, el: ET.Element, add) -> None:
+        """Add the picture to the paragraph (its caption is the caller's)."""
         img = el.find("{%s}img" % HC)
         got = self.picture_data(img.get("binaryItemIDRef") if img is not None else None)
         if got is None:
             self._skip("그림(지원하지 않는 형식이거나 파일이 없음)")
-            return []
+            return
         data, ext = got
         sz = el.find("{%s}sz" % HP)
         cur = el.find("{%s}curSz" % HP)
@@ -706,28 +737,40 @@ class _Reader:
                 if vert in ("PAPER", "PAGE") and vo == 0 else None,
                 "v_off": vo, "wrap": wrap}
         add(image)
-        cap = el.find("{%s}caption" % HP)
-        sub = cap.find("{%s}subList" % HP) if cap is not None else None
-        return self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
 
-    def shape(self, el: ET.Element, add, depth: int) -> list:
-        """Text boxes become one-cell tables (returned as blocks); pictures inside shapes are added inline."""
+    def shape(self, el: ET.Element, add, depth: int) -> tuple[list, list, list]:
+        """(caption before, blocks, caption after) of a drawing object. Text boxes become one-cell tables (the blocks,
+        with their captions around them); pictures inside shapes are added inline."""
         name = local(el.tag)
         if name == "switch":  # a chart / OLE with a fallback picture
-            for pic in el.iter("{%s}pic" % HP):
-                self.picture(pic, add, depth)
-                return []
-            self._skip("차트/개체")
-            return []
+            captioned = next((o for branch in el for o in branch if o.find("{%s}caption" % HP) is not None), None)
+            before, after = self.caption(captioned, depth) if captioned is not None else ([], [])
+            pic = next(el.iter("{%s}pic" % HP), None)
+            if pic is not None:
+                self.picture(pic, add)
+            else:
+                self._skip("차트/개체")
+            return before, [], after
+        before, items, after, drew = self.shape_parts(el, add, depth)
+        if not drew:
+            self._skip({"line": "선", "rect": "도형", "ellipse": "도형"}.get(name, "도형/개체"))
+        return before, items, after
+
+    def shape_parts(self, el: ET.Element, add, depth: int) -> tuple[list, list, list, bool]:
+        """``shape`` of an object and, for a group, of what is in it; the last value says whether any of it was written."""
+        before: list = []
         items: list = []
+        after: list = []
         drew = False
-        for dt in el.iter("{%s}drawText" % HP):
-            sub = dt.find("{%s}subList" % HP)
-            if sub is None:
-                continue
-            blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1)
-            if not blocks:
-                continue
+        if depth > MAX_DEPTH:
+            self._skip("너무 깊게 중첩된 내용")
+            return before, items, after, drew
+        if local(el.tag) == "pic":
+            self.picture(el, add)
+            drew = True
+        sub = el.find("{%s}drawText/{%s}subList" % (HP, HP))
+        blocks = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1) if sub is not None else []
+        if blocks:
             sz = el.find("{%s}sz" % HP)
             width = _int(sz.get("width")) if sz is not None else 0
             if width <= 0:
@@ -737,12 +780,17 @@ class _Reader:
             items.append(ir.Table([width], [ir.Row([cell])]))
             drew = True
             self.doc.warn("글상자는 한 칸짜리 표로 바꾸었습니다")
-        for pic in el.iter("{%s}pic" % HP):
-            self.picture(pic, add, depth)
-            drew = True
-        if not drew:
-            self._skip({"line": "선", "rect": "도형", "ellipse": "도형"}.get(name, "도형/개체"))
-        return items
+        for child in el:
+            if local(child.tag) in _SHAPES or local(child.tag) == "pic":
+                b, i, a, d = self.shape_parts(child, add, depth + 1)
+                before += b
+                items += i
+                after += a
+                drew = drew or d
+        top, bottom = self.caption(el, depth)
+        if items:  # the caption stays with its boxes, in the middle of the paragraph
+            return [], top + before + items + after + bottom, [], drew
+        return top + before, items, after + bottom, drew
 
     # -- tables ----------------------------------------------------------------------------------------------------
 
@@ -768,7 +816,7 @@ class _Reader:
         nrows = max(_int(tbl.get("rowCnt")), max(r + s for r, _c, s, _cs, _w, _t in raw))
         if ncols > 200 or nrows > 5000:
             self._skip("너무 큰 표")
-            return None
+            return sum(self.caption(tbl, depth), [])
         widths = _column_widths(raw, ncols)
         table = ir.Table(widths, [ir.Row() for _ in range(nrows)])
         sz = tbl.find("{%s}sz" % HP)
@@ -805,14 +853,34 @@ class _Reader:
             lead += 1
         for r in range(lead, nrows):
             table.rows[r].header = False
-        cap = tbl.find("{%s}caption" % HP)
-        result: list = [table]
-        if cap is not None:
-            sub = cap.find("{%s}subList" % HP)
-            if sub is not None:
-                cb = self.paragraphs(list(sub.findall("{%s}p" % HP)), depth + 1)
-                result = (cb + [table]) if cap.get("side", "BOTTOM") == "TOP" else ([table] + cb)
-        return result
+        before, after = self.caption(tbl, depth)
+        return before + [table] + after
+
+
+def _in_parentheses(blocks: list, cf: ir.CharFmt) -> list:
+    """The inline content of a note that sits inside a note, its paragraphs (and table cells) joined, in parentheses."""
+    parts: list[list] = []
+
+    def collect(items: list) -> None:
+        for b in items:
+            if isinstance(b, ir.Table):
+                for row in b.rows:
+                    for cell in row.cells:
+                        collect(cell.blocks)
+                continue
+            inl = [i for i in b.inlines if not isinstance(i, (ir.NoteRef, ir.CommentStart, ir.CommentEnd))]
+            if inl and isinstance(inl[0], ir.Text):  # the space 한글 leaves after the note mark
+                inl[0] = ir.Text(inl[0].text.lstrip(" "), inl[0].fmt)
+            if any(not isinstance(i, ir.Text) or i.text for i in inl):
+                parts.append(inl)
+
+    collect(blocks)
+    if not parts:
+        return []
+    out: list = [ir.Text("(", cf)]
+    for n, inl in enumerate(parts):
+        out += [ir.Text(" ", cf)] * bool(n) + inl
+    return out + [ir.Text(")", cf)]
 
 
 def _column_widths(raw: list, ncols: int) -> list[int]:
@@ -878,6 +946,8 @@ def read(data: bytes) -> ir.Doc:
         doc.sections[-1].blocks.append(ir.Paragraph(doc.default_style, ir.ParaFmt(), ends))
     if r.tracked:
         doc.warn(TRACKED_WARNING)
+    if r.nested_notes:
+        doc.warn(f"각주·미주 안의 각주·미주 {r.nested_notes}개는 바깥 각주·미주의 글에 괄호로 넣었습니다")
     for what, n in r.skipped.items():
         doc.warn(f"{what} {n}개는 내보내지 않았습니다")
     return doc
