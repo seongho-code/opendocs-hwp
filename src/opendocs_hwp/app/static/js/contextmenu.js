@@ -146,6 +146,15 @@ export function menuItems(editor, { toast = () => {} } = {}) {
     add('video-insert', '동영상 넣기…', () => editor.openVideoDialog());
   }
 
+  if (typeof editor.openObjectFileDialog === 'function') {
+    sep();
+    if (editor.selectedEmbedded?.()) {
+      add('ole-save', '포함된 파일 저장', () => editor.saveEmbeddedFile());
+      if (!editor.readOnly) add('ole-replace', '개체 파일 바꾸기…', () => editor.openReplaceObjectDialog());
+    }
+    if (!editor.readOnly) add('ole-insert', 'OLE 개체 넣기…', () => editor.openObjectFileDialog());
+  }
+
   const around = editor.furnitureAround?.();
   if (around) {
     sep();

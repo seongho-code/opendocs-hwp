@@ -296,6 +296,9 @@ class _Gdi:
         self.pen = ("#000000", 1.0, False)  # colour, width, none
         self.brush = ("#ffffff", False)  # colour, none
         self.font = 16.0
+        self.face = ""
+        self.bold = False
+        self.align = 0  # SETTEXTALIGN: 2 right, 6 centre, else left
         self.text_color = "#000000"
         self.win_org = (0.0, 0.0)
         self.win_ext = (0.0, 0.0)
@@ -341,10 +344,17 @@ class _Gdi:
         self.add(f'<line x1="{self.pos[0]:g}" y1="{self.pos[1]:g}" x2="{x:g}" y2="{y:g}" {self.style(False)}/>')
         self.pos = (x, y)
 
+    def set_font(self, value: tuple) -> None:
+        self.font, self.face, self.bold = value
+
     def text(self, x, y, s: str) -> None:
         if s.strip():
-            self.add(f'<text x="{x:g}" y="{y + self.font:g}" font-size="{self.font:g}" font-family="sans-serif" '
-                     f'fill="{self.text_color}" xml:space="preserve">{html.escape(s)}</text>')
+            face = "".join(c for c in self.face if c.isalnum() or c in " -_")
+            family = f"'{face}', sans-serif" if face else "sans-serif"
+            anchor = "middle" if self.align & 6 == 6 else "end" if self.align & 2 else ""
+            extra = (f' text-anchor="{anchor}"' if anchor else "") + (' font-weight="bold"' if self.bold else "")
+            self.add(f'<text x="{x:g}" y="{y + self.font:g}" font-size="{self.font:g}" font-family="{family}" '
+                     f'fill="{self.text_color}"{extra} xml:space="preserve">{html.escape(s)}</text>')
 
     def image(self, x, y, w, h, dib: bytes) -> None:
         bmp = dib_to_bmp(dib)
@@ -409,7 +419,9 @@ def wmf_to_svg(d: bytes) -> str:
             g.slot(("pen", (_rgb(color), float(max(wx, 1)), style == 5)))
         elif fn == 0x02FB:  # CREATEFONTINDIRECT: height first
             (height,) = struct.unpack_from("<h", d, p)
-            g.slot(("font", float(abs(height) or 16)))
+            weight = struct.unpack_from("<h", d, p + 8)[0] if p + 10 <= end else 0
+            face = d[p + 18:min(p + 50, end)].split(b"\x00")[0].decode("cp949", "replace")
+            g.slot(("font", (float(abs(height) or 16), face, weight >= 600)))
         elif fn in (0x00F7, 0x01F9, 0x0142):  # palette / pattern brush / DIB pattern brush: a slot, nothing to draw
             g.slot(("other", None))
         elif fn == 0x012D:  # SELECTOBJECT
@@ -420,7 +432,9 @@ def wmf_to_svg(d: bytes) -> str:
             elif kind == "pen":
                 g.pen = val
             elif kind == "font":
-                g.font = val
+                g.set_font(val)
+        elif fn == 0x012E:  # SETTEXTALIGN
+            (g.align,) = struct.unpack_from("<H", d, p)
         elif fn == 0x01F0:  # DELETEOBJECT frees its slot; the next create reuses the lowest free one
             (k,) = struct.unpack_from("<H", d, p)
             g.objects.pop(k, None)
@@ -511,7 +525,9 @@ def emf_to_svg(d: bytes) -> str:
             table[ih] = ("pen", (_rgb(color), float(max(wx, 1)), (style & 0xFF) == 5))
         elif t == 82:  # EXTCREATEFONTINDIRECTW: ihFont, LOGFONT (height first)
             ih, height = struct.unpack_from("<Ii", d, p)
-            table[ih] = ("font", float(abs(height) or 16))
+            weight = struct.unpack_from("<i", d, p + 20)[0] if p + 24 <= end else 0
+            face = d[p + 32:min(p + 96, end)].decode("utf-16-le", "replace").split("\x00")[0]
+            table[ih] = ("font", (float(abs(height) or 16), face, weight >= 600))
         elif t == 37:  # SELECTOBJECT
             (ih,) = struct.unpack_from("<I", d, p)
             if ih & 0x80000000:  # stock objects: white/black brush, null brush, black/null pen
@@ -533,7 +549,9 @@ def emf_to_svg(d: bytes) -> str:
                 elif kind == "pen":
                     g.pen = val
                 elif kind == "font":
-                    g.font = val
+                    g.set_font(val)
+        elif t == 22:  # SETTEXTALIGN
+            (g.align,) = struct.unpack_from("<I", d, p)
         elif t == 40:  # DELETEOBJECT
             (ih,) = struct.unpack_from("<I", d, p)
             table.pop(ih, None)

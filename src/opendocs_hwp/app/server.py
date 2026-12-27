@@ -23,6 +23,8 @@ API (JSON):
     POST /api/doc/<id>/bin  (raw PNG/JPEG/GIF/BMP body, up to 20 MB) → {"id", "format", "width", "height"}
     GET  /api/doc/<id>/bin/<key>?t=<token>            → image or video bytes (also uploaded ones, by their id); honours Range
     POST /api/doc/<id>/video (raw mp4/webm/mov/avi/wmv body, up to 20 MB) → {"id", "format", "mime", "size"}
+    POST /api/doc/<id>/object?name=<file name> (raw file, up to 20 MB) → an embedded OLE object (app/oleobj.py)
+    GET  /api/doc/<id>/olefile/<src>?t=<token>        → the file inside an embedded object, as a download
     POST /api/fs          {"path"?, "exts"?, "dirsOnly"?} → directory listing (folders, .hwp/.hwpx or the extensions given)
     GET  /api/formats                                 → {"save": [format ...], "open": {"exts", "foreign"}}: the formats of the
                                                         file dialog (app/formats.py); a format has "id", "label", "ext", "native"
@@ -89,7 +91,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .. import history as H
 from .. import privacy as PV
@@ -110,6 +112,7 @@ from .autosave import MAX_PAYLOAD, Store
 from . import compare as CMP
 from . import labels as LB
 from .localfonts import LocalFonts
+from . import oleobj as OO
 from . import formats as FM
 from . import merge as MG
 from . import officeio as OFFICE
@@ -1576,7 +1579,7 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0:
             self._refuse(HTTPStatus.BAD_REQUEST, "bad Content-Length")
             return
-        is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith(("/bin", "/video"))
+        is_upload = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith(("/bin", "/video", "/object"))
         is_autosave = method == "POST" and path.startswith("/api/doc/") and path.rstrip("/").endswith("/autosave")
         if length > (MAX_IMAGE_BYTES if is_upload else MAX_PAYLOAD if is_autosave else MAX_BODY):
             self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
@@ -1584,6 +1587,7 @@ class Handler(BaseHTTPRequestHandler):
         self._raw = self.rfile.read(length) if length else b""
         try:
             if path.startswith("/api/"):
+                self._query = query
                 self._api(method, path[5:].strip("/").split("/"))
             elif method == "GET":
                 self._static(path)
@@ -1794,6 +1798,23 @@ class Handler(BaseHTTPRequestHandler):
                     except EditError as exc:
                         raise ApiError(str(exc)) from None
                 self._json({"id": vid.id, "format": vid.format, "mime": vid.media_type, "size": len(vid.data)})
+            elif method == "POST" and rest == ["object"]:
+                with doc.lock:
+                    try:
+                        obj = doc.adapter.uploads.add_object(self._raw, self._query.get("name", [""])[0])
+                    except EditError as exc:
+                        raise ApiError(str(exc)) from None
+                    answer = OO.info(obj)
+                self._json(answer)
+            elif method == "GET" and len(rest) == 2 and rest[0] == "olefile":
+                with doc.lock:
+                    try:
+                        name, data = OO.stored_file(doc.adapter, rest[1])
+                    except KeyError:
+                        raise ApiError("there is no file in this object", HTTPStatus.NOT_FOUND) from None
+                self._send(HTTPStatus.OK, data, "application/octet-stream", {
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
+                    "Content-Security-Policy": "sandbox"})
             elif method in ("GET", "HEAD") and len(rest) == 2 and rest[0] == "bin":
                 with doc.lock:
                     try:
