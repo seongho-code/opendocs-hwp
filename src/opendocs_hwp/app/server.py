@@ -9,6 +9,7 @@ API (JSON):
     POST /api/open        {"path"}                    → document
     POST /api/new         {"face"?, "size"?}          → document (face/size: the default font of the new document, pt)
     GET  /api/prefs                                   → {"backup", "recent"} (settings the server must know; never in documents)
+    GET  /api/hanja                                   → the 한자 readings and words (text, opendocs_hwp/hanja)
     GET  /api/localfonts                              → {"fonts": [{"id", "family", "names", "weight", "style", "size"}]}: Hancom's
                                                         fonts found on this computer but not installed (app/localfonts.py)
     GET  /api/localfonts/<id>                         → the font file (font/ttf), cached by the browser for a day
@@ -92,6 +93,7 @@ from ..hwp5.records import HwpError
 from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from ..hwp5.to_hwpx import convert_ex as hwp_to_hwpx_ex
+from .. import hanja
 from ..hwp5.writer import hwpx_to_hwp
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
@@ -1583,6 +1585,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"deleted": TPL.user_delete(self._body().get("user"))})
             except EditError as exc:
                 raise ApiError(str(exc)) from None
+        elif method == "GET" and parts == ["hanja"]:  # 한자 바꾸기 (js/hanja.js)
+            self._send(HTTPStatus.OK, hanja.text_data(), "text/plain; charset=utf-8", {"Cache-Control": "private, max-age=86400"})
         elif method == "GET" and parts == ["localfonts"]:
             self._json({"fonts": self.server.local_fonts.listing()})
         elif method == "GET" and len(parts) == 2 and parts[0] == "localfonts":

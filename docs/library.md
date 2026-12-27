@@ -241,3 +241,15 @@ HWPX는 ZIP 구성(mimetype 위치·무압축), manifest/spine, `itemCnt`·`font
 문단마다 글자 수·글자 모양·줄 배치·컨트롤 수, 문단 목록의 마지막 문단 표시와 개수를 검사합니다.
 한글이 저장한 파일(HWPX 한글 2018~2024 저장본, HWP 5.0 hwplib 시험 파일 42개)은 오류 없이 통과합니다.
 다만 이 검사를 통과해도 한글이 거부할 수 있으므로 **최종 확인은 한글(뷰어)로 열어 보는 것**입니다.
+
+## 한글 ↔ 한자
+
+```python
+from opendocs_hwp import hanja
+
+hanja.to_hangul("女子와 男女의 理由")   # '여자와 남녀의 이유' (두음 법칙, 여러 음은 낱말로)
+hanja.candidates("한자")               # ['漢字', '漢子', '韓子'] (한 글자면 글자 후보)
+hanja.meaning("漢", "한")              # '한수 한'
+```
+
+자료는 libhangul의 한자 사전(BSD 3-clause)이며 `NOTICE`에 조건이 있습니다.

@@ -7,8 +7,8 @@ name = "opendocs-hwp"
 version = "0.2.0"
 description = "Write, read and edit Hancom 한글 HWP/HWPX documents in pure Python, from publicly disclosed format information"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE"]
+license = "Apache-2.0 AND BSD-3-Clause"
+license-files = ["LICENSE", "NOTICE", "src/opendocs_hwp/hanja/LICENSE.txt"]
 requires-python = ">=3.10"
 dependencies = []
 keywords = ["hwp", "hwpx", "hangul", "hancom", "owpml", "korean", "document", "word-processor", "converter"]
@@ -41,6 +41,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "opendocs_hwp.app" = ["static/*", "static/js/*"]
+"opendocs_hwp.hanja" = ["*.xz", "*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
