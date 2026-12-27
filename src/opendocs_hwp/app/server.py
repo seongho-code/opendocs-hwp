@@ -99,6 +99,7 @@ from ..hwp5.validate import validate_hwp
 from ..hwp3 import convert_ex as hwp3_convert_ex, is_hwp3
 from ..hwp5.to_hwpx import convert_ex as hwp_to_hwpx_ex
 from ..hwp5.writer import hwpx_to_hwp
+from ..hwpx import linenumber as LN
 from ..hwpx.document import HwpxDocument
 from ..hwpx.editor import HwpxFile
 from ..hwpx.header import Font, per_lang
@@ -144,6 +145,9 @@ def distribution_notice(info) -> str:
                 "'다른 이름으로 저장'으로 일반 문서 사본을 만들 수 있습니다.")
     return ("배포용 문서입니다. 복사·인쇄 제한이 설정되어 있어 읽기 전용으로 열었고, "
             "복사, 인쇄, 저장과 다른 형식으로 변환할 수 없습니다.")
+
+
+LINES_NOT_IN_HWP = "줄 번호 설정은 HWP 5.0 파일에 저장하지 않았습니다(저장 위치가 공개되어 있지 않습니다. .hwpx로 저장하면 남습니다)."
 
 
 def _left_out(warnings: list[str]) -> str:
@@ -399,7 +403,12 @@ class Session:
             raise ApiError("배포용 문서는 다른 형식으로 내보낼 수 없습니다. 먼저 일반 문서(.hwp/.hwpx)로 저장하세요.")
         data = self.scratch_bytes(doc, model)  # the bytes the editor would save, made on a scratch copy
         try:
+            lost: list[str] = []
+            if doc.adapter.format == "hwp" and LN.shown(model["sections"]):  # .hwp has no place for 줄 번호
+                data, lost = hwp_to_hwpx_ex(data)
+                data = LN.carry(data, model["sections"])
             out, warnings = OFFICE.export_bytes(fmt, data)
+            warnings = lost + warnings
         except ApiError:
             raise
         except Exception as exc:  # noqa: BLE001 - whatever an unusual document does to the converter
@@ -664,6 +673,10 @@ class Session:
                             data = hwpx_to_hwp(data, warnings=warnings)
                         else:
                             data, warnings = hwp_to_hwpx_ex(data)
+                    elif LN.shown(model["sections"]) and doc.adapter.format == "hwp":
+                        warnings.append(LINES_NOT_IN_HWP)
+                    if save_format == "hwpx" and doc.adapter.format == "hwp" and LN.shown(model["sections"]):
+                        data = LN.carry(data, model["sections"])
                     if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
                         data = PV.set_flag_bytes(data, want_private)
                 except (EditError, HwpError, H.HistoryError, KeyError, TypeError) as exc:
@@ -826,6 +839,8 @@ class Session:
                     warnings: list[str] = []
                     if doc.adapter.format != "hwp":
                         data = hwpx_to_hwp(data, warnings=warnings)
+                    elif LN.shown(model["sections"]):
+                        warnings.append(LINES_NOT_IN_HWP)
                     data = make_distribution(data, password=password or None, no_print=bool(no_print), no_copy=bool(no_copy))
                 except (EditError, HwpError, KeyError, TypeError) as exc:
                     raise ApiError(f"cannot save: {exc}") from None

@@ -18,6 +18,7 @@ from dataclasses import replace
 
 from ..hwpx.archive import HwpxPackage
 from ..hwpx.picture import image_info
+from ..hwpx import linenumber as LN
 from . import ir
 from .safe import OfficeError, local, parse_xml
 
@@ -136,6 +137,8 @@ class _Head:
         f = ir.ParaFmt()
         htype, hid, hlevel = "NONE", 0, 0
         if el is not None:
+            if el.get("suppressLineNumbers") in ("1", "true"):
+                f.suppress_ln = True
             a = el.find("{%s}align" % HH)
             f.align = _ALIGN.get(a.get("horizontal", "JUSTIFY"), "justify") if a is not None else "justify"
             h = _first(el, "heading")
@@ -428,6 +431,11 @@ class _Reader:
             sn = sec_pr.find("{%s}startNum" % HP)
             if sn is not None and _int(sn.get("page")) > 0:
                 sec.page_start = _int(sn.get("page"))
+        lines = LN.read(sec_pr)
+        if lines["show"]:
+            sec.line_numbers = {"restart": {2: "section", 3: "continuous"}.get(lines["restartType"], "page"),
+                                "count_by": lines["countBy"] or 1, "distance": lines["distance"],
+                                "start": lines["startNumber"] or 1}
         col = _first(root, "colPr", HP)
         if col is not None:
             sec.columns = max(1, min(_int(col.get("colCount"), 1), 16))

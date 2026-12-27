@@ -151,7 +151,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - HWP 5.0의 문단 목록에는 문단이 하나는 있어야 해, 문단 없는 `hp:subList`에는 빈 문단 하나를 씁니다. 구역 정의(`hp:secPr`)로 시작하지 않는 구역은 거절합니다.
 - [관찰] 한글은 `Custom/bibliography.xml` 같은 XML도 spine에 넣습니다. 구역은 `sectionN.xml`이거나 뿌리가 `hs:sec`인 부분만입니다.
 - [관찰: hwpxlib SimpleTextArt] 글맵시 `fontStyle`은 글꼴의 스타일 이름("진하게")이고 그대로 문자열로 씁니다. HWPX의 `␍␊`(U+240D U+240A)는 레코드에서
-  CR LF로 씁니다 [추정, 뷰어 확인 필요].
+  CR LF로 씁니다 [관찰: 한글 뷰어에서 두 줄로, 원본 HWPX와 같게 보임].
 - 마지막 쪽·임의 쪽 바탕쪽은 HWP 5.0에서의 위치를 몰라 저장을 거절합니다.
 
 #### 작은 설정 (issue #4)
@@ -203,7 +203,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다. 근거가 될 공개 배치나 샘플이 없어 추측해서 쓰지 않습니다(틀리면 한글이 파일 전체를 거부할 수 있음).
 
 - 개체 하이퍼링크(`href`). 스펙 4.3.8은 `CTRL_DATA`에 하이퍼링크 정보를 둔다고만 하고 항목 ID가 없습니다.
-- 줄 번호(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, 샘플의 `secd` 남는 바이트는 모두 0입니다.
+- 구역의 줄 번호 설정(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, hwplib도 `secd`의 해당 비트·남는 바이트를 해석하지 않으며, 샘플의 `secd` 남는 바이트는 모두 0입니다. 문단 모양의 "줄 번호에서 제외"(`suppressLineNumbers`)는 `PARA_SHAPE` 속성2 bit 6으로 옮깁니다 [참조 구현: hwplib].
 - 글상자 연결(`linkListNextIDRef`), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
 
 ### OLE 개체와 차트

@@ -1388,7 +1388,7 @@ BULLET 레코드는 25바이트: 머리 12, 문자 2, 그림 여부 i32(0 또는
 **아직 어긋난 것과 이유**
 - 쪽 테두리 위치 [관찰 1파일, 스펙과 충돌, 고치지 않음]: PageFunctions.hwpx(`textBorder="PAPER"`, 간격 1417)의 미리보기에서 한글은 테두리를 **본문 영역 바깥 1417**에 그리는데(x 7138..52380, 본문 8504..51024),
   우리는 종이 가장자리 안쪽 1417에 그린다. 스펙은 bit0 = 1이 "종이 기준"이라 하고 표본 60개가 모두 bit0=1·1417이다(테두리 없음). 한글이 PAPER를 본문처럼 그리는 것인지 이 파일만의 일인지 몰라 바꾸지 않았다. **한글 뷰어로 이 파일을 열어 확인 필요.**
-- 줄 번호(`showLineNumber`, `lineNumberShape`): PageFunctions 미리보기에 줄 번호 1, 2, 3이 있는데 모델에 아예 없어 그리지 않는다.
+- 줄 번호: 당시에는 그리지 않았다. 지금은 그린다(아래 "줄 번호").
 - 글상자 안 세로 가운데: RectInRect 미리보기에서 한글은 글줄과 그 문단에 매인 도형(글 앞으로 놓기)의 아래 끝까지를 내용 높이로 보고 가운데 맞춘다(계산이 한글 위치와 일치: 위 6327 대 6280 HWPUNIT). 우리는 글줄만 센다. 개체가 든 글상자의 한 파일 관찰이라 고치지 않았다.
 - SimplePicture: 그림 효과(그림자·네온·반사·부드러운 가장자리)가 있는 그림이 미리보기에서 종이 기준 위치보다 (+1255, +1165) HWPUNIT 아래·오른쪽이다. 효과 때문인지 모른다.
 - distribution.hwp: 줄 피치가 저장된 vpos 간격(1652)보다 미리보기에서 0.5~1% 작다(아래로 갈수록 3~8px 어긋남). 다른 표본(MultiColumn 등)은 정확하므로 이 파일의 저장 줄 정보가 낡았거나 그림이 다르게 만들어졌을 것 [추정]. ① 같은 원문자 폭도 다르다.
@@ -2821,3 +2821,24 @@ Finder와 `open`이 주는 경로, 그리고 Foundation `Process`가 넘기는 �
 앱을 임시 폴더에 만들어(번들·서명·Info.plist) 실행합니다. 앱의 시험 훅(`ODH_TEST_SCRIPT`, `ODH_TEST_OUT`,
 `ODH_TEST_QUIT`, `ODH_PRINT_TO_PDF`)은 단계(JS, 키, 기다림)를 돌리고 결과·창 제목·저장 안 함 표시를 JSON으로 씁니다.
 `ODH_PRINT_TO_PDF`이면 인쇄 창 없이 그 PDF로만 인쇄합니다(프린터로 보내지 않음).
+
+## 줄 번호
+
+- 설정: `sections[k].lineNumbers {show, restartType, countBy, distance, startNumber}` (`hwpx/linenumber.py`, `js/linenumber.js`). HWPX
+  `hp:visibility@showLineNumber`와 `hp:lineNumberShape`의 이름 그대로입니다. 기본값(모두 0, 표시 안 함)인 구역에는 키가 없습니다.
+  `restartType` 1 쪽마다, 2 구역마다, 3 이어서 [참조 구현: hwpxlib]. 0은 쪽마다로 봅니다 [추정].
+- 자리 [관찰: reader_writer_PageFunctions.hwpx의 미리 보기 그림]: 숫자의 오른쪽 끝이 본문 왼쪽에서 `distance`(1417)만큼 왼쪽,
+  기준선은 그 줄의 기준선, 빈 줄에도 번호가 붙습니다. 우리 화면은 이 그림과 같은 자리에 1, 2, 3을 그립니다.
+- [관찰: 한글 뷰어] 표 안의 줄은 세지 않고, 표만 든 문단은 한 줄로 셉니다(번호는 표의 아래쪽 줄 옆). `countBy`가 5면 5, 10, 15에만 표시하고,
+  `startNumber`가 3이면 첫 줄이 3입니다.
+- [추정]: 다단은 단마다 그 단의 왼쪽에 그립니다. 글상자·각주·미주·머리말 안의 줄은 세지 않습니다.
+  어울림으로 양쪽에 나뉜 글은 한 줄입니다. `countBy` 0은 1, `startNumber` 0은 1입니다.
+  번호 표시가 없는 구역의 줄은 "이어서"에서 세지 않습니다. 글자 모양은 `줄 번호` 스타일, 없으면 바탕글입니다.
+- 번호는 조판에 들어가지 않습니다. 조판 뒤에 `numberLines`가 쪽마다 첫 번호(`page.ln`)만 정하고, 그리기는 보이는 쪽에서만 합니다.
+- HWP 5.0에는 저장 위치를 모릅니다. .hwp 문서에서 설정하면 화면·인쇄에 적용되고, HWPX로 저장하거나 DOCX·ODT로 내보낼 때는 변환 결과에
+  써 넣으며(`linenumber.carry`), .hwp로 저장하면 알립니다. .hwp 문서를 다시 열거나 자동 저장에서 복구하면 설정은 없습니다.
+- 내보내기: DOCX `w:lnNumType`(문단 제외는 `w:suppressLineNumbers`), ODT `text:linenumbering-configuration`(문서 전체에 하나뿐이라
+  첫 설정을 쓰고, 구역마다 새로 시작과 시작 번호는 옮기지 못한다고 알림). HTML·TXT·Markdown에는 넣지 않습니다. DOCX의 `w:start`는
+  표준 설명대로 첫 번호로 읽고 씁니다(Word에서 확인 전).
+- 시험: `tests/test_editor_linenumber.py`, `tests/test_editor_linenumber_e2e.py`.
+
