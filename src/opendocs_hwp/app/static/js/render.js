@@ -1,8 +1,8 @@
 // Drawing a laid-out page as SVG (HWPUNIT user space). Every glyph gets its
 // own x so the browser draws exactly the layout computed in layout.js.
 
-import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, ksAlign, width100 } from './fonts.js';
-import { flatten, formatNumber, MM, matMul, matApply } from './layout.js';
+import { fontStack, fontWeight, glyphScale, boldWorks, shownChar, shownText, ksWidth, ksAlign, width100, langOf } from './fonts.js';
+import { flatten, formatNumber, MM, matMul, matApply, textWidth } from './layout.js';
 import { renderEquation } from './eqlayout.js';
 import { renderForm } from './forms.js';
 import { visibleBorderFill } from './parabox.js';
@@ -13,6 +13,7 @@ import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 import { decoratePicture, fillImage } from './picfx.js';
 import { hasMarks, paraMarkState, displayFor } from './trackmodel.js';
+import { upright, uprightOffset, localEntry, turnMatrix } from './vertical.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -194,6 +195,14 @@ function renderCharBorders(boxes, ox, baseline, env, ctx) {
   return s;
 }
 
+// An upright character of a vertical line, inside the line's turned group: `x` is where its square starts along the
+// line. It is turned back about the middle of the square; 장평 narrows it (`ratio`); dx, dy: offsets on the page.
+export function uprightText(ch, x, baseline, size, ratio, attrs, dx = 0, dy = 0) {
+  const [ox, oy] = uprightOffset(ch, size);
+  const scale = ratio !== 1 ? ` scale(${r1(ratio * 100) / 100} 1)` : '';
+  return `<text transform="translate(${r1(x + size / 2 + dy)} ${r1(baseline - size * 0.35 - dx)}) rotate(-90)${scale}" x="${r1(ox / ratio)}" y="${r1(oy)}" text-anchor="middle" ${attrs}>${esc(ch)}</text>`;
+}
+
 function renderLine(e, env, page, ctx) {
   const { line, x: ox, y: top } = e;
   const baseline = top + line.ascent;
@@ -205,6 +214,15 @@ function renderLine(e, env, page, ctx) {
       // a picture bullet: the image as high as the character, resting on the baseline
       const size = line.prefix.tw;
       s += `<image href="${esc(ctx.binUrl(line.prefix.image))}" x="${r1(px)}" y="${r1(baseline - size * 0.85)}" width="${r1(size)}" height="${r1(size)}" preserveAspectRatio="xMidYMid meet" class="bullet-img"/>`;
+    } else if (e.vert && [...line.prefix.text].some(ch => upright(ch, e.vert.mode))) {
+      let at = px;
+      for (const ch of shownText(line.prefix.text)) {
+        const up = upright(ch, e.vert.mode);
+        const lang = langOf(ch.codePointAt(0));
+        const attrs = `style="${fontStyle(shape, lang, shape.size)}" ${textFill(shape, lang)}`;
+        s += up ? uprightText(ch, at, baseline, shape.size, 1, attrs) : `<text x="${r1(at)}" y="${r1(baseline)}" ${attrs}>${esc(ch)}</text>`;
+        at += up ? shape.size : textWidth(ch, shape);
+      }
     } else {
       s += `<text x="${r1(px)}" y="${r1(baseline)}" style="${fontStyle(shape, 0, shape.size)}" ${textFill(shape, 0)}>${esc(shownText(line.prefix.text))}</text>`;
     }
@@ -237,7 +255,10 @@ function renderLine(e, env, page, ctx) {
     const runFace = runShape.faces[b.lang] || runShape.faces[0] || '';
     const runRatio = (runShape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(runFace, b.lang) * (b.sq || 1);
     let text = '';
-    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)) {
+    const stands = e.vert ? upright(b.ch, e.vert.mode) : false;
+    const glyphs = []; // the characters of a run of upright ones, each drawn in its own square
+    while (m < boxes.length && boxes[m].type === 'ch' && boxes[m].cs === b.cs && boxes[m].lang === b.lang && (boxes[m].sq || 1) === (b.sq || 1)
+      && (!e.vert || upright(boxes[m].ch, e.vert.mode) === stands)) {
       // a character whose advance is known for a substituted face (fonts.js ksWidth: the KS fonts' cells, 함초롬's own
       // widths): the glyph, drawn at runRatio, sits in the middle of it (an opening quote or bracket against the right
       // side, a closing one against the left), and a wider glyph overhangs it the same way
@@ -249,7 +270,8 @@ function renderLine(e, env, page, ctx) {
         const side = ksAlign(boxes[m].ch);
         pad = side > 0 ? free : side < 0 ? 0 : free / 2;
       }
-      xs.push(ox + boxes[m].x + pad + (boxes[m].gx || 0));
+      xs.push(ox + boxes[m].x + (stands ? 0 : pad) + (boxes[m].gx || 0));
+      if (stands) glyphs.push(shownChar(boxes[m].ch, runFace));
       text += boxes[m].ch === ' ' || boxes[m].ch === ' ' ? ' ' : boxes[m].ch === '­' ? '' : shownChar(boxes[m].ch, runFace);
       if (boxes[m].ch === '­') xs.pop();
       m += 1;
@@ -271,7 +293,7 @@ function renderLine(e, env, page, ctx) {
     const ratio = (shape.ratio?.[b.lang] ?? 100) / 100 * glyphScale(shape.faces[b.lang] || shape.faces[0] || '', b.lang) * (b.sq || 1);
     const style = fontStyle(shape, b.lang, size);
     s += renderRun({ shape, lang: b.lang, size, text, xs, boxes: boxes.slice(k, m), y, baseline, ratio, style, x1, x2, ox,
-      fill: textFill(shape, b.lang, size) });
+      fill: textFill(shape, b.lang, size), upright: stands ? glyphs : null });
     k = m;
   }
   const tracked = line.last ? trackedBreak(e.L.p, env) : null;
@@ -493,8 +515,8 @@ export function renderPage(page, env, { binUrl, skip = null, view = null }) {
       case 'cell': s += renderCell(e, ctx); break;
       case 'zone': s += renderCell({ ...e, zoneOnly: true }, ctx); break;
       case 'shape': s += renderShape(e, ctx); break;
-      case 'pbox': s += renderParaBox(e, ctx); break;
-      case 'line': s += renderLine(e, env, page, ctx); break;
+      case 'pbox': s += e.vert ? `<g transform="${turnMatrix(e.vert)}">${renderParaBox(e, ctx)}</g>` : renderParaBox(e, ctx); break;
+      case 'line': s += e.vert ? `<g class="vline" transform="${turnMatrix(e.vert)}">${renderLine(localEntry(e), env, page, ctx)}</g>` : renderLine(e, env, page, ctx); break;
       case 'picture': s += (e.item?.kind === 'ole' && (renderVideoEntry(e, ctx) || renderOleEntry(e, ctx))) || renderPicture(e, binUrl, ctx); break;
       case 'object': {
         if (e.item?.kind === 'form' && e.item.form) {

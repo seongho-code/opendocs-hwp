@@ -18,7 +18,7 @@ from typing import Any, Iterable
 from ..hwpx import linenumber as LN
 from ..hwp5 import records as R
 from ..hwp5.document import EXTENDED_CONTROLS, HwpFile, _field_name, _Tok, _units, decode_text
-from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, _wstr as _wstr_out
+from ..hwp5.writer import FIELD_IDS, SectionWriter, _cid, _ctrl_chars, text_direction_name, _wstr as _wstr_out
 from ..hwpx.editor import _to_et
 from ..hwpx.picture import PictureNode
 from ..hwpx.section import WriteContext
@@ -86,6 +86,12 @@ CTRL_KINDS = {"secd": "secd", "cold": "cold", "head": "header", "foot": "footer"
 
 
 _MARK_CODES = frozenset((HTRACK.CODE_BEGIN, HTRACK.CODE_END))
+
+
+def _text_dir(prop: int) -> dict:
+    """{"textDir": ...} from the property of a vertical list's header (세로쓰기), {} of a horizontal one."""
+    value = prop & 7
+    return {"textDir": text_direction_name(value)} if value else {}
 
 
 def picture_dim(data: bytes, spans: list | None) -> tuple[int, int] | None:
@@ -1213,7 +1219,7 @@ class Hwp5Adapter:
             margin = list(struct.unpack_from("<4H", ld, 8)) if len(ld) >= 16 else [283] * 4
             shape["text"] = {"list": len(lists), "margin": margin}
             lists.append({"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
-                          "paragraphs": [self._paragraph(p) for p in paragraphs]})
+                          **_text_dir(prop), "paragraphs": [self._paragraph(p) for p in paragraphs]})
             break
         return shape
 
@@ -1257,7 +1263,7 @@ class Hwp5Adapter:
             d = lh.rec.data
             prop = struct.unpack_from("<I", d, 4)[0] if len(d) >= 8 else 0
             entry = {"key": self.reg.key(lh), "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
-                     "paragraphs": [self._paragraph(p) for p in paragraphs]}
+                     **_text_dir(prop), "paragraphs": [self._paragraph(p) for p in paragraphs]}
             if len(d) >= 16:
                 entry["width"], entry["height"] = struct.unpack_from("<II", d, 8)
             out.append(entry)
@@ -1287,7 +1293,7 @@ class Hwp5Adapter:
             col, row, col_span, row_span, w, h, cl, cr, ct, cb, bf = struct.unpack_from("<4HII4HH", cd, 8)
             cells.append({"key": self.reg.key(lh), "row": row, "col": col, "rowSpan": row_span, "colSpan": col_span,
                           "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
-                          "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
+                          "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3], **_text_dir(prop),
                           "header": bool(prop >> 18 & 1), "protect": bool(prop >> 17 & 1),
                           "oneLine": (prop >> 3 & 3) == 1, "name": HBODY.Section.list_name(cd, 38),
                           "paragraphs": [self._paragraph(p) for p in paragraphs]})

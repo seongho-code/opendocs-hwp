@@ -4,6 +4,8 @@
 // [추정] The look of the effects is read from the names in the format (outline types, shadow offsets in % of the font
 // size, line shapes of table 25); 한글's own drawing was not compared pixel by pixel.
 
+import { uprightText } from './render.js';
+
 const r1 = v => Math.round(v * 10) / 10;
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ESC[c]);
@@ -71,7 +73,10 @@ const OUTLINE_DASH = { DOT: '1 2', DASH: '4 2', DASH_DOT: '4 1.5 1 1.5', DASH_DO
 // and emphasis marks.
 export function renderRun(o) {
   const { shape, size, text, xs, y, baseline, ratio, style, x1, x2 } = o;
-  const at = (dx, dy, attrs) => `<text x="${xs.map(v => r1((v + dx) / ratio)).join(' ')}" y="${r1(y + dy)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" ${attrs}>${esc(text)}</text>`;
+  // (dx, dy: offsets of the copies of the shadow and relief effects)
+  const at = o.upright // 세로쓰기: the characters that stand in the turned line, one by one
+    ? (dx, dy, attrs) => o.upright.map((ch, k) => uprightText(ch, xs[k], y, size, ratio, `style="${style}" ${attrs}`, dx, dy)).join('')
+    : (dx, dy, attrs) => `<text x="${xs.map(v => r1((v + dx) / ratio)).join(' ')}" y="${r1(y + dy)}"${ratio !== 1 ? ` transform="scale(${ratio} 1)"` : ''} style="${style}" ${attrs}>${esc(text)}</text>`;
   let s = '';
   if (text.trim()) {
     if (shape.shadow && shape.shadow !== 'NONE') {

@@ -17,6 +17,7 @@ import { zoneRects } from './tables.js';
 import { numberLines, lineNumberEntries } from './linenumber.js';
 import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
+import { isVertical, upright, lineRect, thickOf } from './vertical.js';
 
 // useStored: break lines where the file's stored line layout says (off: measure only).
 const INVISIBLE = new Set(['secd', 'cold', 'header', 'footer', 'pageNum', 'pageHiding', 'newNum', 'bookmark', 'fieldEnd']);
@@ -400,6 +401,8 @@ function atomsOf(p, env, width) {
           a.sp = charSpacing(ch, shape, lang);
           a.space = ch === ' ';
           a.cjk = isCJK(code);
+          // 세로쓰기: an upright character takes its square, whatever its width is when it lies flat
+          if (env.vert && upright(ch, env.vert)) a.w = a.size + a.sp;
         }
         atoms.push(a);
         off += len;
@@ -414,13 +417,15 @@ function atomsOf(p, env, width) {
     if (tdisp?.hide) {
       // nothing to lay out
     } else if (OBJECT_KINDS.has(it.kind)) {
-      const obj = objectLayout(it, env, width);
+      let obj = objectLayout(it, env, width);
       obj.trk = tdisp ? { kind: tdisp.kind, color: tdisp.color } : null; // drawn with a coloured frame (render.js 'trk')
+      if (env.vert) obj = turnedObject(obj);
       if (it.inline) {
+        const m = marginsOf(it, env.vert);
         a.type = 'obj';
         a.obj = obj;
-        a.w = obj.w + (it.outMargin?.[0] || 0) + (it.outMargin?.[1] || 0);
-        a.h = (obj.fullH ?? obj.h) + (it.outMargin?.[2] || 0) + (it.outMargin?.[3] || 0);
+        a.w = obj.w + m[0] + m[1];
+        a.h = (obj.fullH ?? obj.h) + m[2] + m[3];
       } else {
         a.type = 'anchor';
         a.obj = obj;
@@ -473,6 +478,16 @@ function canBreakBetween(a, b, ps) {
   return a.ch === '-' || a.ch === '/' ;
 }
 
+// An object in vertical text stays upright: along the line it takes its height, across the lines its width.
+const turnedObject = O => ({ kind: 'turned', inner: O, w: O.fullH ?? O.h, h: O.w, item: O.item });
+
+// 바깥 여백 [left, right, top, bottom] of an object as the list sees them: in vertical text "left" is the top margin
+// (along the line) and "top" the right one (the first line's side).
+function marginsOf(it, vert) {
+  const m = it.outMargin || [0, 0, 0, 0];
+  return vert ? [m[2], m[3], m[1], m[0]] : m;
+}
+
 // Height above and below the baseline of an inline object: an equation sits on its stored base line (percent of its
 // height); anything else is laid out like one big character, 85% above the baseline and 15% below.
 // [관찰] 한글 stores baseline = 0.85 × height for a line holding only a 글자처럼 취급 table or picture, and draws the
@@ -480,6 +495,7 @@ function canBreakBetween(a, b, ps) {
 export function objectBase(b) {
   const it = b.item;
   if (b.obj?.base) return b.obj.base; // 덧말 / 글자 겹치기 (js/textobj-draw.js)
+  if (b.obj?.kind === 'turned') return { a: b.h * 0.85, d: b.h * 0.15 };
   const m = it?.outMargin || [0, 0, 0, 0];
   const bl = it?.kind === 'equation' ? it.eq?.baseLine : 0;
   if (!bl || !b.obj) return { a: b.h * 0.85, d: b.h * 0.15 };
@@ -874,7 +890,7 @@ export function layoutParagraph(p, width, env, obs = null) {
     if (it.lists) labels += `[${env.labelsKey}]`;
   }
   const obsKey = obs && obs.length ? obs.map(o => `${Math.round(o.x0)},${Math.round(o.y0)},${Math.round(o.x1)},${Math.round(o.y1)},${o.flow}`).join(';') : '';
-  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${gridKey(env.grid)}|${obsKey}`;
+  const key = `${options.useStored ? 's' : 'm'}|${width}|${prefix ? prefix.sig ?? `${prefix.text}/${prefix.cs}/${prefix.autoIndent !== false ? 'h' : ''}` : ''}|${labels}|${env.tabStop || 8000}|${gridKey(env.grid)}|${obsKey}|${env.vert || ''}`;
   let byKey = paraCache.get(p);
   if (!byKey) paraCache.set(p, (byKey = new Map()));
   const hit = byKey.get(key);
@@ -956,10 +972,13 @@ function shapeLayout(it, env) {
       const [x0, y0, x1, y1] = bboxOf(m, sh.box || [0, 0, sh.orig?.[0] || it.width, sh.orig?.[1] || it.height]);
       const [ml, mr, mt, mb] = sh.text.margin || [283, 283, 283, 283];
       const lst = it.lists[sh.text.list];
-      const R = placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, Math.max(x1 - x0 - ml - mr, 200), env);
-      const free = y1 - y0 - mt - mb - R.inner;
-      const dy = lst.vAlign === 'CENTER' ? free / 2 : lst.vAlign === 'BOTTOM' ? free : 0;
-      texts.push({ R, x: x0 + ml, y: y0 + mt + Math.max(dy, 0) });
+      const vert = isVertical(lst.textDir) ? lst.textDir : '';
+      const along = vert ? y1 - y0 - mt - mb : x1 - x0 - ml - mr;
+      const R = placeList(`${it.c}:${sh.text.list}`, lst.paragraphs, Math.max(along, 200), env, vert);
+      const free = (vert ? x1 - x0 - ml - mr : y1 - y0 - mt - mb) - R.inner;
+      const off = Math.max(lst.vAlign === 'CENTER' ? free / 2 : lst.vAlign === 'BOTTOM' ? free : 0, 0);
+      // vertical: x is the right edge of the text (세로 정렬 위 = at the right, where the text starts)
+      texts.push(vert ? { R, x: x1 - mr - off, y: y0 + mt } : { R, x: x0 + ml, y: y0 + mt + off });
     }
     for (const ch of sh.children || []) visit(ch, m);
   };
@@ -1025,6 +1044,8 @@ export function layoutTable(it, env) {
     const m = c.margin || inner;
     const w = xb[Math.min(c.col + c.colSpan, cols)] - xb[c.col];
     const listId = `${it.c}:${k}`;
+    // a vertical cell is laid out when the row heights are known: they are the length of its lines
+    if (isVertical(c.textDir)) return { cell: c, k, listId, w, m, vert: c.textDir, content: null, need: 0 };
     const content = placeList(listId, c.paragraphs, Math.max(w - m[0] - m[1], 100), env);
     return { cell: c, k, listId, w, m, content, need: content.inner + m[2] + m[3] };
   });
@@ -1048,6 +1069,16 @@ export function layoutTable(it, env) {
     if (sum < target) rh[r1 - 1] += target - sum;
   }
   for (let r = 0; r < rows; r++) if (!rh[r]) rh[r] = 1000;
+  // [추정] a vertical cell whose columns do not fit its width makes its row higher (longer lines, fewer of them)
+  for (const pc of placed) {
+    if (!pc.vert) continue;
+    const c = pc.cell;
+    const r1 = Math.min(c.row + c.rowSpan, rows);
+    let height = 0;
+    for (let r = c.row; r < r1; r++) height += rh[r];
+    const need = verticalLength(pc, height - pc.m[2] - pc.m[3], env);
+    if (need + pc.m[2] + pc.m[3] > height) rh[r1 - 1] += need + pc.m[2] + pc.m[3] - height;
+  }
   const yb = [0];
   for (let r = 0; r < rows; r++) yb.push(yb[r] + rh[r]);
   for (const pc of placed) {
@@ -1055,8 +1086,11 @@ export function layoutTable(it, env) {
     pc.x = xb[c.col];
     pc.y = yb[c.row];
     pc.h = yb[Math.min(c.row + c.rowSpan, rows)] - yb[c.row];
-    const free = pc.h - pc.m[2] - pc.m[3] - pc.content.inner;
-    pc.dy = pc.m[2] + (c.vAlign === 'CENTER' ? free / 2 : c.vAlign === 'BOTTOM' ? free : 0);
+    if (pc.vert) pc.content = placeList(pc.listId, c.paragraphs, Math.max(pc.h - pc.m[2] - pc.m[3], 100), env, pc.vert);
+    const free = (pc.vert ? pc.w - pc.m[0] - pc.m[1] : pc.h - pc.m[2] - pc.m[3]) - pc.content.inner;
+    const off = c.vAlign === 'CENTER' ? free / 2 : c.vAlign === 'BOTTOM' ? free : 0;
+    // vertical: 세로 정렬 moves the columns (위 = at the right, where the text starts)
+    if (pc.vert) { pc.dy = pc.m[2]; pc.dx = Math.max(off, 0); } else pc.dy = pc.m[2] + off;
   }
   let headerRows = 0;
   if (it.repeatHeader) {
@@ -1087,15 +1121,35 @@ export function layoutTable(it, env) {
 // A paragraph list laid out without page breaks (cells, headers, notes).
 const listCache = new WeakMap();
 
-export function placeList(listId, paragraphs, width, env) {
+// The line length (at least `from`) at which the columns of a vertical cell fit between its left and right margins.
+function verticalLength(pc, from, env) {
+  const room = pc.w - pc.m[0] - pc.m[1];
+  const fits = len => placeList(pc.listId, pc.cell.paragraphs, len, env, pc.vert).inner <= room + 0.5;
+  let lo = Math.max(from, 100);
+  if (fits(lo)) return from;
+  let hi = lo;
+  do { lo = hi; hi *= 2; } while (hi < 200000 && !fits(hi));
+  if (!fits(hi)) return from; // no length helps (too many paragraphs): the columns stick out
+  while (hi - lo > 100) {
+    const mid = Math.round((lo + hi) / 2);
+    if (fits(mid)) hi = mid; else lo = mid;
+  }
+  return hi;
+}
+
+// `vert`: '' or the 세로쓰기 mode of the list (js/vertical.js). `width` is then the length of the lines, `height` and
+// `inner` are what the lines take from right to left, and every position in the result is in the list's logical frame.
+export function placeList(listId, paragraphs, width, env, vert = '') {
   let byWidth = listCache.get(paragraphs);
-  const key = `${listId}|${width}`;
+  const key = `${listId}|${width}|${vert}`;
   if (byWidth) {
     const hit = byWidth.get(key);
     if (hit && hit.env === env.shapesKey && hit.labels === env.labelsKey) return hit.R;
   } else {
     listCache.set(paragraphs, (byWidth = new Map()));
   }
+  const outer = env.vert;
+  env.vert = vert;
   let y = 0;
   let anchor = null; // y of stored vpos 0 while the list is as loaded
   let dirty = false;
@@ -1109,10 +1163,10 @@ export function placeList(listId, paragraphs, width, env) {
     const blocks = [];
     for (const b of L.blocks) {
       const it = b.item;
-      const m = it.outMargin || [0, 0, 0, 0];
+      const m = marginsOf(it, vert);
       y += m[2] + Math.max(it.pos?.vertOffset || 0, 0);
       const home = [blockX({ ...it, pos: { ...(it.pos || {}), horzAlign: 'LEFT', horzOffset: 0 } }, b.obj.w, 0, width, 0, width), y - Math.max(it.pos?.vertOffset || 0, 0)];
-      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width) + marginDx(it), y, home });
+      blocks.push({ a: b, x: blockX(it, b.obj.w, 0, width, 0, width) + marginDx(it), y, home: vert ? null : home });
       y += (b.obj.fullH ?? b.obj.h) + m[3];
       anchor = null;
     }
@@ -1148,8 +1202,9 @@ export function placeList(listId, paragraphs, width, env) {
   // places its text vertically (a two-line cell with 10pt after-spacing keeps the row height 한글 stored, and its
   // text stays centered). ``height`` keeps it for the lists that stack (notes, headers); ``inner`` leaves it out.
   const trail = lastE ? lastE.L.after || 0 : 0;
-  const R = { listId, width, height: y, inner: y - trail, entries };
+  const R = { listId, width, height: y, inner: y - trail, vert, entries };
   byWidth.set(key, { R, env: env.shapesKey, labels: env.labelsKey });
+  env.vert = outer;
   return R;
 }
 
@@ -1339,6 +1394,8 @@ function planIncremental(doc, env, prev) {
 // The lines and nested objects of a table cell, as table-local [top, bottom] ranges (cut points go between them).
 function cellSpans(T, pc) {
   if (pc.spans) return pc.spans;
+  // the columns of a vertical cell all run from its top to its bottom: a page break cannot go through them
+  if (pc.vert) return (pc.spans = [[T.yb[pc.cell.row], T.yb[Math.min(pc.cell.row + pc.cell.rowSpan, T.rows)]]]);
   const base = T.yb[pc.cell.row] + pc.dy;
   const out = [];
   for (const e of pc.content.entries) {
@@ -2367,7 +2424,25 @@ function emit(e, out, env, depth, page) {
   }
 }
 
+// The turn of the vertical list being emitted ({X, Y, mode}: js/vertical.js), null in horizontal text.
+let turn = null;
+
+// A vertical list: its text area has the top right corner (X, Y).
+function emitTurned(R, X, Y, out, env, depth, zone, page) {
+  const outer = turn;
+  turn = { X, Y, mode: R.vert };
+  emitList(R, 0, 0, out, env, depth, zone, 0, R.width, page);
+  turn = outer;
+}
+
 function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
+  if (O.kind === 'turned') { // upright again, in its box of the logical frame
+    const t = turn;
+    turn = null;
+    emitObject(O.inner, t.X - y - O.h, t.Y + x, out, env, depth, zone, page);
+    turn = t;
+    return;
+  }
   if (O.trk) out.push({ k: 'trk', x, y, w: O.w, h: O.h, ...O.trk });
   if (O.kind === 'captioned') {
     emitObject(O.body, x + O.ox, y + O.oy, out, env, depth, zone, page, home && [home[0] + O.ox, home[1] + O.oy]);
@@ -2378,7 +2453,10 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
     if (O.cap) emitList(O.cap.R, x, top ? y : y + O.h + O.cap.gap, out, env, depth + 1, zone, x, x + O.cap.R.width, page);
   } else if (O.kind === 'shape') {
     out.push({ k: 'shape', x, y, w: O.w, h: O.h, item: O.item, home });
-    for (const t of O.texts) emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
+    for (const t of O.texts) {
+      if (t.R.vert) emitTurned(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, page);
+      else emitList(t.R, x + t.x, y + t.y, out, env, depth + 1, zone, x + t.x, x + t.x + t.R.width, page);
+    }
   } else {
     out.push({ k: O.kind === 'picture' || O.kind === 'ole' ? 'picture' : 'object', x, y, w: O.w, h: O.h, item: O.item, tx: O.tx, home });
   }
@@ -2386,11 +2464,17 @@ function emitObject(O, x, y, out, env, depth, zone, page, home = null) {
 
 function emitLine(L, li, x, y, list, pi, out, env, depth, zone, cx0, cx1, page, ptop = null) {
   const line = L.lines[li];
-  out.push({ k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial, ptop });
+  const rec = { k: 'line', list, pi, L, li, line, x, y, zone, depth, cx0, cx1, page: page?.number, cser: curSerial, ptop };
+  if (turn) { // x, y, cx0, cx1 and the height bh become the box of the line on the page
+    rec.vert = { X: turn.X, Y: turn.Y, x, y, cx0, cx1, mode: turn.mode };
+    const thick = thickOf(line);
+    Object.assign(rec, { x: turn.X - y - thick, y: turn.Y + cx0, cx0: turn.X - y - thick, cx1: turn.X - y, bh: cx1 - cx0 });
+  }
+  out.push(rec);
   for (const b of line.boxes) {
     if (b.type !== 'obj') continue;
     const it = b.item;
-    const m = it.outMargin || [0, 0, 0, 0];
+    const m = marginsOf(it, turn);
     const ox = x + b.x + m[0];
     // never above the line's top: a stored baseline was set for the object's height in 한글, and ours may be taller
     const oy = y + Math.max(line.ascent - objectBase(b).a, 0) + m[2];
@@ -2407,8 +2491,14 @@ function emitList(R, x, y, out, env, depth, zone, cx0, cx1, page, clip = null) {
     for (const f of e.floats) {
       if (clip && clip[0] > e.top) continue;
       if (!page?.g) continue;
-      const [fx, fy] = floatXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g);
-      floating(out, f.item, () => emitObject(f.obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, f.obj.w, f.obj.h, y + e.top, x, cx1 - cx0, page.g)));
+      // [추정] a floating object of vertical text is placed against the text area as on a horizontal page
+      const t = turn;
+      const obj = f.obj.kind === 'turned' ? f.obj.inner : f.obj;
+      const [top, left, wide] = t ? [t.Y, t.X - R.inner, R.inner] : [y + e.top, x, cx1 - cx0];
+      const [fx, fy] = floatXY(f.item, obj.w, obj.h, top, left, wide, page.g);
+      turn = null;
+      floating(out, f.item, () => emitObject(obj, fx, fy, out, env, depth, zone, page, homeXY(f.item, obj.w, obj.h, top, left, wide, page.g)));
+      turn = t;
     }
   }
 }
@@ -2446,7 +2536,9 @@ function emitTable(T, x, y, r0, r1, repeat, out, env, depth, zone, page, t0 = nu
       const cx = x + pc.x;
       const yy = y + dy0 + cy - top;
       out.push({ k: 'cell', x: cx, y: yy, w: pc.w, h: ch, bf: env.bf(c.borderFill), list: pc.listId, ctrl: T.item.c, depth: depth + 1, zone });
-      if (ta !== null) {
+      if (pc.vert) { // drawn whole, on the page its top is on
+        if (c.row >= a && (ta === null || T.yb[c.row] >= top - 0.5)) emitTurned(pc.content, cx + pc.w - pc.m[1] - pc.dx, yy + pc.dy, out, env, depth + 1, zone, page);
+      } else if (ta !== null) {
         // a table cut inside rows: the lines of the cell that lie in this piece
         emitList(pc.content, cx + pc.m[0], y + dy0 + T.yb[c.row] - top + pc.dy, out, env, depth + 1, zone, cx, cx + pc.w, page,
           [top - T.yb[c.row] - pc.dy - 0.5, clipBottom - T.yb[c.row] - pc.dy - 0.5]);
@@ -2584,6 +2676,9 @@ export function lineFor(layout, pos) {
 export function caretRect(layout, pos) {
   const r = lineFor(layout, pos);
   if (!r) return null;
-  const x = r.x + xAt(r.line, pos.off);
-  return { pageIndex: r.pageIndex, x, y: r.y, h: r.line.ascent + r.line.descent, rec: r };
+  const at = xAt(r.line, pos.off);
+  const box = lineRect(r, at, at);
+  // vertical text: the caret lies across the column (w wide; h = w for callers that only need a height)
+  if (r.vert) return { pageIndex: r.pageIndex, x: box.x, y: box.y, w: box.w, h: box.w, vert: true, rec: r };
+  return { pageIndex: r.pageIndex, x: box.x, y: box.y, h: box.h, rec: r };
 }

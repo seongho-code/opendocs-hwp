@@ -932,7 +932,7 @@ class HwpxAdapter:
             link, nxt = _int(sub.get("linkListIDRef")), _int(sub.get("linkListNextIDRef"))
             if link or nxt:  # a linked text box (글상자 연결): shown and kept, never changed [추정: see docs/editor-notes.md]
                 shape["text"]["link"] = {"id": link, "next": nxt}
-            lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"),
+            lists.append({"key": self.reg.key(sub), "vAlign": sub.get("vertAlign", "TOP"), **self._text_dir(sub),
                           "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
         return shape
 
@@ -963,6 +963,12 @@ class HwpxAdapter:
             "outMargin": [_int(g(out, k)) for k in ("left", "right", "top", "bottom")],
         }
 
+    @staticmethod
+    def _text_dir(sub: ET.Element) -> dict:
+        """{"textDir": ...} of a vertical list (세로쓰기), {} of a horizontal one."""
+        value = sub.get("textDirection", "HORIZONTAL")
+        return {"textDir": value} if value in ("VERTICAL", "VERTICALALL") else {}
+
     def _lists(self, holder: ET.Element) -> list[dict]:
         out = []
         for sub in holder.findall(HP + "subList"):
@@ -990,6 +996,7 @@ class HwpxAdapter:
                     "margin": [g(margin, k) for k in ("left", "right", "top", "bottom")]
                     if tc.get("hasMargin") == "1" else None,
                     "borderFill": _int(tc.get("borderFillIDRef"), 1), "vAlign": sub.get("vertAlign", "TOP"),
+                    **self._text_dir(sub),
                     "header": tc.get("header") == "1", "protect": tc.get("protect") == "1",
                     "oneLine": sub.get("lineWrap") == "SQUEEZE", "name": tc.get("name", ""),
                     "paragraphs": [self._paragraph(p) for p in sub.findall(HP + "p")]})
