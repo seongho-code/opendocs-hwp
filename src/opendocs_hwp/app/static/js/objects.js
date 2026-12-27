@@ -810,7 +810,7 @@ export function openObjectDialog(editor, item) {
           if (!same3) patch.fill = nf;
         }
       }
-      for (const x of extras) Object.assign(patch, x.read(q));
+      for (const x of extras) Object.assign(patch, x.read(q, patch));
       if (picUi) Object.assign(patch, picUi.read(q));
       if (Object.keys(patch).length) editor.setObject(item.c, patch);
       const angle = Math.round(Number(q('od-angle').value) || 0);

@@ -35,6 +35,7 @@ from . import shapes3 as S3
 from .. import dropcap as DC
 from . import textwm as TW
 from .common import BORDER_TYPES, EditError
+from . import lineends as LE
 
 HP = "{%s}" % ns.HP
 HC = "{%s}" % ns.HC
@@ -278,14 +279,13 @@ def check_caption(it: dict, kind_ok: bool = True) -> dict | None:
 def check_style(sh: dict, *, line_changed: bool = True, fill_changed: bool = True) -> dict:
     """{"line", "fill", "line_changed", "fill_changed"} from a shape model; only the changed parts are checked.
 
-    line: {color, width, style} | None; fill: {color} | None (gradient and picture fills cannot be made here)."""
+    line: {color, width, style, head?, tail?} (app/lineends.py) | None; fill: {color} | None (gradient and picture fills cannot be made here)."""
     line, fill = sh.get("line"), sh.get("fill")
     if line_changed and line is not None:
         if not isinstance(line, dict) or not _color_ok(line.get("color")) or line.get("style") not in LINE_STYLES \
                 or not (_is_int(line.get("width")) and 0 <= line["width"] <= MAX_LINE_WIDTH):
             raise EditError(f"bad line of a shape: {line!r}")
-        if line["style"] == "NONE":
-            line = None
+        line = None if line["style"] == "NONE" else LE.check(line)
     if fill_changed and fill is not None:
         if not isinstance(fill, dict) or set(fill) - {"color", "alpha"} or not _color_ok(fill.get("color")):
             raise EditError(f"bad fill of a shape: {fill!r}")
@@ -342,6 +342,9 @@ def check_new_shape(it: dict) -> dict:
             spec["m"] = [cw / spec["orig"][0], 0.0, 0.0, 0.0, ch / spec["orig"][1], 0.0]
     if typ in S3.NEW_TYPES:
         S3.check_extra(typ, sh, spec["orig"][0], spec["orig"][1], spec, it)
+        raw = sh.get("line")
+        if typ == "connectLine" and spec["line"] and not any(end in raw for end in LE.ENDS):
+            spec["line"] = LE.of_connector(sh.get("connType") or "", spec["line"])
         if typ != "container" and any(not lst.get("caption") for lst in it.get("lists") or ()):
             raise EditError("only a text box holds paragraph lists")
         _check_wm(it, spec)
@@ -546,10 +549,15 @@ def _mnum(v: float) -> str | int:
 
 def hwpx_line(line: dict | None) -> Element:
     line = line or {"color": "#000000", "width": 0, "style": "NONE"}
-    return Element("hp:lineShape", {"color": line["color"].upper(), "width": line["width"], "style": line["style"],
+    el = Element("hp:lineShape", {"color": line["color"].upper(), "width": line["width"], "style": line["style"],
                                     "endCap": "FLAT", "headStyle": "NORMAL", "tailStyle": "NORMAL", "headfill": 1,
                                     "tailfill": 1, "headSz": "MEDIUM_MEDIUM", "tailSz": "MEDIUM_MEDIUM",
                                     "outlineStyle": "NORMAL", "alpha": 0})
+    for end in LE.ENDS:
+        if end in line:
+            el.attrs.update({f"{end}Style": line[end]["style"], f"{end}Sz": line[end]["size"],
+                             f"{end}fill": int(line[end]["filled"])})
+    return el
 
 
 def hwpx_fill(color: str) -> Element:
@@ -621,6 +629,7 @@ def _hwpx_style(el: ET.Element, style: dict) -> None:
             ls.set("color", line["color"].upper())
             ls.set("width", str(line["width"]))
             ls.set("style", line["style"])
+            LE.apply_element(ls, line)
     if not style["fill_changed"]:
         return
     brush = el.find(HC + "fillBrush")
@@ -707,7 +716,10 @@ def line_bytes(line: dict | None, old: bytes | None = None) -> bytes:
     attr, outline = LINE_ATTR, 0
     if old is not None:
         attr, outline = struct.unpack_from("<IB", old, 8)
-    return struct.pack("<IiIB", color, width, (attr & ~0x3F) | style, outline)
+    attr = (attr & ~0x3F) | style
+    if line is not None:
+        attr = LE.apply_attr(attr, line)
+    return struct.pack("<IiIB", color, width, attr, outline)
 
 
 def hwp5_apply_style(data: bytes, style: dict) -> bytes:

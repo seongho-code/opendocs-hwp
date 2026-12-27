@@ -9,7 +9,8 @@ import { visibleBorderFill } from './parabox.js';
 import { renderOleEntry } from './chart.js';
 import { renderVideoEntry } from './video.js';
 import { renderTextObj } from './textobj-draw.js';
-import { arcPath, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
+import { arcPath, arcPoints, connectorSvg, curvePath, shadowOverride, textArtSvg } from './draw3render.js';
+import { endsSvg, trimEnds } from './lineends.js';
 import { renderRun, tabLeader, vAlignShift } from './charfx.js';
 import { decoratePicture, fillImage } from './picfx.js';
 import { hasMarks, paraMarkState, displayFor } from './trackmodel.js';
@@ -362,6 +363,7 @@ function renderShape(e, ctx) {
         if (sh.arc) {
           const { d } = arcPath(sh, T);
           sink.push(`<path d="${d}" fill="${(sh.arcType || 'NORMAL') === 'NORMAL' ? 'none' : fill}" ${stroke}/>`);
+          if (line && (sh.arcType || 'NORMAL') === 'NORMAL') sink.push(endsSvg(arcPoints(sh).map(([px, py]) => T(px, py)), line, sw, lineColor));
           break;
         }
       }
@@ -385,6 +387,7 @@ function renderShape(e, ctx) {
         const pts = (sh.points || []).map(([px, py]) => T(px, py));
         if (pts.length < 2) break;
         sink.push(`<path d="${curvePath(pts, sh.segs)}" fill="none" ${stroke}/>`);
+        if (line) sink.push(endsSvg(pts, line, sw, lineColor));
         break;
       }
       case 'connectLine': {
@@ -398,9 +401,11 @@ function renderShape(e, ctx) {
         break;
       }
       case 'line': case 'polygon': {
-        const pts = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => P(px, py)).join(' ');
-        if (sh.closed) sink.push(`<polygon points="${pts}" fill="${fill}" ${stroke}/>`);
-        else sink.push(`<polyline points="${pts}" fill="none" ${stroke}/>`);
+        const at = (sh.points || [[0, 0], [w0, h0]]).map(([px, py]) => T(px, py));
+        const path = list => list.map(([qx, qy]) => `${r1(qx)},${r1(qy)}`).join(' ');
+        if (sh.closed) sink.push(`<polygon points="${path(at)}" fill="${fill}" ${stroke}/>`);
+        else sink.push(`<polyline points="${path(trimEnds(at, line, sw))}" fill="none" ${stroke}/>`);
+        if (line && !sh.closed) sink.push(endsSvg(at, line, sw, lineColor));
         break;
       }
       case 'container':

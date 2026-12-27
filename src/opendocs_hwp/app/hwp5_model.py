@@ -57,6 +57,7 @@ from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
 from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
+from . import lineends as LE
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
     PAGE_NUMBER_POSITIONS, UNDERLINES, LINE_SHAPES, OUTLINES, SHADOWS, SYM_MARKS, TAB_TYPES, LINE_WRAPS, V_ALIGN_PARA, BREAK_LATIN,
@@ -1147,7 +1148,8 @@ class Hwp5Adapter:
             pos += 13
             style = BORDER_TYPES[lattr & 0x3F] if (lattr & 0x3F) < len(BORDER_TYPES) else "SOLID"
             if style != "NONE":
-                shape["line"] = {"color": color_hex(color) or "#000000", "width": width, "style": style}
+                shape["line"] = {"color": color_hex(color) or "#000000", "width": width, "style": style,
+                                 **LE.from_attr(lattr)}
             try:
                 fill, pos = parse_fill(d, pos)
             except (struct.error, ValueError, IndexError):

@@ -780,6 +780,22 @@ fontType,textShape,lineSpacing,charSpacing,align,pts}), 묶음 `container`의 `c
 - 글맵시 [추정]: HWPX `hp:textart`/`hp:textartPr`, HWP5 `$tat`(SHAPE_COMPONENT 태그 BEGIN+74). 모양(PLAIN, ARCH_UP, ARCH_DOWN, WAVE, SLANT_UP, SLANT_DOWN)의
   번호와 레코드 필드 순서는 추측이며 화면은 글을 상자에 맞추거나 `textPath`로 휜다. 샘플에는 연결선·글맵시·그림자가 없어 당시에는 확인하지 못했다(그 뒤 한글 뷰어에서 연결선 끝점과 글맵시를 확인, HWPX·HWP).
 
+### 화살표 (선 끝 모양, `app/lineends.py`, `js/lineends.js`)
+
+모델은 `line.head`(선의 시작)·`line.tail`(끝)에 `{style, size, filled}`를 두고, 화살표가 없는 끝은 키를 두지 않는다. HWPX는 `hp:lineShape`의
+`headStyle`/`tailStyle`·`headSz`/`tailSz`·`headfill`/`tailfill`, HWP 5.0은 선 속성 비트 10~31 [스펙 표 87]. 모양은 OWPML의 일곱 이름이고 채운 마름모·원·사각은
+`EMPTY_*`에 채움 표시다. 파일의 값 7~9는 채운 모양으로 읽는다 [추정]. 바꾸지 않은 끝의 속성·비트는 그대로 둔다.
+
+- 한글은 연결선 종류(`ONEWAY` 등)가 아니라 선의 화살표로 끝을 그린다 [관찰: 한글 뷰어, 표본 hwpxlib error_20230818_test.hwpx]. 새 연결선과 종류를 바꾼 연결선은
+  화살표를 종류에 맞추고(`ONEWAY` 끝, `BOTH` 양쪽, `NOARROW` 없음), 화살표를 바꾸면 종류를 맞춘다. 화면과 인쇄는 화살표만 본다.
+  따라서 전에 화살표 없이 저장한 연결선은 화면에도 화살표가 없다(종류를 다시 고르면 생긴다).
+- 그리는 것: 선, 연결선, 열린 호·다각형·곡선. `SIZE_SIZE`의 앞은 선 방향 길이, 뒤는 폭이다.
+- 크기 [관찰: 한글 뷰어 그림을 재어 맞춤, 굵기 12·33·100·200·283·400·567 HWPUNIT]: 선 굵기(300 HWPUNIT보다 가늘면 300)의 작게 2·보통 4·크게 6배.
+  마름모·원·사각은 보통이 10/3배이고 끝점에 가운데를 둔다. 이것은 윤곽선의 가운데 기준이고, 윤곽선은 선 굵기로 모서리를 둥글게 그리므로 실제로는 굵기만큼 더 크다.
+  오목한 화살은 길이의 0.625에서 파인다. 빈 모양의 속은 흰색으로 칠한다.
+- 개체 속성의 "화살표 시작"·"화살표 끝"(모양 목록의 글자가 미리 보기, 크기 9가지).
+- 시험: `tests/test_editor_lineends.py`, `tests/test_editor_lineends_e2e.py`.
+
 ### 글상자·그림 묶기, 풀기 (`app/grouping.py`)
 
 글상자와 그림은 모델로 다시 만들지 않는다. 원래 요소(HWP 5.0은 레코드 나무)를 복사해 자리만 바꾸므로 글 속의 컨트롤, 그림 원본과 조정 값이 그대로 남는다.
