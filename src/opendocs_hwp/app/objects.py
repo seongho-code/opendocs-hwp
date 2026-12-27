@@ -109,10 +109,9 @@ def check_size(it: dict, *, min_value: int = 1) -> tuple[int, int]:
 
 
 # 글상자 연결. The editor keeps a chain as {"id", "next"} on each box (next = the id of the box the text goes on in,
-# 0 = none) and all the text in the first box; `link_attrs` is the one place that says how that is written. No file
-# with linked boxes by 한글 is at hand, so what the numbers refer to is [추정]: the ids are the chain's own numbers
-# (HWPML's LinkListID / LinkListIDNext) and the box's hp:subList carries its number as its `id` too.
-# docs/editor-notes.md says what to change if a 한글 file shows something else.
+# 0 = none) and all the text in the first box; `link_attrs` is the one place that says how that is written.
+# [관찰: 한글 뷰어] linkListIDRef is the box's own number (not 0), linkListNextIDRef the next box's; any numbers that
+# pair up flow, and text stored in a later box is not shown (docs/editor-notes.md).
 def link_attrs(link: tuple[int, int]) -> dict[str, str]:
     """The attributes of a text box's hp:subList for the link (id, next); (0, 0) is a box without one."""
     own, nxt = link

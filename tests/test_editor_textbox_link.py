@@ -1,6 +1,6 @@
 """Linked text boxes (글상자 연결), server side: the link a file has is read, kept, written when the editor changes it,
 carried through the conversions with a warning, and no text is lost or doubled. What the editor does with a chain is in
-test_editor_textbox_link_e2e.py. What the numbers mean to 한글 is [추정] (docs/editor-notes.md)."""
+test_editor_textbox_link_e2e.py. What the numbers mean to 한글: docs/editor-notes.md [관찰]."""
 
 from __future__ import annotations
 
