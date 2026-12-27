@@ -6,7 +6,7 @@
 //   U+FF01..U+FF5E), the space (U+0020 <-> U+3000), the currency/sign forms (U+FFE0..U+FFE6), half-width katakana and
 //   punctuation (U+FF61..U+FF9F, with the voiced marks combined as in NFKC) and half-width Hangul letters
 //   (U+FFA0..U+FFDC <-> the compatibility jamo U+3131..U+3164).
-// 한글 <-> 한자 needs a dictionary and is not done.
+// 한글 <-> 한자 is in hanja.js.
 
 const CASED = /\p{Script=Latin}/u;
 

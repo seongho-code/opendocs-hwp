@@ -133,12 +133,15 @@ src/opendocs_hwp/
                         표 마당·자동 채우기·뒤집기·표로 차트, 개인 정보 보호, 문서 이력, 문서마당, 미리 보기, 글자 워터마크
       js/prefs.js, shortcuts.js, units.js
                         환경 설정, 단축키 바꾸기, 길이 단위
+      js/hanja.js, hanjalib.js
+                        한자 바꾸기 대화상자와 규칙 (자료는 GET /api/hanja)
       js/find.js, findlib.js, blocklib.js, blocktools.js, shapelib.js, drawlib.js, labels.js, pageops.js, fileformats.js
                         찾기·바꾸기, 문단 정렬·블록 계산, 그리기마당, 라벨 문서, 쪽 복제·지우기, 파일 형식 고르기
       js/paths.js, window.js
                         파일 경로 나누기·잇기(Windows 포함), 창 모드에서 창이 떠 있음을 서버에 알리기
       js/macro.js, doctabs.js, split.js, cmd-window.js
                         매크로 기록·실행, 문서 탭, 창 나누기, 창 메뉴
+  hanja/                한글 ↔ 한자: 음·훈·낱말 자료(hanja.xz, tools/make_hanja_data.py가 만듦)와 Python 함수
   hwp3/                 HWP 3.0 읽기(reader.py), 문자 코드(charset.py), HWPX로 바꾸기(convert.py)
 macos/                  맥 앱: OpenDocsHWP.swift(WebKit 창, 서버 실행, 메뉴·인쇄·파일 열기), build.sh, make_icon.swift
                         (페이지 쪽은 app/static/js/host.js)

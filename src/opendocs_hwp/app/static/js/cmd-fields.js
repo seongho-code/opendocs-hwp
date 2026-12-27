@@ -20,7 +20,7 @@ export function defineFieldCommands(registry, app) {
     { id: 'insert.indexrefresh', label: '찾아보기 새로 고침', noRibbon: true,
       tip: '찾아보기 새로 고침: 찾아보기 표시와 쪽 번호를 다시 맞춥니다',
       icon: '<path d="M16 10a6 6 0 11-2-4.5 M16 3v4h-4 M8 8h4 M8 12h3"/>', run: ({ editor }) => editor.indexUi.refresh() },
-    { id: 'field.refresh', label: '필드 새로 고침', noRibbon: true, shortcut: 'F9',
+    { id: 'field.refresh', label: '필드 새로 고침', noRibbon: true, shortcut: 'Mod+F9',
       tip: '필드 새로 고침: 날짜·파일 경로·문서 요약·사용자 정보·계산식·상호 참조를 다시 만듭니다',
       icon: '<path d="M16 10a6 6 0 11-2-4.5 M16 3v4h-4 M7 8h6 M7 12h4"/>', run: ({ editor }) => editor.fieldsUi.refresh() },
     { id: 'table.formula', noRibbon: true, label: '계산식', menuLabel: '계산식…', keepFocus: true,

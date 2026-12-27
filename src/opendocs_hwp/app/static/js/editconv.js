@@ -411,7 +411,7 @@ export function setupConvUi({ editor, toast }) {
         id: 'changecase-dialog', title: '글자 바꾸기', okLabel: '바꾸기',
         rows: [row('영문', radios('cc-kind', kinds.slice(0, 3).map(([v, l]) => [v, l, `cc-${v}`]), 'upper')),
           row('너비', radios('cc-kind', kinds.slice(3).map(([v, l]) => [v, l, `cc-${v}`]), ''))],
-        extra: h('div', { class: 'info', text: '글자 모양은 그대로 둡니다. 한글 ↔ 한자 바꾸기는 사전이 있어야 해서 지원하지 않습니다.' }),
+        extra: h('div', { class: 'info', text: '글자 모양은 그대로 둡니다. 한글 ↔ 한자 바꾸기는 편집 > 한자로 바꾸기(F9)입니다.' }),
         onApply: dlg => editor.convertText(checked(dlg, 'cc-kind') || 'upper'),
       });
     },
