@@ -12,7 +12,19 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const isoNow = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 
 export const VIEW_LABELS = { all: '최종본 및 변경 내용', final: '최종본', original: '원본' };
-const KIND_LABEL = { Insert: '삽입', Delete: '삭제' };
+const KIND_LABEL = { Insert: '삽입', Delete: '삭제', CharShape: '글자 모양', ParaShape: '문단 모양' };
+
+// What recording cannot put into marks (the kinds of trackmodel.js record()).
+const UNRECORDED = {
+  char: '글자 모양 변경은',
+  para: '문단 모양·스타일 변경은',
+  table: '표의 줄·칸·속성 변경은',
+  object: '개체의 크기·위치·속성 변경은',
+  move: '개체를 옮긴 것은',
+  page: '쪽·구역·단 설정 변경은',
+  furniture: '머리말·꼬리말·쪽 번호 따위를 넣고 지운 것은',
+  other: '이 편집의 일부는',
+};
 
 export function formatDate(iso) {
   const d = new Date(iso);
@@ -66,7 +78,36 @@ const methods = {
   recordEdit(doc, sel) {
     const name = this.trackAuthor;
     if (!name) return { doc, sel };
-    return T.record(this.doc, doc, sel, { author: name, now: this.trackNow ? this.trackNow() : isoNow(), dir: this.trackDir });
+    const r = T.record(this.doc, doc, sel, { author: name, now: this.trackNow ? this.trackNow() : isoNow(), dir: this.trackDir, oldSel: this.sel });
+    this.noteUnrecorded(r.notes);
+    return r;
+  },
+
+  // Say what the file format's marks could not hold, once for each kind in a document.
+  noteUnrecorded(notes) {
+    this.trackNoted = this.trackNoted || new Set();
+    const fresh = Object.keys(UNRECORDED).filter(k => notes.has(k) && !this.trackNoted.has(k));
+    if (!fresh.length) return;
+    for (const k of fresh) this.trackNoted.add(k);
+    const what = fresh.map(k => UNRECORDED[k]).join(', ');
+    this.onTrackNotice?.(`${what} 변경 내용으로 기록되지 않습니다.`);
+  },
+
+  // {doc, pos} without the objects of `chunks` that sit inside a tracked deletion (they are about to be pasted).
+  takeDeleted({ doc, pos }, chunks) {
+    if (!this.recording) return { doc, pos };
+    const want = new Set(chunks.flat().filter(it => !('t' in it) && !T.isMark(it)).map(it => it.c));
+    let next = doc;
+    let at = pos;
+    for (const c of want) {
+      const where = M.indexOf(next).ctrls.get(c);
+      if (!where) continue;
+      const p = M.paragraphsOf(next, where.list)[where.para];
+      if (!T.hasMarks(p) || !T.itemStates(p)[where.item].del.length) continue;
+      if (where.list === at.list && where.para === at.para && M.offsetOfItem(p, where.item) < at.off) at = { ...at, off: at.off - 1 };
+      next = M.withPara(next, where.list, where.para, { ...p, items: M.mergeItems(p.items.filter((it, i) => i !== where.item)) });
+    }
+    return { doc: next, pos: at };
   },
 
   // ---- saving ----
@@ -214,6 +255,7 @@ export function installTrack(Editor) {
 
 // Wires the 검토 toolbar (index.html) and the tooltip. `$` is querySelector.
 export function setupTrackUi({ editor, toast, $ }) {
+  editor.onTrackNotice = message => toast(message, 'error');
   const record = $('#tr-record');
   const view = $('#tr-view');
   if (!record || !view) return;

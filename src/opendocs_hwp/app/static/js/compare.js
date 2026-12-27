@@ -55,6 +55,11 @@ export function changeEntries(doc) {
         }
         off += n;
       });
+      const end = T.paraMarkState(p);
+      for (const tc of [...end.ins, ...end.del]) {
+        const e = out.get(tc);
+        if (e) e.breaks = true;
+      }
     });
   }
   const label = { table: '표', picture: '그림', shape: '도형', equation: '수식', ole: 'OLE 개체', form: '양식 개체', dutmal: '덧말', compose: '글자 겹침', footnote: '각주', endnote: '미주' };
@@ -63,7 +68,7 @@ export function changeEntries(doc) {
     const shown = e.text.replace(/[\t\n\u0000-\u001f]+/g, ' ').trim();
     const text = (shown ? shown.slice(0, EXCERPT) + (e.text.length > EXCERPT ? '…' : '') : '') +
       (e.objects.length ? `${shown ? ' ' : ''}[${[...new Set(e.objects)].map(k => label[k] || k).join(', ')}]` : '');
-    return { ...e, text: text || '(내용 없음)', type: c?.type || 'Insert', author: c?.authorName || '?', date: c?.date || '', color: c?.color };
+    return { ...e, text: text || (e.breaks ? '(문단 나눔)' : '(내용 없음)'), type: c?.type || 'Insert', author: c?.authorName || '?', date: c?.date || '', color: c?.color };
   });
 }
 
