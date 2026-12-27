@@ -3,7 +3,8 @@
 // now (the 문서 비교 result); a new version is the document saved with a description; one version or all can be deleted.
 //
 // What is stored: versions saved here hold the whole document ([추정] 한글 ignores them, see docs/editor-notes.md); 한글's own
-// 이력 항목 are listed with the metadata that can be read, their text cannot be restored (the spec does not say how).
+// 이력 항목 are listed with the metadata that can be read; old versions cannot be rebuilt (not published). Only the text of
+// the HWPML document 한글 keeps with the history (historylastdoc.hml) can be read.
 
 import { h } from './dlgkit.js';
 import { formatDate } from './track.js';
@@ -59,7 +60,8 @@ export function setupHistoryUi({ editor, toast, call, getInfo, show, save, outli
       clearBtn.disabled = versions.length === 0;
       delBtn.textContent = armed === 'delete' ? '정말 삭제' : '삭제';
       clearBtn.textContent = armed === 'clear' ? '정말 모두 지우기' : '모두 지우기';
-      if (v && !mine) text.textContent = '한글이 저장한 이력 항목입니다. 번호·날짜·작성자·설명만 읽을 수 있고, 본문은 복원할 수 없습니다.';
+      viewBtn.disabled = !v?.hasText;
+      if (v && !mine && !v.hasText) text.textContent = '한글이 저장한 이력 항목입니다. 번호·날짜·작성자·설명만 읽을 수 있고, 본문은 복원할 수 없습니다.';
     };
     function draw() {
       list.textContent = '';
@@ -67,9 +69,10 @@ export function setupHistoryUi({ editor, toast, call, getInfo, show, save, outli
       for (const v of versions) {
         const li = h('li', { class: `hist-item${v.n === selected ? ' on' : ''}`, tabindex: '0', 'data-n': String(v.n), 'data-kind': v.kind });
         li.style.cssText = 'display:grid;grid-template-columns:3em 11em 8em 1fr 6em;gap:6px;padding:3px 6px;cursor:pointer;' + (v.n === selected ? 'background:#3b82f633;' : '');
-        li.append(h('span', { class: 'hn', text: String(v.n) }), h('span', { class: 'hd', text: v.date ? formatDate(v.date) : '-' }),
+        li.append(h('span', { class: 'hn', text: v.kind === 'lastdoc' ? '-' : String(v.n) }), h('span', { class: 'hd', text: v.date ? formatDate(v.date) : '-' }),
           h('span', { class: 'ha', text: v.author || '-' }), h('span', { class: 'hs', text: v.desc || '(설명 없음)' }),
           h('span', { class: 'hk', text: v.kind === 'opendocs' ? '이 편집기' : v.readable ? '한글' : '한글(읽을 수 없음)' }));
+        li.dataset.kind = v.kind;
         const pick = () => { selected = v.n; armed = null; draw(); view(); };
         li.addEventListener('click', pick);
         li.addEventListener('keydown', e => { if (e.key === 'Enter') pick(); });
@@ -87,9 +90,10 @@ export function setupHistoryUi({ editor, toast, call, getInfo, show, save, outli
     }
     async function view() {
       err.textContent = '';
-      if (!sel()) { sync(); return; }
+      const v = versions.find(x => x.n === selected);
+      if (!v?.hasText) { sync(); return; }
       try {
-        const r = await api('text', { n: selected });
+        const r = await api('text', v.kind === 'opendocs' ? { n: selected } : { n: selected, kind: v.kind });
         text.textContent = r.text || '(본문이 비어 있습니다)';
       } catch (ex) { err.textContent = ex.message; }
     }

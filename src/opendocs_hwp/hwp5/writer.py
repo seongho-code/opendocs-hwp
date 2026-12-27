@@ -1916,7 +1916,7 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
         shaped = any(s.get(k, "0") != "0" for s in root.iter(HP + "lineNumberShape")
                      for k in ("restartType", "countBy", "distance", "startNumber"))
         numbered += shown or shaped
-    history = sum(bool(H.HWPX_HANCOM.match(n)) for n in pkg.names())
+    history = sum(bool(H.HWPX_HANCOM.match(n)) and not H.HWPX_LASTDOC.match(n) for n in pkg.names())
     shows = sum(1 for root in sections for _ in root.iter(HP + "presentation"))
     tags = sum((el.get("metaTag") or el.get("metatag") or (el.text if str(el.tag).endswith("}metaTag") else "") or "").strip()
                not in ("", "{}", '{"name":""}') for root in sections + masters + [pkg.xml(pkg.header_name()).root]
@@ -1934,7 +1934,10 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
     replies = count("Contents/memoExtended.xml", "memo", lambda el: el.get("parentId", "0") not in ("", "0"))
     sources = count("Custom/bibliography.xml", "Source")
     kept = "HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다)."
-    return [f"{what} {kept}" for n, what in (
+    from .. import signature as SIG
+
+    signed = ["전자 서명 정보는 " + kept] if SIG.present(pkg) else []
+    return signed + [f"{what} {kept}" for n, what in (
         (hrefs, f"개체 하이퍼링크 {hrefs}개는"), (numbered, f"구역 {numbered}개의 줄 번호 설정은"),
         (links, f"글상자 연결 {links}개는"), (history, f"한글 문서 이력 {history}개는"),
         (replies, f"메모 답글 연결 {replies}개는"), (sources, f"참고 문헌 자료 {sources}개는"),

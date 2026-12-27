@@ -57,7 +57,7 @@ export function setMeta(editor, changes) {
   return true;
 }
 
-export function openDocInfo(editor, { name = '' } = {}) {
+export function openDocInfo(editor, { name = '', security = null } = {}) {
   const meta = editor.doc.meta;
   const st = statsOf(editor);
   const inputs = {};
@@ -80,6 +80,7 @@ export function openDocInfo(editor, { name = '' } = {}) {
       ['문서 요약', [readOnly('파일 이름', name, 'di-name'), ...infoRows, readOnly('만든 날짜', fmtDate(meta?.created), 'di-created'),
         readOnly('마지막 저장한 날짜', fmtDate(meta?.modified), 'di-modified')]],
       ['문서 통계', statRows],
+      ...(security ? [['보안·서명', [security()]]] : []),
     ],
     onApply: () => {
       if (!meta) return null;
@@ -96,13 +97,13 @@ export function openDocInfo(editor, { name = '' } = {}) {
   return dlg;
 }
 
-export function setupDocInfoUi({ editor, $, name }) {
+export function setupDocInfoUi({ editor, $, name, security }) {
   const b = $('#vw-docinfo');
   if (b) {
     b.addEventListener('mousedown', e => e.preventDefault());
-    b.addEventListener('click', () => openDocInfo(editor, { name: name() }));
+    b.addEventListener('click', () => openDocInfo(editor, { name: name(), security }));
   }
-  const api = { open: () => openDocInfo(editor, { name: name() }), stats: () => statsOf(editor) };
+  const api = { open: () => openDocInfo(editor, { name: name(), security }), stats: () => statsOf(editor) };
   editor.docInfoUi = api;
   return api;
 }

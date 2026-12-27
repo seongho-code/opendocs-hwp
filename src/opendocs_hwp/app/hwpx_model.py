@@ -52,6 +52,7 @@ from . import cellzones as CZ
 from . import styles
 from . import track as TRK
 from . import docinfo
+from . import scriptmodel
 from . import memo as MEMO
 from . import textobj as TX
 
@@ -545,6 +546,7 @@ class HwpxAdapter:
         self.meta_base = docinfo.hwpx_export(self.file)
         if self.meta_base is not None:
             model["meta"] = dict(self.meta_base)
+        scriptmodel.export(self, self.file.package, model)
         sections = self.file.sections
         keys = secs.assign_keys(self, len(sections))
         for key, section in zip(keys, sections):
@@ -1062,6 +1064,7 @@ class HwpxAdapter:
         self._add_border_fills(model)
         self._add_tab_defs(model)
         docinfo.hwpx_apply(self.file, model.get("meta"), self.meta_base)
+        scriptmodel.apply(self, self.file.package, model)
         self._add_shapes(model)
         self._add_track(model)
         self.char_ids = {_int(cp.get("id")) for cp in self._ref("charProperties")}

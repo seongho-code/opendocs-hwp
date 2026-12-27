@@ -40,6 +40,9 @@ API (JSON):
     POST /api/doc/<id>/history/{list,text,open,compare,save,delete,clear}  → 문서 이력 (history.py): the versions kept in the
                                                         file, a version's text / as a new document / compared with the document,
                                                         a new version (saves the file), delete one / all
+    POST /api/doc/<id>/security                       → {"signature": what signature.inspect says or null, "sha256", "size"}
+    POST /api/doc/<id>/scripts                        → the document's script texts (docscripts.read), never run
+    (save takes "signature": "remove" for a signed document that changed; without it: 400 [signature-choice])
     POST /api/doc/<id>/styles/other {"path"}          → the styles of another file (app/styleio.py)
     POST /api/doc/<id>/styles/import {"path", "ids", "mode", "defs"} → the document's definitions with those styles brought in
     POST /api/doc/<id>/styles/export {"model", "ids", "mode", "path"?, "confirm"?}
@@ -91,8 +94,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .. import docscripts as DS
 from .. import history as H
 from .. import privacy as PV
+from .. import signature as SIG
 from ..hwp5.document import HwpFile
 from ..hwp5 import records as R
 from ..hwp5.records import HwpError
@@ -127,6 +132,10 @@ from .pictures import MAX_IMAGE_BYTES
 STATIC = Path(__file__).with_name("static")
 NO_BROWSER = ("PDF를 만들 브라우저(Edge, Chrome, Whale, Brave, Chromium)를 찾을 수 없습니다. 하나를 설치하거나, 인쇄에서 "
               "\"PDF로 저장\"을 고르세요.")
+SIGNATURE_CHOICE = ("이 문서에는 전자 서명 정보가 있습니다. 바뀐 내용을 저장하면 서명이 더는 맞지 않으므로 서명을 지우고 저장해야 합니다. "
+                    "원본을 남기려면 다른 이름으로 저장하세요. [signature-choice]")
+SIGNATURE_DROPPED = "전자 서명 정보를 지우고 저장했습니다(문서가 바뀌어 서명이 더는 맞지 않습니다)."
+SIGNATURE_LEFT_OUT = "전자 서명 정보는 새 파일에 넣지 않았습니다(내용이 달라 서명이 맞지 않습니다)."
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml"}
 PORTS = range(48391, 48401)  # tried in turn when no port is asked for (see make_server)
@@ -179,6 +188,7 @@ class OpenDocument:
         self.compare: dict | None = None  # a 문서 비교 result: the formatting changes and the summary (see Session.compare)
         #: the HWP 5.0 file came with 한글's change-tracking bit (its change records are 한글's): they are kept when saved as .hwp
         self.hancom_track = adapter.format == "hwp" and bool(adapter.file.header.flags & R.FLAG_TRACK_CHANGES)
+        self.signed = signed_state(adapter)  # the document carries 전자 서명 information (signature.py)
         self.privacy = privacy_state(adapter)  # 개인 정보 보안 문서 flag (HWP 5.0 header bit 13) and the %cpr fields: shown, see privacy.py
 
     def rebaseline(self) -> dict:
@@ -201,7 +211,36 @@ class OpenDocument:
             out["compare"] = self.compare
         if self.privacy["flag"] or self.privacy["fields"]:
             out["privacy"] = dict(self.privacy)
+        if self.signed:
+            out["signature"] = True
         return out
+
+
+def signed_state(adapter) -> bool:
+    try:
+        return SIG.present(container_of(adapter))
+    except Exception:  # noqa: BLE001 - a display convenience: never a reason not to open
+        return False
+
+
+def container_of(adapter):
+    """The compound file or package itself."""
+    return adapter.file.cfb if adapter.format == "hwp" else adapter.file.package
+
+
+def unsigned(data: bytes) -> bytes:
+    """``data`` without a signature (what is made from a signed document is a document of its own)."""
+    try:
+        c = H.open_bytes(data)
+    except H.HistoryError:  # another format (HWP 3.0 ...): it has no such signature
+        return data
+    inner = c.cfb if c.format == "hwp" else c.pkg
+    return H.to_bytes(c) if SIG.remove(inner) else data
+
+
+def parts_of(data: bytes) -> dict:
+    c = H.open_bytes(data)
+    return {name: c.read(name) for name in c.names()}
 
 
 def privacy_state(adapter) -> dict:
@@ -629,7 +668,7 @@ class Session:
             return doc.info() | {"model": doc.rebaseline()}
 
     def save(self, doc: OpenDocument, model: dict, path: str | None, *, version: dict | None = None,
-             privacy: bool | None = None, track_changes: str | None = None) -> dict:
+             privacy: bool | None = None, track_changes: str | None = None, signature: str | None = None) -> dict:
         """Save the document. ``version`` = {"author", "desc"}: also keep this state as a new version of the document
         history (history.py); ``privacy``: write (True) or clear (False) the 개인 정보 보안 문서 bit of an HWP 5.0 file,
         None keeps what the document has."""
@@ -665,10 +704,22 @@ class Session:
                     doc.adapter.apply(model)
                     if doc.adapter.format == "hwp" and privacy is not None:
                         self._private_flag(doc, want_private)
+                    # 전자 서명: a save that changes nothing writes the original bytes, so the signature stays good;
+                    # any other save has to take the signature out, and asks first
+                    untouched = dropped = False
+                    if doc.signed:
+                        untouched = (version is None and save_format == doc.adapter.format and doc.base is not None
+                                     and parts_of(doc.adapter.to_bytes()) == parts_of(doc.base))
+                        if not untouched:
+                            if signature != "remove":
+                                raise ApiError(SIGNATURE_CHOICE)
+                            dropped = SIG.remove(container_of(doc.adapter))
+                            if doc.adapter.format == "hwp":
+                                doc.adapter.file.header = R.FileHeader.parse(doc.adapter.file.cfb.read("FileHeader"))
                     if version is not None:
                         H.add_version(container(doc.adapter), H.strip(doc.adapter.to_bytes()),
                                       author=version["author"], desc=version["desc"])
-                    adapter_bytes = doc.adapter.to_bytes()
+                    adapter_bytes = doc.base if untouched else doc.adapter.to_bytes()
                     data = adapter_bytes
                     warnings: list[str] = []  # what the other format could not hold: the answer says it
                     if save_format != doc.adapter.format:
@@ -681,6 +732,8 @@ class Session:
                             warnings.append(LINES_NOT_IN_HWP)
                         if any(s.get("textDir") for s in model["sections"]):
                             warnings.append(VERTICAL_NOT_IN_HWP)
+                    if dropped:
+                        warnings.insert(0, SIGNATURE_DROPPED)
                     if save_format == "hwpx" and doc.adapter.format == "hwp" and LN.shown(model["sections"]):
                         data = LN.carry(data, model["sections"])
                     if save_format == "hwp" and doc.adapter.format != "hwp" and want_private:
@@ -708,6 +761,7 @@ class Session:
             old_key = self.autosave_key(doc)
             doc.path, doc.name, doc.save_format = target.resolve(), target.name, save_format
             doc.distribution = None  # what was written is an ordinary document
+            doc.signed = signed_state(doc.adapter)
             doc.privacy = privacy_state(doc.adapter)
             if save_format != "hwp":
                 doc.privacy["flag"] = False
@@ -838,8 +892,8 @@ class Session:
             try:
                 try:
                     doc.adapter.apply(model)
+                    warnings: list[str] = [SIGNATURE_LEFT_OUT] if SIG.remove(container_of(doc.adapter)) else []
                     data = doc.adapter.to_bytes()
-                    warnings: list[str] = []
                     if doc.adapter.format != "hwp":
                         data = hwpx_to_hwp(data, warnings=warnings)
                     else:
@@ -876,7 +930,7 @@ class Session:
                 fresh.export()
                 fresh.reg.end_replay()
                 fresh.apply(model)
-                data = fresh.to_bytes()
+                data = unsigned(fresh.to_bytes())
                 return H.strip(data) if H.has_history(container(fresh)) else data  # a result is a document of its own
             except (EditError, HwpError, KeyError, TypeError, ValueError) as exc:
                 raise ApiError(f"cannot {what}: {exc}") from None
@@ -1050,6 +1104,7 @@ class Session:
     def _compare_open(self, old: bytes, new: bytes, old_name: str, new_name: str, author) -> dict:
         """Compare two documents' bytes and open the result as a new unsaved document (문서 비교 and 문서 이력 > 비교)."""
         try:
+            old, new = unsigned(old), unsigned(new)
             res = CMP.compare_documents(old, new, load=load, author=author)
         except ApiError:
             raise
@@ -1071,6 +1126,40 @@ class Session:
         out.compare = {"old": old_name, "new": new_name, "summary": s, "formats": res["formats"], "warnings": res["warnings"]}
         return self.payload(out)
 
+    # -- 전자 서명, 파일 지문, 문서 스크립트 (signature.py, docscripts.py) --
+
+    def security(self, doc: OpenDocument) -> dict:
+        """What the file the editor holds says about its signature, and the SHA-256 of the file on disk."""
+        with doc.lock:
+            found, digest, size = None, "", 0
+            if doc.signed and doc.base is not None:
+                try:
+                    c = H.open_bytes(doc.base)
+                    found = SIG.inspect(c.cfb if c.format == "hwp" else c.pkg)
+                except Exception as exc:  # noqa: BLE001 - a signature that cannot be read is still reported
+                    found = {"format": doc.adapter.format, "signatures": [], "problems": [f"서명 정보를 읽을 수 없습니다 ({type(exc).__name__})."]}
+            if doc.path is not None and doc.path.is_file():
+                try:
+                    sha = hashlib.sha256()
+                    with doc.path.open("rb") as f:
+                        for block in iter(lambda: f.read(1 << 20), b""):
+                            sha.update(block)
+                            size += len(block)
+                    digest = sha.hexdigest()
+                except OSError:
+                    pass
+        return {"signature": found, "sha256": digest, "size": size}
+
+    def scripts(self, doc: OpenDocument) -> dict:
+        """The script texts of the document, to be read. Nothing here or in the page runs them."""
+        with doc.lock:
+            try:
+                out = DS.read(container_of(doc.adapter))
+            except Exception as exc:  # noqa: BLE001 - a damaged file
+                raise ApiError(f"cannot read the scripts: {type(exc).__name__}: {exc}") from None
+            out["removedInFile"] = not out["has"] and getattr(doc.adapter, "script_stash", None) is not None
+        return out
+
     # -- 문서 이력 (history.py) --
 
     @staticmethod
@@ -1084,8 +1173,12 @@ class Session:
             versions = H.list_versions(container(doc.adapter))
         return {"versions": [v.json() for v in versions], "format": doc.adapter.format, "name": doc.name, "canSave": doc.distribution is None,
                 "hasPath": doc.path is not None,
-                "note": "이 편집기가 저장한 버전은 문서 전체를 담고 있어 보기·열기·비교를 할 수 있습니다. 한글이 저장한 이력 항목은 암호화·차이 정보 형식이 "
-                        "공개되지 않아 번호·날짜·작성자·설명만 보이고 본문은 복원하지 못합니다."}
+                "note": "이 편집기가 저장한 버전은 문서 전체를 담고 있어 보기·열기·비교를 할 수 있습니다. 한글이 저장한 이력은 "
+                        + ("암호화 방법이 공개되지 않아(HWP 5.0 규격: 압축·암호화) 읽을 수 있는 항목만 번호·날짜·작성자·설명이 보입니다."
+                           if doc.adapter.format == "hwp" else
+                           "바뀐 곳을 적는 방법(diff의 path)이 공개되지 않아 예전 버전을 되살리지 못합니다. 번호·날짜·작성자·설명, 그리고 "
+                           "함께 저장된 마지막 문서가 있으면 그 글만 볼 수 있습니다.")
+                        + " 한글의 이력으로 문서를 되돌리는 일은 한글에서 하세요."}
 
     def _snapshot(self, doc: OpenDocument, n: int) -> tuple[bytes, H.Version]:
         n = self._version_number(n)
@@ -1096,7 +1189,16 @@ class Session:
                 raise ApiError("한글이 저장한 이력 항목은 본문을 복원할 수 없습니다(차이 정보 형식이 공개되지 않음).") from None
             raise ApiError(str(exc)) from None
 
-    def history_text(self, doc: OpenDocument, n) -> dict:
+    def history_text(self, doc: OpenDocument, n, kind=None) -> dict:
+        if kind in ("lastdoc", "hancom"):  # 한글's own history: the text of the HWPML document kept with it
+            if not isinstance(n, int) or isinstance(n, bool):
+                raise ApiError("bad version number")
+            with doc.lock:
+                try:
+                    text, count = H.hancom_text(container(doc.adapter), n, kind)
+                except (H.HistoryError, HwpError, ValueError, StopIteration, KeyError) as exc:
+                    raise ApiError(str(exc) or "cannot read it") from None
+            return {"text": text, "paragraphs": count}
         with doc.lock:
             data, version = self._snapshot(doc, n)
         try:
@@ -1154,7 +1256,8 @@ class Session:
         if choice is not None and not isinstance(choice, str):
             raise ApiError("trackChanges must be 'final' or 'original'")
         return self.save(doc, model, path if isinstance(path, str) and path else None,
-                         version={"author": author.strip() or "사용자", "desc": desc.strip()}, track_changes=choice)
+                         version={"author": author.strip() or "사용자", "desc": desc.strip()}, track_changes=choice,
+                         signature=body.get("signature"))
 
     def history_edit(self, doc: OpenDocument, remove: int | None) -> dict:
         """Delete version ``remove``, or (None) all of them. The open adapter, the bytes the editor can fall back to and the
@@ -1175,6 +1278,8 @@ class Session:
         with doc.lock:
             if doc.distribution is not None:
                 raise ApiError("배포용 문서의 이력은 지울 수 없습니다.")
+            if doc.signed:
+                raise ApiError("전자 서명이 있는 문서의 이력은 지우지 않습니다(파일이 바뀌면 서명이 맞지 않게 됩니다).")
             cont = container(doc.adapter)
             versions = H.list_versions(cont)
             if remove is None and not versions:
@@ -1280,6 +1385,8 @@ class Session:
                               "원본은 바뀌지 않습니다. 다른 문서의 스타일 가져오기로 불러 쓰세요.")
                 return self.payload(new) | {"actions": result["actions"]}
             target, raw = self.read_other(path)
+            if SIG.present(container_of(load(raw))):
+                raise ApiError("그 파일에는 전자 서명 정보가 있어 내용을 바꾸지 않습니다.")
             if doc.path is not None and target.resolve() == doc.path:
                 raise ApiError("이 문서 자신에게는 내보낼 수 없습니다.")
             for other_doc in self.docs.values():
@@ -1339,6 +1446,7 @@ class Session:
 def carry_state(adapter) -> dict:
     """What an adapter holds that is not in its bytes: the editor's keys and the images it uploaded."""
     return {"uploads": adapter.uploads, "log": list(adapter.reg.log), "next": adapter.reg.next_number,
+            "script_stash": getattr(adapter, "script_stash", None),
             "maps": {name: dict(getattr(adapter, name)) for name in ("upload_items", "upload_bins") if hasattr(adapter, name)},
             "sections": (list(adapter.sec_keys), adapter.sec_counter) if hasattr(adapter, "sec_keys") else None}
 
@@ -1346,6 +1454,7 @@ def carry_state(adapter) -> dict:
 def adopt_state(adapter, state: dict) -> None:
     """Give a rebuilt adapter the state of :func:`carry_state` (before its first export)."""
     adapter.uploads = state["uploads"]
+    adapter.script_stash = state["script_stash"]
     for name, value in state["maps"].items():
         setattr(adapter, name, dict(value))
     if state["sections"] is not None:
@@ -1722,7 +1831,11 @@ class Handler(BaseHTTPRequestHandler):
                 if choice is not None and not isinstance(choice, str):
                     raise ApiError("trackChanges must be 'final' or 'original'")
                 self._json(session.save(doc, body["model"], path if isinstance(path, str) and path else None, privacy=privacy,
-                                        track_changes=choice))
+                                        track_changes=choice, signature=body.get("signature")))
+            elif method == "POST" and rest == ["security"]:
+                self._json(session.security(doc))
+            elif method == "POST" and rest == ["scripts"]:
+                self._json(session.scripts(doc))
             elif method == "POST" and rest == ["check"]:
                 model = self._body().get("model")
                 if not isinstance(model, dict):
@@ -1756,7 +1869,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rest[1] == "list":
                     self._json(session.history_list(doc))
                 elif rest[1] == "text":
-                    self._json(session.history_text(doc, body.get("n")))
+                    self._json(session.history_text(doc, body.get("n"), body.get("kind")))
                 elif rest[1] == "open":
                     self._json(session.history_open(doc, body.get("n")))
                 elif rest[1] == "compare":
