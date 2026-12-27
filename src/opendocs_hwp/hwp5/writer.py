@@ -1936,7 +1936,7 @@ def _losses(pkg: HwpxPackage, sections: list[ET.Element]) -> list[str]:
     kept = "HWP 5.0 파일에 저장하지 않았습니다(.hwpx에는 남습니다)."
     return [f"{what} {kept}" for n, what in (
         (hrefs, f"개체 하이퍼링크 {hrefs}개는"), (numbered, f"구역 {numbered}개의 줄 번호 설정은"),
-        (links, f"글상자 연결 {links}개는"), (history, f"한글 문서 이력 {history}개는"),
+        (links, f"글상자 연결 {links}개(글은 모두 첫 글상자에 남깁니다)는"), (history, f"한글 문서 이력 {history}개는"),
         (replies, f"메모 답글 연결 {replies}개는"), (sources, f"참고 문헌 자료 {sources}개는"),
         (shows, f"구역 {shows}개의 프레젠테이션 설정은"), (tags, f"메타태그 {tags}개는"),
         *_small_losses(pkg, sections + masters)) if n]

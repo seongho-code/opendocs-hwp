@@ -108,6 +108,28 @@ def check_size(it: dict, *, min_value: int = 1) -> tuple[int, int]:
     return w, h
 
 
+# 글상자 연결. The editor keeps a chain as {"id", "next"} on each box (next = the id of the box the text goes on in,
+# 0 = none) and all the text in the first box; `link_attrs` is the one place that says how that is written. No file
+# with linked boxes by 한글 is at hand, so what the numbers refer to is [추정]: the ids are the chain's own numbers
+# (HWPML's LinkListID / LinkListIDNext) and the box's hp:subList carries its number as its `id` too.
+# docs/editor-notes.md says what to change if a 한글 file shows something else.
+def link_attrs(link: tuple[int, int]) -> dict[str, str]:
+    """The attributes of a text box's hp:subList for the link (id, next); (0, 0) is a box without one."""
+    own, nxt = link
+    return {"id": str(own) if own else "", "linkListIDRef": str(own), "linkListNextIDRef": str(nxt)}
+
+
+def check_link(text: object) -> tuple[int, int]:
+    """(id, next) of the "link" of a text box item's ``shape.text``; (0, 0) when it has none."""
+    link = text.get("link") if isinstance(text, dict) else None
+    if link is None:
+        return 0, 0
+    values = (link.get("id"), link.get("next")) if isinstance(link, dict) else (None, None)
+    if not all(_is_int(v) and 0 <= v <= 0x7FFFFFFF for v in values):
+        raise EditError("bad text box link")
+    return values
+
+
 def snapshot(it: dict) -> dict:
     """What may change on a known object, as exported (compared with the editor's copy when saving)."""
     pos = it.get("pos") or {}
@@ -122,6 +144,9 @@ def snapshot(it: dict) -> dict:
         snap["geo"] = S3.geometry_snapshot(sh)
     snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
     snap["z"] = it.get("zOrder") or 0
+    if isinstance(sh, dict) and isinstance(sh.get("text"), dict):
+        link = sh["text"].get("link")
+        snap["link"] = (link.get("id"), link.get("next")) if isinstance(link, dict) else (0, 0)
     if it.get("kind") == "shape":  # 글자 방향 of the text boxes, in the order of their lists
         snap["textDir"] = tuple(lst.get("textDir") or "" for lst in it.get("lists") or () if not lst.get("caption"))
     if it.get("kind") == "picture":
@@ -213,6 +238,8 @@ def changes(base: dict, it: dict) -> dict:
         turned = {k: text_dir({"textDir": v}) for k, (v, was) in enumerate(zip(now["textDir"], base["textDir"])) if v != was}
         if turned:
             out["textDir"] = turned
+    if "link" in base and now.get("link", base["link"]) != base["link"]:
+        out["link"] = check_link(it["shape"]["text"])
     if "pic" in base:
         pic = PFX.changes(base["pic"], it)
         if pic:
@@ -389,7 +416,8 @@ def check_new_shape(it: dict) -> dict:
         if not isinstance(text, dict):
             raise EditError("bad text box")
         spec["text"] = {"margin": _check_margin(text.get("margin", DEFAULT_MARGIN), "text margin"),
-                        "vAlign": lists[0].get("vAlign", "CENTER"), "textDir": text_dir(lists[0])}
+                        "vAlign": lists[0].get("vAlign", "CENTER"), "textDir": text_dir(lists[0]),
+                        "link": check_link(text)}
         if spec["text"]["vAlign"] not in ("TOP", "CENTER", "BOTTOM"):
             raise EditError("bad vertical alignment")
     elif any(not lst.get("caption") for lst in it.get("lists") or ()):
@@ -508,7 +536,7 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
         m_ = spec["text"]["margin"]
         draw = el.sub("hp:drawText", {"lastWidth": w, "name": "", "editable": 0})
         draw.sub("hp:subList", {"id": "", "textDirection": spec["text"].get("textDir", "HORIZONTAL"), "lineWrap": "BREAK",
-                                "vertAlign": spec["text"]["vAlign"], "linkListIDRef": 0, "linkListNextIDRef": 0,
+                                "vertAlign": spec["text"]["vAlign"], **link_attrs(spec["text"].get("link", (0, 0))),
                                 "textWidth": 0, "textHeight": 0, "hasTextRef": 0, "hasNumRef": 0})
         draw.sub("hp:textMargin", dict(zip(("left", "right", "top", "bottom"), m_)))
     if typ == "rect":
@@ -593,6 +621,12 @@ def hwpx_apply(el: ET.Element, ch: dict) -> None:
             out = ET.SubElement(el, HP + "outMargin")
         for k, v in zip(("left", "right", "top", "bottom"), ch["outMargin"]):
             out.set(k, str(v))
+    if "link" in ch:
+        sub = el.find(f"{HP}drawText/{HP}subList")
+        if sub is None:
+            raise EditError("only a text box can be linked")
+        for k, v in link_attrs(ch["link"]).items():
+            sub.set(k, v)
     style = ch.get("style")
     if style is not None:
         _hwpx_style(el, style)
