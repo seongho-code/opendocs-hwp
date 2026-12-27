@@ -16,6 +16,13 @@ import { parseHtml } from './htmlpaste.js';
 import { LINK_COLOR } from './marks.js';
 import { openDropCapDialog } from './dropcap.js';
 import { openAutoCorrectDialog } from './autocorrect.js';
+import { COPYABLE, formNamesOf, hasControls, makeCloner, parseClip, placementProblem, shapesExist } from './clone.js';
+import { bookmarkNames, flowIn } from './insertfile.js';
+
+const MARKS = new Set(['fieldBegin', 'fieldEnd', 'bookmark', 'indexMark']);
+// The server's paragraphs as the editor holds new ones (`c: "~<tmp>"`).
+const markNew = p => ({ ...p, items: p.items.map(it => ('t' in it ? it
+  : { ...it, c: `~${it.tmp}`, ...(it.lists ? { lists: it.lists.map(l => ({ ...l, paragraphs: l.paragraphs.map(markNew) })) } : {}) })) });
 
 const okShape = (table, id) => id != null && !!table[id] && !table[id].gap;
 
@@ -242,39 +249,120 @@ const methods = {
   pasteSource(src, mode = 'keep') {
     if (this.readOnly) return false;
     this.expandUntouched();
-    let own = null;
-    if (src.raw) {
-      try { own = JSON.parse(src.raw); } catch (err) { console.warn('paste', err); }
-    }
-    const sameDoc = own && own.doc === this.docId && own.shapes <= this.doc.charShapes.length && Array.isArray(own.chunks);
+    const own = parseClip(src.raw);
+    const chunks = own?.chunks;
     if (mode === 'text') {
-      const text = src.text || (own ? own.chunks.map(items => items.map(it => ('t' in it ? it.t : '')).join('')).join('\n') : '');
+      const text = src.text || (chunks ? chunks.map(items => items.map(it => ('t' in it ? it.t : '')).join('')).join('\n') : '');
       if (!text) return false;
       this.insertText(text);
       return true;
     }
-    if (sameDoc) {
-      // an object that was cut while recording is still where it was, inside its deletion: pasting it moves it
-      const { doc, pos } = this.takeDeleted(this.withoutSelection(), own.chunks);
-      const keys = M.controlKeys(doc);
-      let chunks = own.chunks.map(items => items.filter(it => 't' in it || !keys.has(it.c)));
-      let shapes = own.paraShapes;
-      if (mode === 'fit') {
-        const cs = this.typingShape(doc, pos);
-        const p = M.paraAt(doc, pos);
-        chunks = chunks.map(items => items.map(it => ('t' in it ? { t: it.t, cs } : it)));
-        shapes = chunks.map(() => ({ ps: p.ps, st: p.st }));
-      }
-      const r = M.insertChunks(doc, pos, chunks, shapes);
-      this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+    // this very document (not the same file opened again, nor another tab)
+    if (chunks && own.doc === this.docId && own.origin === (this.origin ?? null) && shapesExist(this.doc, own)) {
+      return this.pasteOwn(own, mode);
+    }
+    if (own?.clip && this.fetchClip) {
+      this.pasteForeign(own, src, mode);
       return true;
     }
+    return this.pasteOutside(src, mode);
+  },
+
+  // HTML or plain text.
+  pasteOutside(src, mode) {
     if (src.html && this.pasteHtml(src.html, mode)) return true;
     if (src.text) {
       this.insertText(src.text);
       return true;
     }
     return false;
+  },
+
+  // Where a paste goes. An object that is selected stays: what is pasted goes behind it (that is how a copy of the
+  // selected object is made with Ctrl+C, Ctrl+V).
+  pasteBase(own) {
+    if (own.chunks && hasControls(own.chunks) && this.selectedPicture?.()) {
+      const [, end] = M.orderedSel(this.sel);
+      return { doc: this.doc, pos: this.strip(end) };
+    }
+    return this.withoutSelection();
+  },
+
+  // The editor's own copy, pasted into the document it was made in. Text is inserted as it is. A control that is no
+  // longer in the document after a cut keeps its identity (it moves); any other one is copied (js/clone.js).
+  pasteOwn(own, mode) {
+    let base = this.pasteBase(own);
+    // an object that was cut while recording is still where it was, inside its deletion: pasting it moves it
+    if (own.cut) base = this.takeDeleted(base, own.chunks);
+    const { doc, pos } = base;
+    const present = M.controlKeys(doc);
+    const cloner = makeCloner({ keyOfTmp: this.keyOfTmp, formNames: formNamesOf(doc) });
+    let lost = 0;
+    let chunks = own.chunks.map(items => items.flatMap(it => {
+      if ('t' in it) return [it];
+      const here = present.has(it.c);
+      if (!here && (own.cut || MARKS.has(it.kind))) return [it];
+      if (MARKS.has(it.kind)) return []; // (fields and bookmarks stay where they are)
+      if (COPYABLE.has(it.kind)) return [cloner.item(it)];
+      lost += 1;
+      return [];
+    }));
+    cloner.finish();
+    let shapes = own.paraShapes;
+    if (mode === 'fit') ({ chunks, shapes } = this.fitShapes(doc, pos, chunks));
+    const problem = placementProblem(doc, pos.list, chunks.flat());
+    if (problem) { this.onNotice?.(problem); return true; }
+    const r = M.insertChunks(doc, pos, chunks, shapes);
+    this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+    if (lost) this.onNotice?.(`복사할 수 없는 컨트롤 ${lost}개는 붙이지 않았습니다.`);
+    return true;
+  },
+
+  fitShapes(doc, pos, chunks) {
+    const cs = this.typingShape(doc, pos);
+    const p = M.paraAt(doc, pos);
+    return {
+      chunks: chunks.map(items => items.map(it => ('t' in it ? { t: it.t, cs } : it))),
+      shapes: chunks.map(() => ({ ps: p.ps, st: p.st })),
+    };
+  },
+
+  // A copy made in another document (or before this one was opened again): the server has it under its name and gives
+  // it back in this document's shapes and styles (app/clip.py). One undo step, when the answer comes.
+  async pasteForeign(own, src, mode) {
+    const docId = this.docId;
+    const p = M.paraAt(this.doc, this.sel.focus);
+    const at = { cs: M.shapeAt(p, this.sel.focus.off), ps: p.ps, st: p.st };
+    let payload;
+    try {
+      payload = await this.fetchClip(own.clip, at, bookmarkNames(this.doc));
+    } catch (err) {
+      if (this.docId !== docId) return;
+      this.onNotice?.(own.chunks && hasControls(own.chunks) ? `${err.message} 글만 붙였습니다.` : err.message);
+      this.pasteOutside(src, mode);
+      return;
+    }
+    if (this.docId !== docId || this.readOnly) return; // (another tab was chosen meanwhile)
+    const base = this.pasteBase(own);
+    const { pos } = base;
+    const defs = Object.fromEntries(Object.entries(payload.defs).filter(([, v]) => v !== undefined));
+    const doc = { ...base.doc, ...defs };
+    const cloner = makeCloner({ formNames: formNamesOf(doc), foreign: true, keepMarks: true });
+    let paras = cloner.paragraphs(payload.sections.flatMap(s => s.paragraphs).map(markNew), { nested: false });
+    cloner.finish();
+    if (mode === 'fit') {
+      const fit = this.fitShapes(doc, pos, paras.map(x => x.items));
+      paras = paras.map((x, i) => ({ ...x, ...fit.shapes[i], items: fit.chunks[i] }));
+    }
+    const problem = placementProblem(doc, pos.list, paras.flatMap(x => x.items));
+    if (problem) { this.onNotice?.(problem); return; }
+    if (!paras.length) return;
+    const r = flowIn(doc, pos, paras);
+    this.commit(r.doc, { anchor: r.pos, focus: r.pos });
+    const dropped = payload.dropped || [];
+    if (dropped.length) {
+      this.onNotice?.(`다른 문서에서 붙이며 달라진 것: ${dropped.map(d => `${d.what} ${d.count}개(${d.why})`).join(', ')}`);
+    }
   },
 
   // HTML as paragraphs of styled runs and tables. False when it holds nothing the plain text would not give.

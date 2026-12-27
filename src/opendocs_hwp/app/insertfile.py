@@ -30,6 +30,7 @@ import copy
 import hashlib
 import json
 import re
+import secrets
 from collections import Counter
 from typing import Any, Callable
 
@@ -137,7 +138,8 @@ class Definitions:
         if src.get("gradient") or src.get("image"):
             self.lossy_fill += 1
         sig = json.dumps(entry, sort_keys=True)
-        for tid, t in self.borders.items():
+        # the same number first: a paste between two copies of a form keeps its shape numbers
+        for tid, t in sorted(self.borders.items(), key=lambda x: x[0] != i):
             if t.get("gap"):
                 continue
             if json.dumps(self._border_entry(t), sort_keys=True) == sig:
@@ -194,7 +196,7 @@ class Definitions:
             return 0
         entry = self._char_entry(self.o_char[i])
         sig = _sig(entry, CHAR_EDITABLE)
-        for k, t in enumerate(self.char):
+        for k, t in sorted(enumerate(self.char), key=lambda x: x[0] != i):
             if not t.get("gap") and _sig(t, CHAR_EDITABLE) == sig:
                 self.m_char[i] = k
                 return k
@@ -287,7 +289,7 @@ class Definitions:
             return 0
         entry = self._para_entry(self.o_para[i])
         sig = _sig(entry, PARA_EDITABLE)
-        for k, t in enumerate(self.para):
+        for k, t in sorted(enumerate(self.para), key=lambda x: x[0] != i):
             if not t.get("gap") and _sig(t, PARA_EDITABLE) == sig:
                 self.m_para[i] = k
                 return k
@@ -368,6 +370,7 @@ class Converter:
         self.fields: dict[str, str] = {}  # the other document's field begin key -> the new control's tmp
         self.pictures: dict[str, str] = {}  # the other document's image id -> upload id
         self.images = {u.data: u.id for u in uploads.items.values()}
+        self.oids: dict[int, int] = {}  # the other document's instance ids of drawing objects -> new ones
 
     # names
 
@@ -493,15 +496,31 @@ class Converter:
                 return None
             new["src"] = src
         elif kind == "ole":
-            if not it.get("chart"):
-                self.report.drop(label, "차트가 아닌 OLE 개체는 끼워 넣을 수 없습니다")
-                return None
-            new.pop("src", None)
+            if it.get("chart"):
+                new.pop("src", None)
+            elif it.get("video") is not None:
+                if not self.upload_video(new):
+                    self.report.drop("동영상", "동영상 파일을 읽을 수 없습니다")
+                    return None
+            else:
+                src = self.upload_object(it)
+                if src is None:
+                    self.report.drop(label, "OLE 개체의 내용을 읽을 수 없습니다")
+                    return None
+                new["src"] = src
+        elif kind == "compose" and isinstance(new.get("compose"), dict):
+            prs = new["compose"].get("prs")
+            if isinstance(prs, list):
+                new["compose"]["prs"] = [v if v == 0xFFFFFFFF else self.d.char_idx(v) for v in prs]
+        elif kind == "form" and isinstance(new.get("charShape"), int):
+            new["charShape"] = self.d.char_idx(new["charShape"])
         elif kind == "shape":
             if not self.scrub_shape(new):
                 self.report.drop(label, "그림이나 OLE가 들어 있는 묶음 개체는 끼워 넣을 수 없습니다")
                 return None
-        if kind in ("table",) or (kind == "shape"):
+        if kind == "shape":
+            self.renumber(it, new)
+        if kind in ("table", "shape"):
             self.remap_borders(new)
         if "lists" in new:
             lists = []
@@ -513,6 +532,75 @@ class Converter:
                 lists.append(nl)
             new["lists"] = lists
         return new
+
+    def _oid(self, old: int) -> int:
+        return self.oids.setdefault(old, 1_000_000 + secrets.randbelow(2_000_000_000))
+
+    def renumber(self, old: dict, new: dict) -> None:
+        """New instance ids for a drawing object and the ones in it (connect lines name their ends by them)."""
+        if old.get("oid"):
+            new["oid"] = self._oid(old["oid"])
+
+        def visit(sh: dict) -> None:
+            if sh.get("oid"):
+                sh["oid"] = self._oid(sh["oid"])
+            for child in sh.get("children") or ():
+                visit(child)
+
+        if isinstance(new.get("shape"), dict):
+            visit(new["shape"])
+
+    def link_connectors(self, sections: list[dict]) -> None:
+        """Point the connect lines at the new ids; an end whose object did not come along is let go."""
+        def shape(sh: dict) -> None:
+            if sh.get("type") == "connectLine":
+                for end in ("start", "end"):
+                    ref = sh.get(end)
+                    if isinstance(ref, dict) and ref.get("ref"):
+                        sh[end] = {**ref, "ref": self.oids[ref["ref"]]} if ref["ref"] in self.oids else None
+            for child in sh.get("children") or ():
+                shape(child)
+
+        def paragraphs(paras: list[dict]) -> None:
+            for p in paras:
+                for it in p["items"]:
+                    if "t" in it:
+                        continue
+                    if isinstance(it.get("shape"), dict):
+                        shape(it["shape"])
+                    for lst in it.get("lists") or ():
+                        paragraphs(lst["paragraphs"])
+
+        for s in sections:
+            paragraphs(s["paragraphs"])
+
+    def upload_object(self, it: dict) -> str | None:
+        src = it.get("src")
+        if not isinstance(src, str):
+            return None
+        if src not in self.pictures:
+            try:
+                data = self.adapter.ole_item_bytes(src[4:] if src.startswith("ole~") else src)
+                if not data:
+                    return None
+                self.pictures[src] = self.uploads.add_storage(data, it.get("className") or "").id
+            except (KeyError, EditError, ValueError):
+                return None
+        return self.pictures[src]
+
+    def upload_video(self, new: dict) -> bool:
+        video = dict(new["video"])
+        try:
+            if video.get("type") == "local":
+                if not isinstance(video.get("file"), str):  # (a file that lost its video data)
+                    return False
+                video["file"] = self.uploads.add_video(self.adapter.binary(video["file"])[0]).id
+            poster = video.get("poster")
+            video["poster"] = self.upload({"src": poster}) if poster else None
+        except (KeyError, EditError, ValueError, TypeError):
+            return False
+        new["video"], new["src"] = video, video["poster"]
+        return True
 
     def remap_borders(self, it: dict) -> None:
         d = self.d
@@ -631,6 +719,7 @@ def convert_document(other_adapter, other_model: dict, uploads, *, options: dict
             if cold is not None and (cold.get("cols") or {}).get("count", 1) > 1:
                 report.drop("단 정의", "쪽 모양을 유지하지 않아서 끼워 넣지 않았습니다")
         sections.append(s)
+    conv.link_connectors(sections)
     if d.lossy_fill:
         report.drop("채우기", "그러데이션·그림 채우기는 단색 또는 없음으로 바꿨습니다", d.lossy_fill)
     return {"defs": d.result(), "added": dict(d.added), "sections": sections, "dropped": report.items(),

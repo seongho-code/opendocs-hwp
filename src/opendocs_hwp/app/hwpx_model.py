@@ -19,6 +19,7 @@ from ..linenames import canon
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
 from ..hwpx.header import Font, Numbering, ParaHead
 from ..hwpx.picture import PictureNode
+from . import clone as CLONE
 from . import lineends as LE
 from .common import (
     BORDER_TYPES, LANGS, LINE_WRAPS, SYM_MARKS, V_ALIGN_PARA, EditError, Registry, check_border_refs, check_heading_refs, check_table, check_unique_keys,
@@ -1055,7 +1056,7 @@ class HwpxAdapter:
         """Write ``model`` into the document. Embedded files of objects the user deleted or replaced leave it."""
         self._restore_objects()
         self._track_objects()
-        self._apply_model(model)
+        self._apply_model(CLONE.expand(self, model))  # pasted copies (clone.py)
         self._track_objects()
         self._purge_objects()
 

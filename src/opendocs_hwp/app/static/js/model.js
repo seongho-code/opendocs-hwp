@@ -428,6 +428,7 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     const key = p.key || (p.tmp && keyOfTmp.get(p.tmp));
     if (key) out.key = key;
     else out.tmp = p.tmp || newTmp();
+    if (!key && p.copyOf) out.copyOf = p.copyOf; // (a copy: see app/clone.py)
     return out;
   };
   // A list or control made in the editor carries a tmp (and, in memory, a
@@ -436,7 +437,7 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     const out = { ...l, paragraphs: l.paragraphs.map(para) };
     if (l.tmp) {
       const key = l.key || keyOfTmp.get(l.tmp);
-      if (key) { out.key = key; delete out.tmp; } else delete out.key;
+      if (key) { out.key = key; delete out.tmp; delete out.copyOf; } else delete out.key;
     }
     return out;
   };
@@ -449,7 +450,7 @@ export function serialize(doc, keyOfTmp, dirtyFields = null) {
     if (it.tmp) {
       out = { ...out };
       const key = keyOfTmp.get(it.tmp);
-      if (key) { out.c = key; delete out.tmp; } else delete out.c;
+      if (key) { out.c = key; delete out.tmp; delete out.copyOf; } else delete out.c;
     }
     // grouping (js/draw3.js, app/grouping.py): the objects a group or an ungrouped part is made from
     if (it.sources) out = { ...out, sources: it.sources.map(item) };
