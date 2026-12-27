@@ -489,8 +489,6 @@ class Converter:
             lists = []
             for lst in new["lists"]:
                 nl = {k: copy.deepcopy(v) for k, v in lst.items() if k not in ("key", "paragraphs")}
-                if self.fmt == "hwp" and nl.pop("name", None):
-                    self.report.drop("셀 필드 이름", "HWP 5.0 문서에는 저장할 수 없어 뺐습니다")
                 nl["tmp"] = self.tmp()
                 inner: list = []  # one field stack per list: a click-here field may run over its paragraphs
                 nl["paragraphs"] = [self.paragraph(q, False, False, depth + 1, inner) for q in lst["paragraphs"]]

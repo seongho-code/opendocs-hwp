@@ -52,6 +52,7 @@ from . import styles
 from . import track as TRK
 from ..hwp5 import track as HTRACK
 from ..hwp5 import memo5 as M5
+from ..hwp5 import to_hwpx_body as HBODY
 from . import docinfo
 from .common import (
     ALIGNS, AUTO_NUMBER_TYPES, BORDER_TYPES, BORDER_WIDTHS, HEADINGS, LINE_TYPES, NUM_FORMATS,
@@ -1271,7 +1272,7 @@ class Hwp5Adapter:
                           "width": w, "height": h, "margin": [cl, cr, ct, cb] if prop >> 16 & 1 else None,
                           "borderFill": bf, "vAlign": ["TOP", "CENTER", "BOTTOM", "TOP"][prop >> 5 & 3],
                           "header": bool(prop >> 18 & 1), "protect": bool(prop >> 17 & 1),
-                          "oneLine": (prop >> 3 & 3) == 1, "name": "",
+                          "oneLine": (prop >> 3 & 3) == 1, "name": HBODY.Section.list_name(cd, 38),
                           "paragraphs": [self._paragraph(p) for p in paragraphs]})
         end = pos + 4  # border fill, zone count, then 5 WORDs a zone: rows before columns [관찰: 한글 뷰어]
         count = struct.unpack_from("<H", d, pos + 2)[0] if end <= len(d) else 0
@@ -2234,8 +2235,8 @@ class Hwp5Adapter:
             data = bytearray(struct.pack("<hHI", len(cell.get("paragraphs", ())), 0, prop_bits))
             data += struct.pack("<4H", cell["col"], cell["row"], cell["colSpan"], cell["rowSpan"])
             data += struct.pack("<II", cell["width"], cell["height"]) + struct.pack("<4H", *fallback)
-            data += struct.pack("<HI", cell["borderFill"], cell["width"]) + bytes(9)
-            return bytes(data)
+            data += struct.pack("<HI", cell["borderFill"], cell["width"])
+            return bytes(data) + SectionWriter.list_name(cell.get("name") or "") + bytes(8)
         data = bytearray(old)
         (prop,) = struct.unpack_from("<I", data, 4)
         struct.pack_into("<I", data, 4, prop & ~mask | prop_bits)
@@ -2247,6 +2248,12 @@ class Hwp5Adapter:
         struct.pack_into("<H", data, 32, cell["borderFill"])
         if struct.unpack_from("<I", data, 34)[0] == old_width:
             struct.pack_into("<I", data, 34, cell["width"])
+        name, was = cell.get("name"), HBODY.Section.list_name(old, 38)
+        if name is not None and name != was:
+            field, rest = SectionWriter.list_name(was), bytes(data[38:]) or bytes(9)
+            if not rest.startswith(field):  # a parameter set with more than the name
+                raise EditError("this cell's field name cannot be changed")
+            data[38:] = SectionWriter.list_name(name) + rest[len(field):]
         return bytes(data)
 
     @staticmethod
@@ -2285,8 +2292,6 @@ class Hwp5Adapter:
         self._check_border(it["borderFill"])
         for cell in table_cells(it):
             self._check_border(cell["borderFill"])
-            if cell.get("name"):
-                raise EditError("field names of cells cannot be stored in an HWP 5.0 file here")
 
     @staticmethod
     def _reset_lines(para: Node) -> None:

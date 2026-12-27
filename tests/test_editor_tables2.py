@@ -6,9 +6,12 @@ HWP 5.0 keeping what was set. The browser side is in test_editor_tables2_e2e.py.
 from __future__ import annotations
 
 import copy
+import struct
 
 import pytest
 
+from opendocs_hwp.app.common import EditError
+from opendocs_hwp.app.hwp5_model import Hwp5Adapter
 from opendocs_hwp.app.server import load
 from opendocs_hwp.hwp5.to_hwpx import convert
 from opendocs_hwp.hwp5.validate import validate_hwp
@@ -83,28 +86,45 @@ def test_cell_flags(server, tmp_path, hwp):
     cells = cells_of(tables_of(model)[0])
     cells[0].update(protect=True, oneLine=True, vAlign="BOTTOM", margin=[10, 20, 30, 40])
     cells[1]["header"] = True
-    if not hwp:
-        cells[0]["name"] = "합계"
+    cells[0]["name"] = "합계"
     save(server, doc, model)
     back = cells_of(tables_of(check(path, hwp))[0])
     assert back[0]["protect"] and back[0]["oneLine"] and back[0]["vAlign"] == "BOTTOM" and back[0]["margin"] == [10, 20, 30, 40]
     assert back[1]["header"] and not back[1]["protect"] and not back[1]["oneLine"]
-    assert back[0]["name"] == ("" if hwp else "합계")
+    assert back[0]["name"] == "합계" and back[1]["name"] == ""
     # turned off again
     model2 = copy.deepcopy(reopen(path))
     c2 = cells_of(tables_of(model2)[0])
     c2[0].update(protect=False, oneLine=False)
     save(server, doc, model2)
     again = cells_of(tables_of(check(path, hwp))[0])
-    assert not again[0]["protect"] and not again[0]["oneLine"]
+    assert not again[0]["protect"] and not again[0]["oneLine"] and again[0]["name"] == "합계"
+    # another name, then none
+    for name in ("합계 금액", ""):
+        model3 = copy.deepcopy(reopen(path))
+        cells_of(tables_of(model3)[0])[0]["name"] = name
+        save(server, doc, model3)
+        assert cells_of(tables_of(check(path, hwp))[0])[0]["name"] == name
 
 
-def test_a_cell_field_name_cannot_be_stored_in_hwp5(server, tmp_path):
+def test_a_cell_name_stored_with_other_items_is_kept_not_changed():
+    """The parameter set of a cell may hold more than the name (not seen so far): it stays whole, or the save is refused."""
+    cell = {"row": 0, "col": 0, "rowSpan": 1, "colSpan": 1, "width": 1000, "height": 500, "borderFill": 1, "name": "가"}
+    old = bytearray(Hwp5Adapter._cell_header(cell, {}, None))
+    assert len(old) == 38 + 1 + 12 + 2 + 8 and Hwp5Adapter._cell_header(cell, {}, bytes(old)) == old
+    struct.pack_into("<h", old, 41, 2)  # two items
+    old += b"\1\x40\2\0\5\0"
+    assert Hwp5Adapter._cell_header(cell, {}, bytes(old)) == old
+    with pytest.raises(EditError):
+        Hwp5Adapter._cell_header(cell | {"name": "나"}, {}, bytes(old))
+
+
+def test_bad_cell_fields_are_refused(server, tmp_path):
     path = make_file(tmp_path, True)
     original = path.read_bytes()
     doc = open_doc(server, path)
     model = copy.deepcopy(doc["model"])
-    cells_of(tables_of(model)[0])[0]["name"] = "x"
+    cells_of(tables_of(model)[0])[0]["name"] = "x" * 256
     save(server, doc, model, expect=400)
     model = copy.deepcopy(doc["model"])
     cells_of(tables_of(model)[0])[0]["protect"] = "yes"

@@ -828,10 +828,11 @@ class SectionWriter:
         raw = name.encode("utf-16-le", "surrogatepass")
         return struct.pack("<HhHHHH", 0x021B, 1, 0, 0x4000, 1, len(raw) // 2) + raw
 
-    def list_name(self, name: str) -> bytes:
+    @staticmethod
+    def list_name(name: str) -> bytes:
         """The name of a cell or text box inside its LIST_HEADER: a 0 byte, or 0xff and the parameter set
         [관찰: hwplib setting-celltext-by-field.hwp, inserting_image_cell.hwp]."""
-        return b"\xff" + self.param_set(name[:0x7FFF]) if name else b"\0"
+        return b"\xff" + SectionWriter.param_set(name[:0x7FFF]) if name else b"\0"
 
     @staticmethod
     def number_kind(kind: str) -> int:
