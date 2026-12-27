@@ -81,8 +81,9 @@ export function registerLocalFonts(list, urlOf) {
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return;
   for (const f of list || []) {
     let entry = f.names.map(n => localFonts.get(n)).find(Boolean);
-    if (!entry) entry = { family: `odh-local-${f.family}`, faces: [], loaded: false, loading: null };
+    if (!entry) entry = { family: `odh-local-${f.family}`, faces: [], rules: [], loaded: false, loading: null };
     const face = new FontFace(entry.family, `url("${urlOf(f.id)}")`, { weight: String(f.weight), style: f.style || 'normal' });
+    entry.rules.push(`@font-face { font-family: "${entry.family}"; src: url("${urlOf(f.id)}"); font-weight: ${f.weight}; font-style: ${f.style || 'normal'}; }`);
     document.fonts.add(face);
     entry.faces.push(face);
     for (const n of f.names) localFonts.set(n, entry);
@@ -211,6 +212,14 @@ try {
   }
 } catch {
   // no font loading API: the look-alikes draw the Latin too
+}
+
+// The fonts this module added to the page as CSS, for a page of its own that shows the drawing (the PDF's print page):
+// Hancom's local fonts that are in use and the partial faces above.
+export function fontFaceCss() {
+  const rules = PART_FACES.map(([name, src, range]) => `@font-face { font-family: "${name}"; src: ${src}; unicode-range: ${range}; }`);
+  for (const entry of new Set(localFonts.values())) if (entry.loaded) rules.push(...entry.rules);
+  return rules.join('\n');
 }
 
 // A face that is installed but draws every character as the same box is left out of the stack, so the fallback

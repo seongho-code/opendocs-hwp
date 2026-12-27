@@ -116,6 +116,8 @@ def snapshot(it: dict) -> dict:
     if isinstance(sh, dict) and sh.get("type") in STYLE_TYPES:
         snap["style"] = (sh.get("line"), sh.get("fill"))
         snap["shadow"] = sh.get("shadow")
+    if isinstance(sh, dict) and sh.get("type") in S3.EDITABLE:
+        snap["geo"] = S3.geometry_snapshot(sh)
     snap["rot"] = (it.get("angle") or 0, bool(it.get("flipH")), bool(it.get("flipV")))
     snap["z"] = it.get("zOrder") or 0
     if it.get("kind") == "picture":
@@ -193,6 +195,8 @@ def changes(base: dict, it: dict) -> dict:
             if not ok or tuple(out["size"]) != rot_bbox(cur[0], cur[1], out["rot"]["angle"]):
                 raise EditError("an object cannot be resized and rotated in one step")
             del out["size"]
+            # resized before it was turned (not saved in between): the adapters size it to this first
+            out["rot"]["cur"] = (cur[0], cur[1])
     # only an explicit change of the order (zSet) counts: new objects carry a provisional zOrder in the editor
     if it.get("zSet") and now["z"] != base.get("z", now["z"]):
         z = it.get("zOrder")
@@ -210,6 +214,8 @@ def changes(base: dict, it: dict) -> dict:
         out["style"] = check_style(it["shape"], line_changed=nl != bl, fill_changed=nf != bf)
     if "shadow" in base and now.get("shadow") != base["shadow"]:
         out["shadow"] = {"value": S3.check_shadow(it["shape"].get("shadow"))}
+    if "geo" in base and now.get("geo") != base["geo"]:
+        out["geo"] = S3.geometry_change(base["geo"], it)
     return out
 
 
@@ -481,7 +487,8 @@ def hwpx_element(spec: dict, ctx: WriteContext, level: int = 0) -> Element:
         _matrix("hc:rotMatrix")])
     if typ == "container":
         for child in spec["children"]:
-            el.append(hwpx_element(child, ctx, level + 1))
+            # an object taken as it is leaves a placeholder; the adapter puts its copy there (grouping.py)
+            el.append(Element("hp:taken") if "from" in child else hwpx_element(child, ctx, level + 1))
     else:
         el.append(hwpx_line(spec["line"]))
         if spec["fill"]:

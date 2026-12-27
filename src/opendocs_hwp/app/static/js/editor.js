@@ -2,6 +2,7 @@
 // clipboard. The document is immutable; every edit makes a new one.
 
 import * as M from './model.js';
+import { isMark, finalItems, deletedBefore } from './trackmodel.js';
 import { makeEnv, layoutDocument, flatten, pageKey, indexLines, caretRect, lineFor, xAt, offAt } from './layout.js';
 import { renderPage, renderGuides } from './render.js';
 import { installTableEditing } from './table-editor.js';
@@ -12,12 +13,14 @@ import { installPictures } from './pictures.js';
 import { installObjects } from './objects.js';
 import { installObjects2 } from './objects2.js';
 import { installDraw3 } from './draw3.js';
+import { installArrange } from './arrange.js';
 import { installDrawlib } from './drawlib.js';
 import { installPageOps } from './pageops.js';
 import { installFurniture } from './furniture.js';
 import { installMasterPages } from './masterpage.js';
 import { installManuscript } from './manuscript.js';
 import { installNoteShapes } from './noteshape.js';
+import { installLineNumbers } from './linenumber.js';
 import { installEquations } from './equation.js';
 import { installForms } from './forms.js';
 import { installCharts } from './chart.js';
@@ -109,6 +112,7 @@ export class Editor {
     this.keyOfTmp = new Map();
     this.dirtyFields = M.dirtyFieldKeys(model);
     this.trackKnown = new Set((model.track?.changes || []).map(ch => ch.id)); // the changes the file has (js/track.js)
+    this.trackNoted = new Set(); // what the user was told is not recorded
     this.undoStack = [];
     this.redoStack = [];
     this.lastEdit = null;
@@ -783,6 +787,8 @@ export class Editor {
     const paras = M.paragraphsOf(this.doc, f.list);
     const p = paras[f.para];
     let next = M.nextOffset(p, f.off);
+    // nothing but the marks of tracked changes after the caret: this is the end of the paragraph
+    if (next !== null && M.sliceItems(p.items, f.off, next).every(isMark)) next = null;
     if (next !== null && word) {
       const text = flatText(p);
       let o = f.off;
@@ -1056,7 +1062,9 @@ export class Editor {
       const p = paras[pi];
       const a = pi === s.para ? s.off : 0;
       const b = pi === e.para ? e.off : M.paraLen(p);
-      const items = M.sliceItems(p.items, a, b).filter(it => 't' in it || !M.STICKY.has(it.kind));
+      // (text a tracked change has deleted is not part of what is copied)
+      const items = M.sliceItems(finalItems(p), a - deletedBefore(p, a), b - deletedBefore(p, b))
+        .filter(it => 't' in it || (!M.STICKY.has(it.kind) && !isMark(it)));
       chunks.push(items);
       shapes.push({ ps: p.ps, st: p.st });
       text += items.map(it => ('t' in it ? it.t : '')).join('').replace(/\n/g, '\n');
@@ -1372,6 +1380,7 @@ installPictures(Editor);
 installObjects(Editor);
 installObjects2(Editor);
 installDraw3(Editor);
+installArrange(Editor);
 installDrawlib(Editor);
 installPageOps(Editor);
 installFurniture(Editor);
@@ -1395,5 +1404,6 @@ installDocFields(Editor); // computed fields (js/docfields.js): wraps update() a
 installXref(Editor);
 installIndexing(Editor);
 installNoteShapes(Editor);
+installLineNumbers(Editor);
 installManuscript(Editor);
 installMasterPages(Editor); // after furniture and pagesetup: it guards some of their methods

@@ -5,7 +5,7 @@
 
 export const MENUS = [
   { label: '파일', items: [{ label: '새 문서', items: ['file.new', 'file.templates', '-', 'file.templateSave'] }, 'file.open', '-',
-    'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print'] },
+    'file.save', 'file.saveas', 'file.close', '-', 'file.docinfo', 'file.history', 'page.setup', '-', 'file.preview', 'file.print', 'file.pdf'] },
   { label: '편집', items: ['edit.undo', 'edit.redo', '-', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectall', '-',
     'edit.find', 'edit.replace', 'edit.findnext', 'edit.findprev', 'edit.goto', '-', 'edit.hanja', 'edit.hangul', '-', 'edit.pastespecial', 'edit.clearctrl'] },
   { label: '보기', items: [
@@ -37,11 +37,14 @@ export const MENUS = [
     { label: '개요 수준', items: ['format.outline.1', 'format.outline.2', 'format.outline.3', 'format.outline.4', 'format.outline.5',
       'format.outline.6', 'format.outline.7', '-', 'format.outline.0'] }, '-',
     'format.noshade', '-',
-    { label: '개체', items: ['format.object', 'chart.data', 'chart.format', 'chart.swap', 'format.select', 'format.group', 'format.ungroup', '-',
+    { label: '개체', items: ['format.object', 'chart.data', 'chart.format', 'chart.swap', 'format.select', 'format.group', 'format.ungroup',
+      { label: '맞춤·배분', items: ['format.arrange.left', 'format.arrange.center', 'format.arrange.right', '-', 'format.arrange.top',
+        'format.arrange.middle', 'format.arrange.bottom', '-', 'format.arrange.hspace', 'format.arrange.vspace', '-',
+        'format.arrange.samew', 'format.arrange.sameh', 'format.arrange.samesize'] }, '-',
       'format.front', 'format.forward', 'format.backward', 'format.back', '-', 'format.rot90', 'format.fliph', 'format.flipv'] }] },
   { label: '쪽', items: [
     'page.setup', 'page.border', 'page.watermark', 'page.watermarkDel', 'page.manuscript', '-', 'page.break', 'page.section', 'page.columns', 'page.colbreak', 'page.colsplit', '-',
-    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', '-',
+    'page.header', 'page.footer', 'page.furnitureDel', 'page.number', '-', 'page.newnum', 'page.hide', 'page.noteShape', 'page.lineNumbers', '-',
     'page.master', 'page.masterClose', 'page.masterDel', 'page.masterParent', '-', 'page.copy', 'page.delete'] },
   { label: '보안', items: ['security.password', 'security.distribution', '-', 'security.privacy', 'security.privacy.save', '-', 'file.history', 'file.recover'] },
   { label: '검토', items: [
@@ -105,7 +108,7 @@ export const RIBBON_TABS = [
     { label: '나누기', items: ['page.break', 'page.section', 'page.colbreak', 'page.colsplit'] },
     { label: '다단', items: ['page.columns'] },
     { label: '머리말/꼬리말', items: [{ html: APPLY }, 'page.header', 'page.footer', 'page.furnitureDel'] },
-    { label: '번호', items: ['page.number', 'page.newnum', 'page.noteShape'] },
+    { label: '번호', items: ['page.number', 'page.newnum', 'page.noteShape', 'page.lineNumbers'] },
     { label: '바탕쪽', items: ['page.master', 'page.masterParent'] },
   ] },
   { id: 'master', label: '바탕쪽', context: 'master', groups: [
@@ -134,6 +137,9 @@ export const RIBBON_TABS = [
   { id: 'object', label: '그리기/개체', context: 'object', groups: [
     { label: '선택', items: ['format.select', 'format.group', 'format.ungroup'] },
     { label: '순서', items: ['format.front', 'format.forward', 'format.backward', 'format.back'] },
+    { label: '맞춤', items: ['format.arrange.left', 'format.arrange.center', 'format.arrange.right', 'format.arrange.top',
+      'format.arrange.middle', 'format.arrange.bottom', 'format.arrange.hspace', 'format.arrange.vspace', 'format.arrange.samew',
+      'format.arrange.sameh', 'format.arrange.samesize'] },
     { label: '회전', items: ['format.rot90', 'format.fliph', 'format.flipv'] },
     { label: '속성', items: ['format.object'] },
     { label: '차트', items: ['chart.data', 'chart.format', 'chart.swap'] },

@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 import copy
 import secrets
 
+from ..hwpx import linenumber as LN
 from ..hwpx import namespaces as ns
 from ..linenames import canon
 from ..hwpx.editor import _CHAR_PR_ORDER, _LANG_ATTRS, HwpxFile, Section, _to_et
@@ -24,6 +25,8 @@ from .common import (
     table_struct,
 )
 from .pictures import fill_dims, UploadStore, check_new_picture, check_resize
+from . import grouping as GRP
+from . import shapes3 as S3
 from . import objects as OBJ
 from . import picfx as PFX
 from . import tables2 as T2
@@ -330,6 +333,7 @@ class HwpxAdapter:
                 "vAlign": align.get("vertical", "BASELINE") if align is not None and align.get("vertical") in V_ALIGN_PARA
                 else "BASELINE",
                 "lineWrap": brk.get("lineWrap", "BREAK") if brk is not None and brk.get("lineWrap") in LINE_WRAPS else "BREAK",
+                **({"noLineNumber": True} if pp.get("suppressLineNumbers") in ("1", "true") else {}),
                 "borderFill": _int(border.get("borderFillIDRef")) if border is not None else 0,
                 "borderOffset": [_int(border.get(k)) if border is not None else 0
                                  for k in ("offsetLeft", "offsetRight", "offsetTop", "offsetBottom")],
@@ -511,12 +515,15 @@ class HwpxAdapter:
 
     def export(self) -> dict:
         self.reg.begin_export()
+        # objects that left the document keep their baseline: undo may bring them back after a save
+        old_bases = (getattr(self, "obj_base", {}), getattr(self, "pic_base", {}))
         self.baseline = {}
         self.table_base = {}
         self.pic_base = {}
         self.mark_names = {}
         self.page_base = {}
         self.note_base = {}
+        self.line_base = {}
         self.obj_base = {}
         self.cols_base = {}
         self.eq_base = {}
@@ -542,8 +549,13 @@ class HwpxAdapter:
             sec["masterPages"] = MP.hwpx_export(self, section)
             sec["noteShapes"] = NOTES.hwpx_export(root)
             self.note_base[key] = copy.deepcopy(sec["noteShapes"])
+            if "lineNumbers" in sec:
+                self.line_base[key] = dict(sec["lineNumbers"])
             model["sections"].append(secs.keyed(self, key, sec))
         self.reg.end_export()
+        for now, old in zip((self.obj_base, self.pic_base), old_bases):
+            for key, value in old.items():
+                now.setdefault(key, value)
         return model
 
     @staticmethod
@@ -559,6 +571,9 @@ class HwpxAdapter:
             sec["tabStop"] = _int(sec_pr.get("tabStop"), 8000) or 8000
             sec["grid"] = secs.hwpx_grid(sec_pr)
             sec["outline"] = _int(sec_pr.get("outlineShapeIDRef"), 1)
+            lines = LN.read(sec_pr)
+            if lines != LN.OFF:
+                sec["lineNumbers"] = lines
             start = sec_pr.find(HP + "startNum")
             if start is not None:
                 sec["pageStart"] = _int(start.get("page"))
@@ -761,6 +776,10 @@ class HwpxAdapter:
         elif kind == "shape":
             lists: list[dict] = []
             item["shape"] = self._shape(el, lists)
+            # captions of the objects in a group: not drawn or edited, but their text is exported (export/walk.py)
+            inner = [p for child in GRP.descendants(el) for p in child.findall(f"{HP}caption/{HP}subList/{HP}p")]
+            if inner:
+                item["innerCaptions"] = [self._paragraph(p) for p in inner]
             note = el.find(HP + "shapeComment")
             dropcap = DC.style_of(el.get("dropcapstyle"), note.text if note is not None else None)
             if dropcap and item["shape"].get("text"):
@@ -900,6 +919,10 @@ class HwpxAdapter:
         elif name == "pic":
             img = el.find(HC + "img")
             shape["src"] = img.get("binaryItemIDRef") if img is not None else None
+            clip, dim = el.find(HP + "imgClip"), el.find(HP + "imgDim")
+            if clip is not None and dim is not None and _int(dim.get("dimwidth")) and _int(dim.get("dimheight")):
+                shape["imgDim"] = [_int(dim.get("dimwidth")), _int(dim.get("dimheight"))]
+                shape["crop"] = [_int(clip.get(k)) for k in ("left", "top", "right", "bottom")]
         dt = el.find(HP + "drawText")
         sub = dt.find(HP + "subList") if dt is not None else None
         if sub is not None:
@@ -923,7 +946,13 @@ class HwpxAdapter:
         if not width:
             cur = el.find(HP + "curSz")
             width, height = _int(g(cur, "width")), _int(g(cur, "height"))
+        locks = {}
+        if el.get("lock") == "1":
+            locks["locked"] = True
+        if g(sz, "protect") == "1":
+            locks["sizeLocked"] = True
         return {
+            **locks,
             "inline": g(pos, "treatAsChar") == "1", "width": width, "height": height,
             "zOrder": _int(el.get("zOrder")),
             "pos": {"vertRelTo": g(pos, "vertRelTo", "PARA"), "vertAlign": g(pos, "vertAlign", "TOP"),
@@ -1002,6 +1031,12 @@ class HwpxAdapter:
         secs.check_model(model, self.page_base)
         MP.check_model(model, "hwpx")
         NOTES.check_model(model, self.note_base)
+        for k, s in enumerate(model["sections"]):
+            if "lineNumbers" in s:
+                try:
+                    LN.check(s["lineNumbers"])
+                except ValueError as exc:
+                    raise EditError(f"section {k + 1}: {exc}") from None
         secs.check_refs(model, self, lambda o: isinstance(o, ET.Element) and o.tag == HP + "secPr",
                         lambda o: isinstance(o, ET.Element) and (o.tag == HP + "colPr" or o.find(HP + "colPr") is not None))
         sections = self.file.sections
@@ -1065,6 +1100,11 @@ class HwpxAdapter:
                     self.file.package.mark_dirty(section.name)
                 if NOTES.hwpx_start(section.root, sec):
                     self.file.package.mark_dirty(section.name)
+                # a section without the key keeps what it has, unless the file had a setting that was undone
+                lines = sec.get("lineNumbers") or (LN.OFF if new_keys[si] in self.line_base else None)
+                if lines and LN.write(secs.hwpx_sec_pr(section.root), lines):
+                    self.file.package.mark_dirty(section.name)
+                    self.file._sections_changed = True
             if style_plan is not None:
                 self._finish_styles(style_plan, final)
         except Exception:
@@ -1788,14 +1828,16 @@ class HwpxAdapter:
         self.tprop_base[it["c"]] = T2.props_snapshot(it)
         return True
 
-    def _build_control(self, it: dict) -> ET.Element:
+    def _build_control(self, it: dict, depth: int = 0) -> ET.Element:
         """The element for a control made in the editor (see common.py)."""
         if it.get("kind") == "table":
             return self._build_table(it)
+        if it.get("origin") is not None and it.get("kind") in ("picture", "shape"):
+            return self._build_ungrouped(it, depth)
         if it.get("kind") == "picture":
             return self._build_picture(it)
         if it.get("kind") == "shape":
-            return self._build_shape(it)
+            return self._build_shape(it, depth)
         if it.get("kind") == "equation":
             return self._build_equation(it)
         if it.get("kind") == "form":
@@ -1933,10 +1975,73 @@ class HwpxAdapter:
         self.form_base[it["c"]] = FORMS.snapshot(it)
         return True
 
-    def _build_shape(self, it: dict) -> ET.Element:
-        """A new line, rectangle, ellipse or text box (see objects.py)."""
+    # -- grouping (grouping.py) --
+
+    def _source_element(self, desc: dict, lists: list[dict], depth: int) -> ET.Element:
+        """A copy of the element of a source object, with the editor's pending changes; its text is applied later."""
+        GRP.check_source(desc, depth)
+        if desc.get("c"):
+            el = self.reg.get(desc["c"])
+            if not isinstance(el, ET.Element) or _local(el.tag) not in GRP.TAGS:
+                raise EditError(f"{desc['c']} is not a picture or a shape")
+            if desc["c"] in self.obj_base:
+                self._apply_object(desc)
+        else:
+            tmp = str(desc["tmp"])
+            el = self._build_control({**desc, "lists": GRP.placeholder_lists(lists)}, depth + 1)
+            self.created.pop(tmp, None)
+        if el.find(HP + "caption") is not None:
+            raise EditError("an object with a caption cannot be grouped or ungrouped")
+        return copy.deepcopy(el)
+
+    def _apply_lists(self, el: ET.Element, lists: list[dict]) -> None:
+        """Give the text boxes of a copied object the editor's paragraph lists."""
+        subs = GRP.text_lists(el)
+        if len(subs) != len(lists):
+            raise EditError("the text boxes of a grouped object do not match its text")
+        for sub, lst in zip(subs, lists):
+            lst["key"] = self.reg.key(sub)
+            if lst.get("tmp"):
+                self.created[str(lst["tmp"])] = lst["key"]
+            self._apply_container(sub, lst["paragraphs"])
+
+    def _fill_group(self, el: ET.Element, it: dict, spec: dict, depth: int) -> None:
+        sources, used = it.get("sources") or [], set()
+        spots = [k for k, c in enumerate(el) if c.tag == HP + "taken"]
+        taken = [c for c in spec.get("children", ()) if "from" in c]
+        for spot, child in zip(spots, taken):
+            if child["from"] >= len(sources) or child["from"] in used:
+                raise EditError("bad source of a grouped object")
+            used.add(child["from"])
+            lists = GRP.child_lists(it, child)
+            part = self._source_element(sources[child["from"]], lists, depth + 1)
+            self._apply_lists(part, lists)
+            GRP.to_child(part, child["at"])
+            el[spot] = part
+
+    def _build_ungrouped(self, it: dict, depth: int) -> ET.Element:
+        """An object taken out of a group: a copy of the child element, placed on its own."""
+        group, path, base = GRP.origin_of(it)
+        whole = self._source_element(group, group.get("lists") or [], depth + 1)
+        node, m = GRP.walk(whole, GRP.matrix_of, GRP.kids, path)
+        el = copy.deepcopy(node)
+        GRP.to_top(el, m, base, self.file._context())
+        lists = [lst for lst in it.get("lists") or [] if not lst.get("caption")]
+        self._apply_lists(el, lists)
+        key = self.reg.key(el)
+        self.created[str(it["tmp"])] = key
+        self.pic_base[key] = (base["width"], base["height"])
+        self.obj_base[key] = OBJ.snapshot(base)
+        self._apply_object({**it, "c": key})  # what was changed since it was taken out
+        self._new_caption(it, key)
+        return el
+
+    def _build_shape(self, it: dict, depth: int = 0) -> ET.Element:
+        """A new line, rectangle, ellipse, text box, ... or group (see objects.py)."""
         spec = OBJ.check_new_shape(it)
         el = _to_et(OBJ.hwpx_element(spec, self.file._context()))
+        if spec["type"] == "container":
+            self._fill_group(el, it, spec, depth)
         key = self.reg.key(el)
         self.created[str(it["tmp"])] = key
         if spec["text"]:
@@ -1978,6 +2083,11 @@ class HwpxAdapter:
             if "rot" in ch:
                 if el.find(HP + "rotationInfo") is None:
                     raise EditError("this object cannot be turned")
+                cur = el.find(HP + "curSz")
+                old = (_int(cur.get("width")), _int(cur.get("height"))) if cur is not None else (0, 0)
+                new = ch["rot"].get("cur")
+                if new and all(old) and all(new) and new != old:
+                    self._resize_element(el, *new, new[0] / old[0], new[1] / old[1])
                 OBJ.hwpx_rot_apply(el, ch["rot"])
             if "crop" in ch:
                 OBJ.hwpx_crop_apply(el, ch["crop"])
@@ -1985,6 +2095,10 @@ class HwpxAdapter:
                 PFX.hwpx_apply(el, ch["pic"])
             if "z" in ch:
                 el.set("zOrder", str(ch["z"]))
+            if "geo" in ch:
+                S3.hwpx_apply_geometry(el, ch["geo"])
+        if "geo" in ch and "box" in ch["geo"]:
+            self.pic_base[it["c"]] = (it["width"], it["height"])
         if "rot" in ch:
             self.pic_base[it["c"]] = (it["width"], it["height"])
         self.obj_base[it["c"]] = OBJ.snapshot(it)

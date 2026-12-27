@@ -145,7 +145,15 @@ def check_markers(model: dict, types: dict[int, str]) -> None:
 # text goes) or its original text ("original": the inserted text goes). This is the Python twin of ``resolve`` in
 # js/trackmodel.js with every change picked.
 
-TRACKED_CONTROLS = ("table", "picture", "shape", "equation", "ole", "form", "dutmal", "compose", "footnote", "endnote")
+#: What goes with a range (REMOVABLE in js/trackmodel.js): objects and the controls that are only a place in the text.
+#: A field goes only when its begin and its end both do.
+REMOVABLE = ("table", "picture", "shape", "equation", "ole", "form", "dutmal", "compose", "footnote", "endnote",
+             "fieldBegin", "fieldEnd", "bookmark", "indexMark", "comment")
+#: What belongs to the section rather than to the text (model.js STICKY): a paragraph holding nothing else is empty.
+STICKY = ("secd", "cold", "header", "footer", "pageNum", "pageHiding", "newNum")
+#: Controls that take room in the text; every other one has no width (model.js zeroWidth).
+_OBJECTS = ("table", "picture", "equation", "ole", "shape", "compose", "dutmal", "form")
+_HIDDEN = (*STICKY, "pageOddEven", "fieldBegin", "fieldEnd", "bookmark", "marker", "indexMark", "comment", "other")
 CHOICES = ("final", "original")
 
 
@@ -199,36 +207,78 @@ def _merge(items: list[dict]) -> list[dict]:
     return out
 
 
-def _resolve_list(paragraphs: list[dict], mode: str) -> list[dict]:
-    out: list[dict] = []
-    last = None
-    for p in paragraphs:
+def _zero_width(it: dict) -> bool:
+    if "t" in it:
+        return False
+    return it.get("kind") in _HIDDEN or (it.get("kind") in _OBJECTS and not it.get("inline"))
+
+
+def _mark_ends_paragraph(items: list[dict], word: str) -> bool:
+    """Was the paragraph mark inserted or deleted (``word``)? The end of such a range carries ``paraend`` and only
+    zero-width things follow it (paraMarkState in js/trackmodel.js)."""
+    for it in reversed(items):
+        if not _zero_width(it):
+            break
+        if _is_mark(it) and it["name"] == word + "End" and it.get("paraend"):
+            return True
+    return False
+
+
+def _bare(p: dict) -> bool:
+    return all("t" not in it and it.get("kind") in STICKY for it in p["items"])
+
+
+def _gone(paragraphs: list[dict], mode: str) -> list[set[int]]:
+    """The indices of the items resolving takes out, for each paragraph of a list."""
+    gone: list[set[int]] = [set() for _ in paragraphs]
+    fields: list[tuple[int, int, bool]] = []
+    for pi, p in enumerate(paragraphs):
         items = p["items"]
-        for it in items:  # nested lists (cells, text boxes, notes) are done first
-            if "t" not in it:
-                for lst in it.get("lists", ()):
-                    lst["paragraphs"] = _resolve_list(lst["paragraphs"], mode)
-        if not any(_is_mark(it) for it in items):
-            out.append(p)
-            continue
-        st = _states(items)
-        keep = []
+        st = _states(items) if any(_is_mark(it) for it in items) else None
         for i, it in enumerate(items):
             if _is_mark(it):
                 continue
-            if "t" in it or it.get("kind") in TRACKED_CONTROLS:
-                if st[i][1] if mode == "final" else st[i][0]:
-                    continue
-            keep.append(it)
-        q = {**p, "items": _merge(keep)}
-        word = "delete" if mode == "final" else "insert"
-        ends = any(_is_mark(it) and it["name"] == word + "End" and it.get("paraend") for it in items)
-        if not q["items"] and ends:  # the range took the paragraph mark with it
-            last = q
-            continue
-        out.append(q)
-    if not out and last is not None:
-        out.append(last)
+            hit = bool(st and (st[i][1] if mode == "final" else st[i][0]))
+            kind = None if "t" in it else it.get("kind")
+            if kind == "fieldBegin":
+                fields.append((pi, i, hit))
+            elif kind == "fieldEnd":
+                begin = fields.pop() if fields else None
+                if hit and begin and begin[2]:
+                    gone[pi].add(i)
+                    gone[begin[0]].add(begin[1])
+            elif hit and ("t" in it or kind in REMOVABLE):
+                gone[pi].add(i)
+    return gone
+
+
+def _resolve_list(paragraphs: list[dict], mode: str) -> list[dict]:
+    for p in paragraphs:  # nested lists (cells, text boxes, notes) are done first
+        for it in p["items"]:
+            if "t" not in it:
+                for lst in it.get("lists", ()):
+                    lst["paragraphs"] = _resolve_list(lst["paragraphs"], mode)
+    gone = _gone(paragraphs, mode)
+    word = "delete" if mode == "final" else "insert"
+    out: list[dict] = []
+    carry = None  # a paragraph whose mark went: it joins the next one
+    for pi, p in enumerate(paragraphs):
+        q, ends = p, False
+        if gone[pi] or any(_is_mark(it) for it in p["items"]):
+            ends = _mark_ends_paragraph(p["items"], word)
+            q = {**p, "items": _merge([it for i, it in enumerate(p["items"])
+                                       if i not in gone[pi] and not _is_mark(it)])}
+        if carry is not None:
+            items = _merge([*carry["items"], *q["items"]])
+            q = {**q, "items": items} if _bare(carry) else {**carry, "items": items, "ecs": q.get("ecs")}
+            carry = None
+        if ends and pi + 1 < len(paragraphs):
+            carry = q
+        elif ends and _bare(q) and out:
+            if q["items"]:
+                out[-1] = {**out[-1], "items": _merge([*out[-1]["items"], *q["items"]])}
+        else:
+            out.append(q)
     return out
 
 

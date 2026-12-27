@@ -44,8 +44,7 @@ class Common:
         self.z = rd.i32()
         self.margin = [rd.u16() for _ in range(4)] if rd.left() >= 8 else [0, 0, 0, 0]
         self.inst = rd.u32() if rd.left() >= 4 else 0
-        if rd.left() >= 4:
-            rd.i32()  # "prevent splitting at a page break"; HWPX has no equivalent
+        self.hold = rd.i32() == 1 if rd.left() >= 4 else False  # 쪽 나눔 방지: holdAnchorAndSO [추정]
         self.comment = rd.wstr() if rd.left() >= 2 else ""
 
     @property
@@ -72,7 +71,7 @@ class Common:
         aligns = ["TOP", "CENTER", "BOTTOM", "INSIDE", "OUTSIDE"]
         h_aligns = ["LEFT", "CENTER", "RIGHT", "INSIDE", "OUTSIDE"]
         el.sub("hp:pos", {"treatAsChar": a & 1, "affectLSpacing": a >> 2 & 1, "flowWithText": a >> 13 & 1,
-                          "allowOverlap": a >> 14 & 1, "holdAnchorAndSO": 0,
+                          "allowOverlap": a >> 14 & 1, "holdAnchorAndSO": int(self.hold),
                           "vertRelTo": pick(["PAPER", "PAGE", "PARA"], a >> 3 & 3, "vertical reference"),
                           "horzRelTo": ["PAPER", "PAGE", "COLUMN", "PARA"][a >> 8 & 3],
                           "vertAlign": pick(aligns, a >> 5 & 7, "vertical alignment"),

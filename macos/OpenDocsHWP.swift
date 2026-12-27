@@ -5,6 +5,7 @@
 //   - files opened from the Finder (double click, 다음으로 열기, dropped on the Dock icon) open in a tab of the editor
 //     (appApi.openPath), the system's recent documents (파일 > 최근 문서, the Dock menu);
 //   - printing with the system print panel (js/host.js `hostPrint`; PDF from the panel's PDF button);
+//   - PDF로 저장 without a panel (js/host.js `hostPdf`, PDFRenderer);
 //   - the window's title bar: the document's name, its file icon, the dot of unsaved changes (js/host.js `hostState`);
 //   - quitting asks when a tab has unsaved changes (tabsUi.anyDirty), and the server goes with the app;
 //   - alert/confirm/prompt, <input type=file>, downloads (<a download>) and links to other sites (the default browser).
@@ -127,6 +128,123 @@ final class EditorServer {
     }
 }
 
+// MARK: - PDF
+
+/// PDF로 저장 without any panel and without a browser: the print pages (a whole HTML page, js/pdf.js) are loaded in a web
+/// view of their own, which no window shows; each page is captured with `createPDF` and put into one PDF file at its
+/// exact paper size. (NSPrintOperation cannot do that: WebKit knows no `@page` sizes, so every sheet gets one paper.)
+final class PDFRenderer: NSObject, WKNavigationDelegate {
+    /// Shows the print pages on the screen (their style sheet is for printing), waits for fonts and pictures, and
+    /// returns [left, top, width, height in CSS pixels, width, height in points] for each page.
+    static let prepare = """
+        const style = [...document.querySelectorAll('style')].find(s => s.textContent.includes('@media print'));
+        style.textContent = style.textContent.replace(/@media screen \\{ #print-root \\{ display: none; \\} \\}/, '')
+          .replace('@media print {', '@media screen {');
+        const limit = new Promise(done => setTimeout(done, 20000));
+        await Promise.race([limit, Promise.all([...document.fonts].map(f => f.load().catch(() => {})))]);
+        await Promise.race([limit, document.fonts.ready]);
+        const urls = [...new Set([...document.querySelectorAll('#print-root image[href], #print-root img[src]')]
+          .map(e => e.getAttribute('href') || e.getAttribute('src')))];
+        await Promise.race([limit, Promise.all(urls.map(src => new Promise(done => {
+          const img = new Image(); img.onload = img.onerror = () => done(); img.src = src;
+        })))]);
+        const pt = v => v.endsWith('in') ? parseFloat(v) * 72 : parseFloat(v) * 0.75;
+        return [...document.querySelectorAll('#print-root > .print-page')].map(e => {
+          const r = e.getBoundingClientRect();
+          return [r.left + scrollX, r.top + scrollY, r.width, r.height, pt(e.style.width), pt(e.style.height)];
+        });
+        """
+
+    private var web: WKWebView?
+    private var done: ((Result<Data, Error>) -> Void)?
+    private var timer: Timer?
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ text: String) { errorDescription = text }
+    }
+
+    func render(html: String, base: URL?, timeout: TimeInterval = 120, done: @escaping (Result<Data, Error>) -> Void) {
+        self.done = done
+        let conf = WKWebViewConfiguration()
+        conf.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1400, height: 1400), configuration: conf)
+        view.navigationDelegate = self
+        web = view
+        timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+            self?.finish(.failure(Failure("PDF를 만드는 데 너무 오래 걸립니다.")))
+        }
+        view.loadHTMLString(html, baseURL: base)
+    }
+
+    private func finish(_ result: Result<Data, Error>) {
+        timer?.invalidate()
+        web = nil
+        let reply = done
+        done = nil
+        reply?(result)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(.failure(Failure("쪽을 그리는 프로세스가 끝났습니다."))) }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.callAsyncJavaScript(Self.prepare, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let error): self.finish(.failure(error))
+            case .success(let value):
+                guard let rects = value as? [[Double]], !rects.isEmpty, rects.allSatisfy({ $0.count == 6 }) else {
+                    self.finish(.failure(Failure("인쇄할 쪽이 없습니다.")))
+                    return
+                }
+                webView.evaluateJavaScript("document.title") { title, _ in
+                    self.capture(rects, pages: [], title: title as? String ?? "")
+                }
+            }
+        }
+    }
+
+    private func capture(_ rects: [[Double]], pages: [Data], title: String) {
+        guard let view = web else { return }
+        if pages.count == rects.count {
+            do { finish(.success(try Self.join(pages, rects: rects, title: title))) } catch { finish(.failure(error)) }
+            return
+        }
+        let r = rects[pages.count]
+        let conf = WKPDFConfiguration()
+        conf.rect = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+        view.createPDF(configuration: conf) { [weak self] result in
+            switch result {
+            case .failure(let error): self?.finish(.failure(error))
+            case .success(let data): self?.capture(rects, pages: pages + [data], title: title)
+            }
+        }
+    }
+
+    /// One PDF of the captured pages, each scaled to its paper size.
+    static func join(_ pages: [Data], rects: [[Double]], title: String) throws -> Data {
+        let out = NSMutableData()
+        let info = [kCGPDFContextTitle as String: title, kCGPDFContextCreator as String: appName] as CFDictionary
+        guard let consumer = CGDataConsumer(data: out as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: nil, info) else { throw Failure("PDF를 만들 수 없습니다.") }
+        for (data, r) in zip(pages, rects) {
+            guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
+                  let page = document.page(at: 1) else { throw Failure("PDF를 만들 수 없습니다.") }
+            let source = page.getBoxRect(.mediaBox)
+            var box = CGRect(x: 0, y: 0, width: r[4], height: r[5])
+            context.beginPage(mediaBox: &box)
+            context.scaleBy(x: box.width / source.width, y: box.height / source.height)
+            context.translateBy(x: -source.minX, y: -source.minY)
+            context.clip(to: source)  // the capture draws past its rectangle (the pages next to this one)
+            context.drawPDFPage(page)
+            context.endPage()
+        }
+        context.closePDF()
+        return out as Data
+    }
+}
+
 // MARK: - The application
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKNavigationDelegate,
@@ -139,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var pending: [String] = []    // files asked for before the page was ready
     var quitting = false
     var printReply: ((Any?, String?) -> Void)?
+    var pdfRenderer: PDFRenderer?
     var downloadTargets: [ObjectIdentifier: URL] = [:]
     let recentMenu = NSMenu(title: "최근 문서")
 
@@ -380,6 +499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         switch op {
         case "print":
             printPage(replyHandler)
+        case "pdf":
+            savePDF(body, replyHandler)
         case "state":
             window.isDocumentEdited = (body["dirty"] as? Bool) ?? false
             let path = (body["path"] as? String) ?? ""
@@ -396,6 +517,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     // MARK: printing
+
+    /// {op: "pdf", path, html}: answers {ok: true} or {ok: false, error}.
+    func savePDF(_ body: [String: Any], _ reply: @escaping (Any?, String?) -> Void) {
+        guard let path = body["path"] as? String, path.hasPrefix("/"), path.lowercased().hasSuffix(".pdf"),
+              let html = body["html"] as? String, let base = origin, pdfRenderer == nil else {
+            reply(["ok": false, "error": pdfRenderer == nil ? "PDF를 만들 수 없습니다." : "다른 PDF를 만들고 있습니다."], nil)
+            return
+        }
+        let renderer = PDFRenderer()
+        pdfRenderer = renderer
+        renderer.render(html: html, base: URL(string: base + "/print-job")) { [weak self] result in
+            self?.pdfRenderer = nil
+            do {
+                try result.get().write(to: URL(fileURLWithPath: path), options: .atomic)
+                reply(["ok": true], nil)
+            } catch {
+                log("pdf: \(error)")
+                reply(["ok": false, "error": error.localizedDescription], nil)
+            }
+        }
+    }
 
     func printPage(_ reply: @escaping (Any?, String?) -> Void) {
         if printReply != nil { reply(false, "busy"); return }
@@ -609,6 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("저장하기", #selector(saveDocument)),
             item("다른 이름으로 저장하기…", #selector(saveDocumentAs)), .separator(),
             item("인쇄…", #selector(printDocument)),
+            item("PDF로 저장…", #selector(savePDFDocument)),
         ])
 
         // 편집: the system's editing commands, which the dialogs' text fields and the page's copy/paste events need
@@ -667,6 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func saveDocument() { runCommand("file.save") }
     @objc func saveDocumentAs() { runCommand("file.saveas") }
     @objc func printDocument() { runCommand("file.print") }
+    @objc func savePDFDocument() { runCommand("file.pdf") }
     @objc func showLog() {
         if let url = server?.logURL { NSWorkspace.shared.open(url) }
     }
@@ -684,13 +828,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if [#selector(newDocument), #selector(openDocument), #selector(saveDocument), #selector(saveDocumentAs),
-            #selector(printDocument), #selector(showPrefs), #selector(showAbout)].contains(item.action) { return ready }
+            #selector(printDocument), #selector(savePDFDocument), #selector(showPrefs), #selector(showAbout)].contains(item.action) { return ready }
         return true
     }
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+let env = ProcessInfo.processInfo.environment
+if let page = env["ODH_PDF_HTML"], let out = env["ODH_PDF_OUT"] {
+    // Tests only (tests/test_pdf_mac.py): the PDF of a print page from a file, with no window and no server, then quit.
+    app.setActivationPolicy(.prohibited)
+    let renderer = PDFRenderer()
+    guard let html = try? String(contentsOfFile: page, encoding: .utf8) else { log("cannot read \(page)"); exit(2) }
+    renderer.render(html: html, base: env["ODH_PDF_BASE"].flatMap { URL(string: $0) }) { result in
+        do { try result.get().write(to: URL(fileURLWithPath: out)) } catch { log("pdf: \(error)"); exit(1) }
+        exit(0)
+    }
+    app.run()
+} else {
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    app.run()
+}

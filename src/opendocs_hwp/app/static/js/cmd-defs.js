@@ -6,6 +6,7 @@
 // MENUS and in a ribbon group (cmd-layout.js). Nothing else needs the HTML.
 
 import * as Lists from './lists.js';
+import { ARRANGE } from './arrange.js';
 import { defineNumberingCommands } from './numdlg.js';
 import { openCharDialog, openParaDialog } from './dialogs.js';
 import { openTabDialog } from './tabdlg.js';
@@ -23,6 +24,7 @@ import { openWatermarkDialog, clearTextWatermark, anyWatermark } from './textwm.
 import { defineMasterCommands } from './masterpage.js';
 import { defineManuscriptCommands } from './manuscript.js';
 import { defineNoteCommands } from './noteshape.js';
+import { defineLineNumberCommands } from './linenumber.js';
 import { defineMemoCommands } from './cmd-memo.js';
 import { defineWindowCommands } from './cmd-window.js';
 import { defineHelpCommands } from './cmd-help.js';
@@ -40,6 +42,14 @@ import { defineTableStyleCommands } from './table-style.js';
 import { defineBlockToolCommands } from './blocktools.js';
 import { defineMacroCommands } from './macro.js';
 
+// icons of the arrange commands (js/arrange.js)
+const ARRANGE_ICONS = {
+  left: '<path d="M3 3v14 M6 5h11v4H6z M6 11h7v4H6z"/>', center: '<path d="M10 3v2 M10 9v2 M10 15v2 M4 5h12v4H4z M6 11h8v4H6z"/>',
+  right: '<path d="M17 3v14 M3 5h11v4H3z M7 11h7v4H7z"/>', top: '<path d="M3 3h14 M5 6h4v11H5z M11 6h4v7h-4z"/>',
+  middle: '<path d="M3 10h2 M9 10h2 M15 10h2 M5 4h4v12H5z M11 6h4v8h-4z"/>', bottom: '<path d="M3 17h14 M5 3h4v11H5z M11 7h4v7h-4z"/>',
+  hspace: '<path d="M3 3v14 M17 3v14 M8 6h4v8H8z"/>', vspace: '<path d="M3 3h14 M3 17h14 M6 8h8v4H6z"/>',
+  samew: '<path d="M4 4h12v4H4z M4 12h12v4H4z"/>', sameh: '<path d="M4 4h4v12H4z M12 4h4v12h-4z"/>', samesize: '<path d="M3 3h6v6H3z M11 11h6v6h-6z"/>',
+};
 const hasObject = ctx => !!(ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.());
 const objectOf = ctx => ctx.editor.selectedPicture?.() || ctx.editor.selectedObject?.();
 const para = (ctx, key) => ctx.st?.paraShape?.[key];
@@ -50,6 +60,7 @@ export function defineBuiltins(registry, app) {
   defineMasterCommands(registry, app);
   defineManuscriptCommands(registry, app);
   defineNoteCommands(registry, app);
+  defineLineNumberCommands(registry, app);
   defineMergeCommands(registry, app);
   defineDrawlibCommands(registry, app);
   definePageOpsCommands(registry, app);
@@ -92,6 +103,8 @@ export function defineBuiltins(registry, app) {
     { id: 'file.save', el: 'btn-save', label: '저장', menuLabel: '저장하기', shortcut: 'Mod+S', run: () => app.save(), keepFocus: true },
     { id: 'file.saveas', el: 'btn-saveas', label: '다른 이름으로', menuLabel: '다른 이름으로 저장하기…', tip: '다른 이름으로 저장', shortcut: 'Mod+Shift+S', run: () => app.saveAs(), keepFocus: true },
     { id: 'file.print', el: 'btn-print', label: '인쇄', menuLabel: '인쇄…', shortcut: 'Mod+P', run: ({ editor }) => (editor.noPrint ? toast('이 배포용 문서는 인쇄할 수 없습니다.', 'error') : openPrintDialog(editor)), keepFocus: true },
+    { id: 'file.pdf', label: 'PDF로 저장', menuLabel: 'PDF로 저장…', noRibbon: true, keepFocus: true,
+      tip: '인쇄할 모양 그대로 PDF 파일로 저장 (인쇄 창 없이)', run: () => app.savePdf() },
     { id: 'file.docinfo', el: 'vw-docinfo', label: '문서 정보', menuLabel: '문서 정보…', tip: '문서 정보: 제목, 지은이 등과 글자 수 같은 통계' },
     { id: 'file.recover', label: '자동 저장본 불러오기', menuLabel: '자동 저장본 불러오기…', icon: '<path d="M3 10a7 7 0 112 5 M3 16v-4h4 M10 6v4l3 2"/>', noRibbon: true,
       run: async () => { if (!(await app.autosave().check())) toast('복구할 자동 저장본이 없습니다.'); }, keepFocus: true },
@@ -217,6 +230,8 @@ export function defineBuiltins(registry, app) {
     { id: 'format.select', el: 'sb-select', label: '개체 선택', tip: '개체 선택 (끌어서 상자 안의 개체를 모두 고르기. Shift+누르기로도 여러 개 선택)' },
     { id: 'format.group', el: 'sb-group', label: '묶기', menuLabel: '개체 묶기', shortcut: 'G' },
     { id: 'format.ungroup', el: 'sb-ungroup', label: '풀기', menuLabel: '개체 풀기', shortcut: 'U' },
+    ...ARRANGE.map(([how, label]) => ({ id: `format.arrange.${how}`, label, menuLabel: label, icon: ARRANGE_ICONS[how],
+      run: c => c.editor.arrangeObjects(how), enabled: ctx => !!ctx.editor.arrangeState?.() })),
     { id: 'format.front', label: '맨 앞으로', menuLabel: '맨 앞으로', icon: '<path d="M3 7h9v9H3z M8 3h9v9H8z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'front'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
     { id: 'format.forward', label: '앞으로', menuLabel: '앞으로', icon: '<path d="M3 8h8v8H3z M9 4h8v8H9z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'forward'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },
     { id: 'format.backward', label: '뒤로', menuLabel: '뒤로', icon: '<path d="M9 4h8v8H9z M3 8h8v8H3z"/>', run: c => c.editor.moveZ(objectOf(c).item.c, 'backward'), enabled: ctx => hasObject(ctx) && !!ctx.editor.moveZ },

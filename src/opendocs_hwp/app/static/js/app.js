@@ -9,7 +9,7 @@ import { setupMasterUi } from './masterpage.js';
 import { installPrefs, getPrefs, onPrefs, applyPrefs, pushToServer } from './prefs.js';
 import { installShortcuts } from './shortcuts.js';
 import { setupMacroUi } from './macro.js';
-import { openPrintDialog, preparePrint, cleanupPrint, planPrint, printDocument } from './print.js';
+import { openPrintDialog, preparePrint, cleanupPrint, planPrint, printDocument, snapshotPrint } from './print.js';
 import { setupPictureUi } from './pictures.js';
 import { installPageSetup, setupPageUi } from './pagesetup.js';
 import { installColumns, setupColumnsUi } from './columns.js';
@@ -28,6 +28,7 @@ import { buildRibbon } from './ribbon.js';
 import { buildMenubar } from './menubar.js';
 import { installView, setupViewUi } from './view.js';
 import { installTabs, setupTabsUi, registerTabHook } from './doctabs.js';
+import { setupPdf } from './pdf.js';
 import { registerLocalFonts, loadLocalFaces, onLocalFontsLoaded } from './fonts.js';
 import { hostState, hostRecent, hostPrinting } from './host.js';
 import { installSplit, setupSplit } from './split.js';
@@ -89,7 +90,7 @@ async function call(method, path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch (err) { data = null; }
-  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error || `${res.status} ${res.statusText}`), { code: data?.code });
   return data;
 }
 
@@ -107,6 +108,7 @@ window.editor = editor; // for tests and debugging
 const finder = new Finder(editor, { toast: m => toast(m) });
 window.finder = finder;
 window.printApi = { preparePrint: o => preparePrint(editor, o), cleanupPrint, planPrint: o => planPrint(editor, o),
+  snapshotPrint: (o, title) => snapshotPrint(editor, o, title),
   printDocument: o => printDocument(editor, o) };
 
 // The command registry, the ribbon, the format row and the menu bar are built before the feature modules look
@@ -118,7 +120,7 @@ registry.init({
   insertFile: () => openDialog('insert'),
   distribution: () => openDistributionDialog({ editor, call, toast: (m, k) => toast(m, k), info: () => state.info }),
   call, info: () => state.info, newFromTemplate: req => newFromTemplate(req),
-  newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), tableDialog: name => tableDialog(name),
+  newDoc, openDialog: mode => openDialog(mode), save: () => save(), saveAs: () => saveAs(), savePdf: () => pdfUi.open(), tableDialog: name => tableDialog(name),
   tabs: () => tabsUi, split: () => splitUi,
 });
 registry.app.faces = () => [...new Set([...getPrefs().fonts.first, ...(editor.doc?.charShapes || []).flatMap(cs => cs.faces || []).filter(Boolean), ...COMMON_FACES])];
@@ -738,11 +740,11 @@ function entry(e, full) {
     else if (dialogMode === 'open') { dialog.close(); openPath(full); }
     else if (dialogMode === 'insert') { dialog.close(); insertPath(full); }
     else if (dialogMode === 'pick') finishPick(full);
-    else $('#fd-name').value = formats.stripExt(e.name);
+    else $('#fd-name').value = dialogMode === 'savefile' ? e.name.replace(/\.pdf$/i, '') : formats.stripExt(e.name);
   };
   li.addEventListener('click', () => {
     if (e.dir) browse(full);
-    else if (dialogMode === 'save') activate();
+    else if (dialogMode === 'save' || dialogMode === 'savefile') activate();
     else { for (const x of li.parentElement.children) x.classList.remove('selected'); li.classList.add('selected'); li.dataset.full = full; }
   });
   li.addEventListener('dblclick', activate);
@@ -804,6 +806,25 @@ function pickPath(mode, { title, exts = null }) {
   });
 }
 
+// The file dialog for a new file that is not a document (PDF로 저장): a folder and a name. Resolves to the path or null.
+function pickSave({ title, name, ext }) {
+  pickResolve?.(null);
+  return new Promise(resolve => {
+    pickResolve = resolve;
+    dialogMode = 'savefile';
+    dialog.dataset.mode = 'savefile';
+    dialog.dataset.ext = ext;
+    dialogOpts = { exts: [ext], dirsOnly: false };
+    $('#fd-title').textContent = title;
+    $('#fd-ok').textContent = '저장';
+    $('#fd-name').value = name;
+    $('#fd-recent').hidden = true;
+    browse(state.info?.path ? dirName(state.info.path) : dialogPath); // (next to the document, as 다른 이름으로 저장)
+    dialog.showModal();
+  });
+}
+const pdfUi = setupPdf({ editor, call, toast, pickSave, getInfo: () => state.info });
+
 $('#fd-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const typed = $('#fd-path').value.trim(); browse(typed === '내 PC' ? '' : typed); } });
 $('#fd-cancel').addEventListener('click', () => dialog.close());
 $('#fd-ok').addEventListener('click', e => {
@@ -822,6 +843,11 @@ $('#fd-ok').addEventListener('click', e => {
   const name = $('#fd-name').value.trim();
   if (!name) return;
   if (!dialogPath) { toast('저장할 드라이브나 폴더를 먼저 고르세요.', 'error'); return; }
+  if (dialogMode === 'savefile') {
+    const ext = dialog.dataset.ext;
+    finishPick(joinPath(dialogPath, name.toLowerCase().endsWith(ext) ? name : name + ext));
+    return;
+  }
   const { format, file } = formats.resolve(name, $('#fd-format').value);
   if (format.options) formats.showOptions($('#fd-options'), $('#fd-note'), format.id, state.info?.name); // (when the typed name chose the format)
   const options = formats.optionValues();

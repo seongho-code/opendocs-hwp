@@ -91,6 +91,7 @@ class PackageParts:
     header_xml: bytes
     section_xmls: list[bytes]
     preview_lines: list[str] = field(default_factory=list)
+    caret: tuple[int, int, int] = (0, 0, 0)  # list, paragraph, character position
     metadata: Metadata = field(default_factory=Metadata)
     app_version: str = "0.1.0"
     binaries: list[BinaryItem] = field(default_factory=list)
@@ -135,12 +136,12 @@ def version_xml(app_version: str) -> bytes:
     )
 
 
-def settings_xml() -> bytes:
+def settings_xml(caret: tuple[int, int, int] = (0, 0, 0)) -> bytes:
     return to_xml_bytes(
         Element(
             "ha:HWPApplicationSetting",
             {"xmlns:ha": ns.HA, "xmlns:config": ns.CONFIG},
-            [Element("ha:CaretPosition", {"listIDRef": 0, "paraIDRef": 0, "pos": 0})],
+            [Element("ha:CaretPosition", {"listIDRef": caret[0], "paraIDRef": caret[1], "pos": caret[2]})],
         )
     )
 
@@ -275,7 +276,7 @@ def build_package(parts: PackageParts) -> bytes:
         ("Contents/header.xml", parts.header_xml, zipfile.ZIP_DEFLATED),
         *((f"Contents/section{i}.xml", xml, zipfile.ZIP_DEFLATED) for i, xml in enumerate(parts.section_xmls)),
         ("Preview/PrvText.txt", preview_text(parts.preview_lines), zipfile.ZIP_DEFLATED),
-        ("settings.xml", settings_xml(), zipfile.ZIP_DEFLATED),
+        ("settings.xml", settings_xml(parts.caret), zipfile.ZIP_DEFLATED),
         ("META-INF/container.rdf", container_rdf(n), zipfile.ZIP_DEFLATED),
         ("Contents/content.hpf", content_hpf(n, meta, created, modified, parts.binaries, parts.extra_parts),
          zipfile.ZIP_DEFLATED),

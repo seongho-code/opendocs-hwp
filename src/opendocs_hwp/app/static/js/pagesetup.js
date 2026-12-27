@@ -119,7 +119,8 @@ const methods = {
     const head = { ...first, items: [...items, ...first.items] };
     const created = {
       tmp: M.newTmp(), page: { ...sec.page }, tabStop: sec.tabStop, outline: sec.outline, pageStart: 0,
-      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}), paragraphs: [head, ...rest],
+      ...(sec.pageBorder ? { pageBorder: sec.pageBorder } : {}),
+      ...(sec.lineNumbers ? { lineNumbers: { ...sec.lineNumbers } } : {}), paragraphs: [head, ...rest],
     };
     const sections = [...doc.sections.slice(0, si), { ...sec, paragraphs: before }, created, ...doc.sections.slice(si + 1)];
     const caret = { list: `s${si + 1}`, para: 0, off: M.canonical(head, 0) };

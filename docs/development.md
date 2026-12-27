@@ -28,6 +28,7 @@ Python 3.10 이상을 씁니다(Homebrew, python.org, `/usr/bin/python3` 순으�
   정보 가져오기 > 다음으로 열기에서 고르고 "모두 변경". 맥 메뉴의 파일 > 최근 문서, 창 제목의 문서 이름·아이콘,
   저장하지 않은 표시(닫기 단추의 점)
 - 인쇄는 맥 인쇄 창(프린터, 용지, 미리 보기, PDF로 저장)으로. 쪽 범위·모아 찍기 같은 편집기의 인쇄 옵션은 그대로
+- 파일 > PDF로 저장은 창 없이 WebKit으로 만듭니다. 창 없이 시험: `ODH_PDF_HTML=쪽.html ODH_PDF_OUT=out.pdf <실행 파일>`
 - 끝낼 때 저장하지 않은 문서가 있으면 물어봄. 편집기 서버는 앱과 함께 끝남(앱이 갑자기 꺼져도)
 - 서버 기록: 도움말 > 편집기 서버 기록 보기(`~/Library/Logs/OpenDocs HWP/server.log`)
 
@@ -193,6 +194,8 @@ install.sh              맥 앱 한 줄 설치
 맥 앱 만들기·실행(`OPENDOCS_HWP_MAC_APP=1`일 때: 번들 검사, 문서 열기, PDF로 인쇄)을,
 `tests/test_desktop.py`는 `opendocs-hwp app`의 창 열기·이어 열기·끝내기를(`tests/fake_browser.py`가 브라우저를 대신함),
 `tests/test_layout_lines.py`는 저장된 줄 배치 정보 읽기를,
+`tests/test_pdf.py`(브라우저 없이: 대체 브라우저 스크립트로 시간 제한·정리·메시지·서버)·`test_pdf_e2e.py`(실제 headless 브라우저, 결과는
+`tests/pdf_lib.py`로 읽음)·`test_pdf_mac.py`(`OPENDOCS_HWP_MAC_APP=1`)는 PDF로 저장을,
 `tests/test_editor_e2e.py`·`test_editor_stage4_e2e.py`·`test_editor_layout_e2e.py`는 헤드리스 Chrome으로 실제 화면에서
 입력·한글 조합·되돌리기·셀 편집·서식·목록·찾기·인쇄·줄 나눔·다단·저장을 시험합니다
 (Chrome이 없으면 건너뜀, 다른 위치면 `OPENDOCS_HWP_CHROME`에 경로 지정).

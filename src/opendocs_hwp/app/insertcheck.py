@@ -11,7 +11,8 @@ from typing import Any, Callable
 from .common import EditError
 from .insertfile import LABELS, OPTIONS, convert_document, count_items
 
-SECTION_EXTRAS = (("masterPages", "바탕쪽"), ("noteShapes", "각주/미주 모양"), ("pageBorder", "쪽 테두리"))
+SECTION_EXTRAS = (("masterPages", "바탕쪽"), ("noteShapes", "각주/미주 모양"), ("pageBorder", "쪽 테두리"),
+                  ("lineNumbers", "줄 번호"))
 MAX_SOLO_TRIALS = 300
 
 
@@ -37,7 +38,8 @@ def _scratch_model(scratch, payload: dict, keep: bool) -> dict:
                                      "ecs": 0, "items": []}]
         paras[0]["items"] = items + paras[0]["items"]
         sec = {"tmp": f"trial-sec-{n}", "paragraphs": paras}
-        for k in ("page", "tabStop", "outline", "pageStart", "pageBorder", "noteShapes", "masterPages"):
+        for k in ("page", "tabStop", "outline", "pageStart", "pageBorder", "noteShapes", "masterPages",
+                  "lineNumbers"):
             if k in s:
                 sec[k] = s[k]
         model["sections"].append(sec)

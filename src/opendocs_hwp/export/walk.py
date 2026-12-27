@@ -467,6 +467,10 @@ class Walker:
                     self.doc.skipped.append("도형")
                 if not top:
                     out.extend(self.captions(it, depth))
+                for b in self.blocks(it.get("innerCaptions") or [], {}, depth + 1, None):  # objects in a group
+                    if isinstance(b, Para):
+                        b.kind = "caption"
+                    out.append(b)
             elif kind in ("header", "footer"):
                 if self.want_headers and depth == 0:
                     target = self.doc.headers if kind == "header" else self.doc.footers

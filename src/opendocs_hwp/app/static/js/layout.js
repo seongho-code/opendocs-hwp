@@ -7,13 +7,14 @@
 import { width100, glyphScale, langOf, isCJK, shownChar, ksWidth, spaceEm } from './fonts.js';
 import { zeroWidth, OBJECT_KINDS, paraSig } from './model.js';
 import { addParaBoxes, visibleBorderFill } from './parabox.js';
-import { hasMarks, itemStates, displayFor, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
+import { hasMarks, itemStates, displayFor, hidesParaMark, trackShapeId, trackShape, TRACKED_CONTROLS } from './trackmodel.js';
 
 // Text left out of the view of the tracked changes (변경 내용 표시: 최종본 / 원본) is laid out as zero-width
 // hidden atoms (`trk`), see atomsOf.
 const HIDDEN_TRACK = { kind: 'trackHidden' };
 import { tabWidth } from './tabs.js';
 import { zoneRects } from './tables.js';
+import { numberLines, lineNumberEntries } from './linenumber.js';
 import { dutmalLayout, composeLayout, hasTextObj } from './textobj-draw.js';
 import { splitAt, keepNeed } from './keeps.js';
 
@@ -879,6 +880,9 @@ export function layoutParagraph(p, width, env, obs = null) {
   const hit = byKey.get(key);
   if (hit && hit.env === env.shapesKey) return hit.L;
   const { lines, atoms, ps, stored, lead } = layoutLines(p, width, env, prefix, obs);
+  // a paragraph the view shows nothing of, its mark included, takes no room (최종본 / 원본 of tracked changes)
+  const gone = !prefix && hasMarks(p) && hidesParaMark(p, env.trackView) && atoms.every(a => a.type === 'hidden');
+  if (gone) for (const line of lines) { line.height = 0; line.ascent = 0; line.descent = 0; }
   const blocks = [];
   const floats = [];
   const wraps = []; // objects the text of this paragraph (and the next ones) goes around
@@ -903,7 +907,7 @@ export function layoutParagraph(p, width, env, obs = null) {
   // 문단 테두리: the box gap above/below the text is room of its own (a file's stored layout already has it)
   const gap = !stored && visibleBorderFill(env.bf(ps.borderFill)) ? ps.borderOffset || [0, 0, 0, 0] : [0, 0, 0, 0];
   const gl = env.grid && ps.snapToGrid !== false ? env.grid.line : 0;
-  const L = { id: ++layoutSerial, p, width, lines, ps, before: snapUp((ps.before || 0) + (lead || 0) + gap[2], gl), after: snapUp((ps.after || 0) + gap[3], gl),
+  const L = { id: ++layoutSerial, p, width, lines, ps, before: gone ? 0 : snapUp((ps.before || 0) + (lead || 0) + gap[2], gl), after: gone ? 0 : snapUp((ps.after || 0) + gap[3], gl),
     blocks, floats, wraps, stored: !!stored, objectOnly };
   if (byKey.size > 6) byKey.clear();
   byKey.set(key, { L, env: env.shapesKey });
@@ -1373,6 +1377,7 @@ export function layoutDocument(doc, env, prev = null) {
   // footnotes numbered per page (쪽마다 새로): the numbers follow the pages, so lay out again with them
   for (let pass = 0; env.pageNotes && pass < 2 && relabelPageNotes(L); pass++) L = layoutCore(doc, env, null);
   noteLastPages(L);
+  numberLines(doc, L.pages);
   return L;
 }
 
@@ -2149,6 +2154,7 @@ export function pageKey(page, env) {
   let k = '';
   for (const m of mastersOn(env.doc, page, env)) k += `M${mid(m.mp)}`;
   if (env.masterEdit) k += `E${env.masterEdit.si}:${env.masterEdit.k}:${env.masterFirst === page.index ? 1 : 0}`;
+  if (page.ln) k += `N${page.ln.first},${page.ln.countBy},${page.ln.distance}`;
   if (hasExtended(env.doc, page.si)) k += env.lastPages?.get(page.si) === page ? 'L' : '';
   return k;
 }
@@ -2243,6 +2249,7 @@ export function flatten(page, env) {
     const x = anchor === 'start' ? box.x : anchor === 'end' ? box.x + box.w : box.x + box.w / 2;
     out.push({ k: 'text', x, y, text, cs, anchor });
   }
+  if (page.ln) out.push(...lineNumberEntries(page, lineNumberShape(env)));
   // z-order first: it moves entries by the indices recorded while drawing; the boxes go in after
   const ordered = zOrdered(out, zGroups);
   if (masterFront.length) ordered.push(...masterFront);
@@ -2332,6 +2339,12 @@ function pageBorder(page, env, hide = {}) {
 
 function pageNumberShape(env) {
   const st = env.doc.styles.find(s => s.name === '쪽 번호');
+  return st ? st.charShape : 0;
+}
+
+// [추정] 줄 번호 are drawn with the 줄 번호 style 한글 gives every new document, else with 바탕글.
+function lineNumberShape(env) {
+  const st = env.doc.styles.find(s => s.name === '줄 번호') || env.doc.styles[0];
   return st ? st.charShape : 0;
 }
 

@@ -80,6 +80,8 @@ def normalize(model: dict, adapter, other: dict) -> dict:
             if "name" in out and out["name"] is None:
                 out["name"] = ""
             out.pop("closed", None)  # the HWPX adapter does not show it for arcs and curves
+            if "chart" in out:  # the HWPX adapter reads an hp:chart, which names no picture; HWP5 shows its OLE storage
+                out.pop("src", None)
             if path.endswith("/eq") and not out.get("font"):
                 out["font"] = "HYhwpEQ"  # an EQEDIT record without a font name: the converter writes 한글's default
             return out
@@ -244,7 +246,7 @@ def test_cli_convert_hwp_to_hwpx(tmp_path, capsys):
     out = tmp_path / "a.hwpx"
     assert main(["convert", str(src), str(out)]) == 0
     assert validate_hwpx(out.read_bytes()) == []
-    assert main(["convert", str(src), str(tmp_path / "a.pdf")]) == 1
+    assert main(["convert", str(src), str(tmp_path / "a.xyz")]) == 1
 
 
 def test_unsupported_content_raises_instead_of_dropping(tmp_path):

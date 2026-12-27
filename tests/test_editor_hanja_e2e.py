@@ -274,3 +274,24 @@ def test_f9_while_the_last_syllable_is_composing(server, chrome, tmp_path):
     chrome.call("Input.imeSetComposition", text="교", selectionStart=1, selectionEnd=1)
     page.key("F9")
     dialog(chrome)
+
+
+@FORMATS
+def test_tracked_ruby_form(server, chrome, tmp_path, hwp):
+    path = make(tmp_path / ("u.hwp" if hwp else "u.hwpx"), hwp, "우리 학교")
+    page = start(chrome, server, path)
+    chrome.js("editor.trackAuthor = '기록'; editor.setRecording(true); 1")
+    caret(chrome, 0, 5)
+    page.key("F9")
+    dialog(chrome)
+    form(chrome, "ruby")
+    chrome.key("Enter")
+    closed(chrome, "hanja-dialog")
+    names = "editor.doc.sections[0].paragraphs[0].items.map(i => i.t ?? (i.kind === 'marker' ? i.name : i.kind)).join('|')"
+    assert chrome.js(names).endswith("deleteBegin|학교|deleteEnd|insertBegin|dutmal|insertEnd")
+    if not hwp:  # (.hwp asks for the final or the original text first: tests/test_editor_track_e2e.py)
+        model = save(chrome, page, path, hwp)
+        assert [c["dutmal"]["main"] for c in kinds(model, "dutmal")] == ["學校"]
+    chrome.js("editor.rejectChanges('all'); 1")
+    assert para_text(chrome, 0) == "우리 학교" and chrome.js("editor.doc.sections[0].paragraphs[0].items.every(i => i.kind !== 'dutmal')")
+    assert page.errors() == []

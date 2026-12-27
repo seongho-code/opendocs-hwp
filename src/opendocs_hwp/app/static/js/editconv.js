@@ -254,7 +254,8 @@ const methods = {
       return true;
     }
     if (sameDoc) {
-      const { doc, pos } = this.withoutSelection();
+      // an object that was cut while recording is still where it was, inside its deletion: pasting it moves it
+      const { doc, pos } = this.takeDeleted(this.withoutSelection(), own.chunks);
       const keys = M.controlKeys(doc);
       let chunks = own.chunks.map(items => items.filter(it => 't' in it || !keys.has(it.c)));
       let shapes = own.paraShapes;

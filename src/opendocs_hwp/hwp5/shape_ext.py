@@ -37,6 +37,7 @@ TEXTART_OWPML_SHAPES = (
     "SINGLE_LINE_CIRCLE2", "TRIPLE_LINE_CIRCLE1", "TRIPLE_LINE_CIRCLE2", "DOUBLE_LINE_CIRCLE")
 TEXTART_ALIAS = {"PLAIN": "RECTANGLE", "WAVE": "WAVE1", "SLANT_UP": "PARALLELOGRAM", "SLANT_DOWN": "INVERTED_PARALLELOGRAM"}
 TEXTART_SHAPES = TEXTART_OWPML_SHAPES + tuple(TEXTART_ALIAS)
+#: the styles the editor offers; 한글 also stores the font's own style name ("진하게") [관찰: hwpxlib SimpleTextArt]
 TEXTART_STYLES = ("REGULAR", "BOLD", "ITALIC", "BOLD_ITALIC")
 TEXTART_TYPES = ("UNKNOWN", "TTF", "HFT", "HTF")  # HTF: the misspelling an earlier version of this editor wrote
 TEXTART_ALIGNS = ("LEFT", "RIGHT", "CENTER", "FULL", "TABLE")  # [관찰: hwplib] HWP 5.0 numbers 0-4, OWPML names
@@ -200,7 +201,8 @@ def textart_record(ta: dict, size: tuple[int, int]) -> bytes:
     another order; 한글 drew the text sheared or the viewer crashed.)"""
     pts = ta["pts"] or textart_corners(ta["textShape"], *size)
     out = struct.pack("<8i", *(v for p in pts for v in p))
-    out += _wstr(ta["text"]) + _wstr(ta["fontName"]) + _wstr(ta["fontStyle"])
+    # 한글's HWPX writes a line break of the text as the two symbols U+240D U+240A; the record holds CR LF [추정]
+    out += _wstr(ta["text"].replace("\u240d", "\r").replace("\u240a", "\n")) + _wstr(ta["fontName"]) + _wstr(ta["fontStyle"])
     shape = TEXTART_ALIAS.get(ta["textShape"], ta["textShape"])
     out += struct.pack("<5i", {"UNKNOWN": 0, "TTF": 1, "HFT": 2, "HTF": 2}.get(ta["fontType"], 1),
                        TEXTART_OWPML_SHAPES.index(shape) if shape in TEXTART_OWPML_SHAPES else 42,
@@ -220,6 +222,7 @@ def parse_textart(d: bytes) -> dict | None:
         return None
     if not (0 <= ftype <= 2 and 0 <= shape < len(TEXTART_OWPML_SHAPES) and 0 <= align < len(TEXTART_ALIGNS)):
         return None
-    return {"text": text, "fontName": font, "fontStyle": style if style in TEXTART_STYLES else "REGULAR",
+    text = text.replace("\r", "\u240d").replace("\n", "\u240a")  # as 한글 writes it in HWPX
+    return {"text": text, "fontName": font, "fontStyle": style or "REGULAR",
             "fontType": TEXTART_TYPES[ftype], "textShape": TEXTART_OWPML_SHAPES[shape], "lineSpacing": line,
             "charSpacing": char, "align": TEXTART_ALIGNS[align], "pts": [pts[0:2], pts[2:4], pts[4:6], pts[6:8]]}

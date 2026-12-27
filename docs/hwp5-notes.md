@@ -141,6 +141,28 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 - 형광펜(`markpenBegin/End`)은 글자 속 컨트롤이 아니라 `PARA_RANGE_TAG`(줄 배치 뒤)입니다: 시작, 끝, 종류 << 24 | 데이터. 종류 2 = 형광펜, 데이터 = 색(COLORREF).
   헤더의 범위 태그 수도 맞춥니다. 닫지 않은 형광펜은 문단 끝에서 닫습니다. `titleMark`는 인라인 컨트롤 8(정보 12바이트 0)이고 정보 칸의 뜻은 [미확인]입니다.
 
+### 한글이 쓴 HWPX를 HWP 5.0으로 옮길 때 만나는 값 (issue #6 주변, hwpxlib error_* 샘플)
+
+- [관찰] `hp:markpenBegin/End`는 `hp:t` 안뿐 아니라 `hp:run` 바로 아래(표·필드를 감쌀 때)에도 있습니다. 둘 다 같은 범위 태그가 됩니다.
+- [관찰] `outlineShapeIDRef="0"`과 문단 머리 `NUMBER idRef="0"`은 "번호 정의 없음"입니다. HWP에는 0을 씁니다(개요 문단 머리의 idRef는 늘 0).
+- [관찰] 음수는 부호 없는 32비트(`4294967295` = -1, `4294964867` = -2429)로도 적힙니다. 위치·점·회전 중심은 그렇게 읽습니다.
+  셀 여백 -1(`hasMargin="0"` 셀)은 16비트 칸에 표의 안쪽 여백을 씁니다(화면은 같음) [추정: 한글이 HWP에 쓰는 값은 모름].
+  스타일 `langID`는 부호 없는 16비트로 씁니다(44284 같은 값이 있음). 칸을 넘는 값은 저장을 거절합니다.
+- HWP 5.0의 문단 목록에는 문단이 하나는 있어야 해, 문단 없는 `hp:subList`에는 빈 문단 하나를 씁니다. 구역 정의(`hp:secPr`)로 시작하지 않는 구역은 거절합니다.
+- [관찰] 한글은 `Custom/bibliography.xml` 같은 XML도 spine에 넣습니다. 구역은 `sectionN.xml`이거나 뿌리가 `hs:sec`인 부분만입니다.
+- [관찰: hwpxlib SimpleTextArt] 글맵시 `fontStyle`은 글꼴의 스타일 이름("진하게")이고 그대로 문자열로 씁니다. HWPX의 `␍␊`(U+240D U+240A)는 레코드에서
+  CR LF로 씁니다 [관찰: 한글 뷰어에서 두 줄로, 원본 HWPX와 같게 보임].
+- 마지막 쪽·임의 쪽 바탕쪽은 HWP 5.0에서의 위치를 몰라 저장을 거절합니다.
+
+#### 작은 설정 (issue #4)
+
+- 옮기는 것: 캐럿 위치(`settings.xml` `CaretPosition` ↔ `DOCUMENT_PROPERTIES`의 리스트·문단·글자 위치 [스펙 표 14]), `hp:pos@holdAnchorAndSO` ↔ 개체 공통
+  속성의 '쪽 나눔 방지' [스펙 표 69, 이름 대응은 추정], 숫자로 적은 메모 선 굵기(`memoPr@lineWidth="3"`).
+- HWP 5.0 안의 위치를 몰라 기본값이 아닐 때만 알리는 것: 금칙 문자(`forbiddenWordList`; 빈칸만 있으면 조용), 인쇄 설정(`PrintInfo`), 스타일 `lockForm`,
+  표 `noAdjust`·`hp:label`, 탭의 채움 모양·종류(`hp:tab@leader/type`; 탭 정의의 채움은 옮김), 테두리 `breakCellSeparateLine`, 연결 문서 `linkinfo@path`,
+  변경 추적 암호, 개체 `lock`·`dropcapstyle`·`parameterset`, 구역의 `memoShapeIDRef`(2 이상이고 메모가 있을 때).
+- 알리지 않는 것: 미리보기 그림(`Preview/PrvImage`, 편집 뒤에는 낡은 그림이 되므로 쓰지 않음), 번호 문단 머리의 `checkable`(화면에 나타나지 않음).
+
 ### 그리기 개체, 수식, 캡션
 
 - 구조: `CTRL_HEADER gso `(개체 공통) → [캡션 `LIST_HEADER` + 문단] → `SHAPE_COMPONENT` → [`CTRL_DATA` 6바이트(사각형만)] → [글상자 `LIST_HEADER` + 문단] → 모양별 레코드.
@@ -181,7 +203,7 @@ XML 표현이라 대부분 1:1로 대응합니다. 모르는 요소는 버리지
 HWPX → HWP에서 다음은 쓰지 않고 `warnings`에 개수를 알립니다. 근거가 될 공개 배치나 샘플이 없어 추측해서 쓰지 않습니다(틀리면 한글이 파일 전체를 거부할 수 있음).
 
 - 개체 하이퍼링크(`href`). 스펙 4.3.8은 `CTRL_DATA`에 하이퍼링크 정보를 둔다고만 하고 항목 ID가 없습니다.
-- 줄 번호(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, 샘플의 `secd` 남는 바이트는 모두 0입니다.
+- 구역의 줄 번호 설정(`hp:lineNumberShape`, `showLineNumber`). 표 129·130에 없고, hwplib도 `secd`의 해당 비트·남는 바이트를 해석하지 않으며, 샘플의 `secd` 남는 바이트는 모두 0입니다. 문단 모양의 "줄 번호에서 제외"(`suppressLineNumbers`)는 `PARA_SHAPE` 속성2 bit 6으로 옮깁니다 [참조 구현: hwplib].
 - 글상자 연결(`linkListNextIDRef`), 한글 문서 이력(`DocHistory`), 메모 답글 연결(`memoExtended.xml`), 참고 문헌(`Custom/bibliography.xml`), 프레젠테이션 설정(`hp:presentation`), 값이 있는 메타태그(`metaTag`).
 
 ### OLE 개체와 차트
