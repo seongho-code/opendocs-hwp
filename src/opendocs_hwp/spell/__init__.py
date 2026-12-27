@@ -515,6 +515,9 @@ def _rule_issues(text: str, words: frozenset[str]) -> list[Issue]:
     for a, b, fix, note in rules.matches(text):
         if _kept(text, a, b, words):
             continue
+        if groups and b <= groups[-1][1]:  # another one in the same run: the run is not walked again
+            groups[-1][2].append((a, b, fix, note))
+            continue
         start, end = a, b
         while start and "가" <= text[start - 1] <= "힣":
             start -= 1
@@ -527,11 +530,11 @@ def _rule_issues(text: str, words: frozenset[str]) -> list[Issue]:
             groups.append([start, end, [(a, b, fix, note)]])
     out = []
     for start, end, found in groups:
-        fixed, at = "", start
+        fixed, at = [], start
         for a, b, fix, _ in found:
-            fixed += text[at:a] + fix
+            fixed += [text[at:a], fix]
             at = b
-        out.append(Issue(start, end, text[start:end], "rule", fixed + text[at:end], found[0][3]))
+        out.append(Issue(start, end, text[start:end], "rule", "".join([*fixed, text[at:end]]), found[0][3]))
     return out
 
 
@@ -539,6 +542,8 @@ def check(text: str, words: frozenset[str] = frozenset()) -> list[Issue]:
     """The mistakes of ``text``, in order and not overlapping. ``words``: the user's own words."""
     issues = _rule_issues(text, words)
     reader = None
+    ruled = list(issues)  # in order and apart
+    k = 0
     closing = "」』”’\")]>》〉'"
     for m in _HANGUL_RUN.finditer(text):
         a, b = m.span()
@@ -547,7 +552,9 @@ def check(text: str, words: frozenset[str] = frozenset()) -> list[Issue]:
         before, after = text[a - 1:a], text[b:b + 1]
         if (before and (_touching(before) or before in closing)) or (after and _touching(after)):
             continue
-        if any(i.start < b and a < i.end for i in issues):
+        while k < len(ruled) and ruled[k].end <= a:
+            k += 1
+        if k < len(ruled) and ruled[k].start < b:
             continue
         reader = reader or _reader(words)
         if before == "\u0001" and reader.josa(m.group()):
@@ -651,8 +658,14 @@ def suggest(word: str, limit: int = SUGGESTIONS, words: frozenset[str] = frozens
 
 # -- the editor's request ---------------------------------------------------------------------------------------------
 
-def _utf16(text: str, at: int) -> int:
-    return at + sum(1 for c in text[:at] if c > "\uffff")
+def _wire(text: str, issues: list[Issue]) -> list[list]:
+    """``[start, end, note, fix]`` with the offsets in UTF-16 units."""
+    out, seen, extra = [], 0, 0
+    for i in issues:
+        extra += sum(1 for c in text[seen:i.start] if c > "\uffff")
+        seen = i.start
+        out.append([i.start + extra, i.end + extra, i.note, i.fix])  # (a marked run is 한글: one unit each)
+    return out
 
 
 def check_request(body: dict) -> dict:
@@ -674,4 +687,4 @@ def check_request(body: dict) -> dict:
     if not isinstance(texts, list) or len(texts) > MAX_TEXTS or \
             not all(isinstance(t, str) and len(t) <= MAX_TEXT for t in texts) or sum(map(len, texts)) > MAX_TOTAL:
         raise ValueError("bad texts")
-    return {"issues": [[[_utf16(t, i.start), _utf16(t, i.end), i.note, i.fix] for i in check(t, words)] for t in texts]}
+    return {"issues": [_wire(t, check(t, words)) for t in texts]}
